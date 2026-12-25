@@ -1426,9 +1426,14 @@ html[data-theme="night"] .kbd-hint {
 .drawer-head-row { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; margin-bottom: 0.85rem; }
 
 .sample-banner-quiet {
-  display: flex; justify-content: space-between; align-items: center; gap: 0.75rem;
+  display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.45rem 0.75rem;
   padding: 0.58rem 0.95rem; margin-bottom: 1rem; background: var(--subtle-bg);
   border-radius: 9px; font-size: 0.82rem; color: var(--stone);
+}
+
+.sample-banner-quiet .text-link-quiet {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .alert-strip {
@@ -1673,6 +1678,10 @@ html[data-theme="night"] .kbd-hint {
     padding: 0.45rem 0.25rem calc(0.45rem + env(safe-area-inset-bottom, 0px));
   }
 
+  .mobile-bottom-nav.mobile-bottom-nav-3 {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
   .mobile-nav-item {
     background: transparent;
     border: none;
@@ -1706,6 +1715,270 @@ html[data-theme="night"] .kbd-hint {
     left: 50%;
     bottom: 4.75rem;
     transform: translateX(-50%);
+  }
+}
+
+/* ==========================================================================
+   Direction B: Inline Quick-Add Composer, Real 3-Stage Statuses & Modals
+   ========================================================================== */
+
+.quick-add-card {
+  background: var(--card-bg);
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  padding: 0.9rem 1.05rem;
+  margin-bottom: 1.25rem;
+  box-shadow: var(--shadow-card);
+}
+
+.quick-add-main-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.quick-add-main-row input[type="text"] {
+  flex: 1;
+  background: var(--input-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 9px;
+  padding: 0.65rem 0.9rem;
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+
+.quick-add-main-row input[type="text"]:focus {
+  border-color: var(--line-strong);
+  outline: none;
+}
+
+.quick-add-submit {
+  white-space: nowrap;
+  padding: 0.64rem 1.15rem;
+}
+
+.quick-add-expanded {
+  margin-top: 0.9rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.inspo-template-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.quick-add-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.85rem 1.4rem;
+  align-items: center;
+}
+
+.quick-add-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.quick-group-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--stone);
+}
+
+.pill-choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.choice-chip {
+  background: var(--subtle-bg);
+  border: 1px solid var(--line-soft);
+  color: var(--ink-mid);
+  padding: 0.26rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 500;
+  transition: all 0.14s ease;
+}
+
+.choice-chip:hover {
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+.choice-chip.is-selected {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--inv-ink);
+  font-weight: 600;
+}
+
+.quick-extra-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.quick-extra-row input[type="text"] {
+  width: 100%;
+  background: var(--input-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  padding: 0.54rem 0.8rem;
+  font-size: 0.88rem;
+  color: var(--ink);
+}
+
+.quick-add-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
+/* Real 3-Stage Human Status Colors (pending / in_progress / completed / released) */
+.master-cat-icon.is-pending { background: var(--cinnabar-wash); color: var(--cinnabar); }
+.master-cat-icon.is-in_progress { background: var(--brass-wash); color: var(--brass); }
+.master-cat-icon.is-completed { background: var(--pine-wash); color: var(--pine); }
+
+.status-dot.is-pending { background: var(--cinnabar); }
+.status-dot.is-in_progress { background: var(--brass); }
+.status-dot.is-completed { background: var(--pine); }
+.status-dot.is-released { background: var(--stone); }
+
+.status-text-pending { color: var(--cinnabar); }
+.status-text-in_progress { color: var(--brass); }
+.status-text-completed { color: var(--pine); }
+.status-text-released { color: var(--stone); }
+
+.detail-status-pill.is-pending { background: var(--cinnabar-wash); color: var(--cinnabar); }
+.detail-status-pill.is-in_progress { background: var(--brass-wash); color: var(--brass); }
+.detail-status-pill.is-completed { background: var(--pine-wash); color: var(--pine); }
+.detail-status-pill.is-released { background: var(--subtle-bg); color: var(--stone); }
+
+.plan-callout-box {
+  background: var(--brass-wash);
+  border: 1px solid rgba(155, 116, 50, 0.28);
+  border-left: 3px solid var(--brass);
+  border-radius: 0 9px 9px 0;
+  padding: 0.8rem 0.95rem;
+  margin-bottom: 1rem;
+  font-size: 0.9rem;
+  color: var(--ink);
+}
+
+.plan-callout-label {
+  display: block;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--brass);
+  margin-bottom: 0.2rem;
+}
+
+.detail-tail-prompt {
+  margin-top: 0.85rem;
+  padding: 0.65rem 0.9rem;
+  background: var(--subtle-bg);
+  border-radius: 9px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.83rem;
+  color: var(--ink-mid);
+}
+
+.section-group-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--stone);
+  letter-spacing: 0.04em;
+  margin: 0.6rem 0 0.25rem;
+  padding-left: 0.2rem;
+}
+
+.section-group-label:first-child {
+  margin-top: 0;
+}
+
+/* In-Place Thermal Receipt Modal */
+.receipt-modal-wrap {
+  width: min(460px, 96vw);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 0.5rem 0 1.25rem;
+}
+
+.receipt-modal-topbar {
+  width: 100%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 0.75rem;
+  padding: 0 0.25rem;
+}
+
+.receipt-modal-close {
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  color: #fffdf9;
+  border-radius: 999px;
+  padding: 0.28rem 0.8rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.receipt-modal-close:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.receipt-modal-actions {
+  margin-top: 1.05rem;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.receipt-stamp.is-in-progress {
+  border-color: #9b7432;
+  color: #9b7432;
+}
+
+.receipt-stamp.is-released {
+  border-color: #7b7166;
+  color: #7b7166;
+}
+
+.tail-modal-surface {
+  max-width: 680px;
+}
+
+@media (max-width: 960px) {
+  .quick-add-main-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .quick-add-main-row input[type="text"],
+  .quick-add-submit {
+    width: 100%;
+  }
+
+  .detail-tail-prompt {
+    flex-direction: column;
+    align-items: flex-start;
   }
 }
 

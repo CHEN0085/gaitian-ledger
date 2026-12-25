@@ -656,34 +656,54 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   const deckCounts = JSON.parse(String(vm.runInContext(`JSON.stringify(Object.values(STORY_DECKS).map(d => d.length))`, ctx))) as number[];
   assert.deepEqual(deckCounts, [5, 5, 5]);
 
+  // Direction B truthful 3-stage human lifecycle: pending (drifting) -> in_progress (plan set, no presentNote) -> completed (presentNote/photo/milestone) | released
   const sortedAndSearched = JSON.parse(String(vm.runInContext(`JSON.stringify((() => {
     const sampleItems = [
       { id: 'a', title: '带爸妈看海', category: 'kinship', status: 'drifting', originDate: '2022', elapsedDays: 1200, updatedAt: '2026-12-20T00:00:00Z', originQuote: '等放假去' },
       { id: 'b', title: '发布作品初版', category: 'opus', status: 'sparked', originDate: '2024', elapsedDays: 600, updatedAt: '2026-12-25T00:00:00Z', originQuote: '怕做不好', presentNote: '已发出第一版' },
       { id: 'c', title: '旧执念', category: 'self', status: 'released', originDate: '2018', elapsedDays: 3000, updatedAt: '2026-12-24T00:00:00Z', originQuote: '早就不想做了', releaseNote: '已放下' },
-      { id: 'd', title: '从 waste 目录打捞余生第一件真正的主权作品', isSample: true, category: 'opus', status: 'slotted', presentDate: null, originDate: '2023', elapsedDays: 900, updatedAt: '2026-12-23T00:00:00Z', originQuote: '一直没动笔' },
+      { id: 'd', title: '从 waste 目录打捞余生第一件真正的主权作品', isSample: true, category: 'opus', status: 'slotted', presentDate: null, presentNote: null, firstStepAction: '周末写草稿', originDate: '2023', elapsedDays: 900, updatedAt: '2026-12-23T00:00:00Z', originQuote: '一直没动笔' },
+      { id: 'e', title: '约老王吃火锅', category: 'bond', status: 'sparked', presentDate: '2026-12-25', presentNote: null, presentMediaUrl: null, firstStepAction: '周五发微信约周六晚饭', originDate: '2023', elapsedDays: 1100, updatedAt: '2026-12-22T00:00:00Z', originQuote: '改天约' },
     ];
     return {
+      stages: sampleItems.map(i => [i.id, getHumanStage(i)]),
       byOverdue: filterAndSortItems(sampleItems, 'all', '', 'overdue').map(i => i.id),
       byUpdated: filterAndSortItems(sampleItems, 'all', '', 'updated').map(i => i.id),
       byOldest: filterAndSortItems(sampleItems, 'all', '', 'oldest').map(i => i.id),
       bySearch: filterAndSortItems(sampleItems, 'all', '第一版', 'overdue').map(i => i.id),
       byStatus: filterAndSortItems(sampleItems, 'released', '', 'overdue').map(i => i.id),
+      byActive: filterAndSortItems(sampleItems, 'active', '', 'overdue').map(i => i.id),
       byPending: filterAndSortItems(sampleItems, 'pending', '', 'overdue').map(i => i.id),
+      byInProgress: filterAndSortItems(sampleItems, 'in_progress', '', 'overdue').map(i => i.id),
       byDone: filterAndSortItems(sampleItems, 'done', '', 'overdue').map(i => i.id),
+      byHistory: filterAndSortItems(sampleItems, 'history', '', 'overdue').map(i => i.id),
       humanSampleTitle: getHumanDisplayItem(sampleItems[3]).title,
     };
   })())`, ctx))) as Record<string, unknown>;
-  assert.deepEqual(sortedAndSearched.byOverdue, ['a', 'd', 'b', 'c']);
-  assert.deepEqual(sortedAndSearched.byUpdated, ['b', 'c', 'd', 'a']);
-  assert.deepEqual(sortedAndSearched.byOldest, ['c', 'a', 'd', 'b']);
+  assert.deepEqual(sortedAndSearched.stages, [
+    ['a', 'pending'],
+    ['b', 'completed'],
+    ['c', 'released'],
+    ['d', 'in_progress'],
+    ['e', 'in_progress'],
+  ]);
+  assert.deepEqual(sortedAndSearched.byOverdue, ['a', 'e', 'd', 'b', 'c']);
+  assert.deepEqual(sortedAndSearched.byUpdated, ['b', 'c', 'd', 'e', 'a']);
+  assert.deepEqual(sortedAndSearched.byOldest, ['c', 'a', 'd', 'e', 'b']);
   assert.deepEqual(sortedAndSearched.bySearch, ['d', 'b']);
   assert.deepEqual(sortedAndSearched.byStatus, ['c']);
-  assert.deepEqual(sortedAndSearched.byPending, ['a', 'd']);
+  assert.deepEqual(sortedAndSearched.byActive, ['e', 'd', 'a']);
+  assert.deepEqual(sortedAndSearched.byPending, ['a']);
+  assert.deepEqual(sortedAndSearched.byInProgress, ['e', 'd']);
   assert.deepEqual(sortedAndSearched.byDone, ['b']);
+  assert.deepEqual(sortedAndSearched.byHistory, ['b', 'c']);
   assert.equal(String(sortedAndSearched.humanSampleTitle).includes('waste'), false);
 
-  vm.runInContext(`renderAlmanacHeader('2026-12-25', [{ id: 'p1', isSample: false, status: 'sparked', elapsedDays: 365 }])`, ctx);
+  // Rule-to-Check: an in_progress plan (presentNote: null) MUST NOT falsely trigger "已亲手结清"; only genuine completion does!
+  vm.runInContext(`renderAlmanacHeader('2026-12-25', [{ id: 'p0', isSample: false, status: 'sparked', firstStepAction: '周末打电话', presentNote: null, elapsedDays: 365 }])`, ctx);
+  assert.equal(String(getEl('positive-momentum-pill').textContent), '');
+
+  vm.runInContext(`renderAlmanacHeader('2026-12-25', [{ id: 'p1', isSample: false, status: 'sparked', presentNote: '周末真的见到聊了三小时', elapsedDays: 365 }])`, ctx);
   assert.ok(String(getEl('almanac-date-text').textContent).includes('2026 年 12 月 25 日 · 星期五'));
   assert.ok(String(getEl('positive-momentum-pill').textContent).includes('已亲手结清 1 笔'));
 });
