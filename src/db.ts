@@ -134,8 +134,9 @@ export class RemainderStore {
     }
   }
 
-  private saveProfile(profile: QuotaProfile) {
+  private saveProfile(profile: QuotaProfile, checkBudget = true) {
     this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('profile', ?)").run(JSON.stringify(profile));
+    if (checkBudget) this.assertLedgerJsonBudget();
   }
 
   private profile(): QuotaProfile {
@@ -153,12 +154,12 @@ export class RemainderStore {
     }
   }
 
-  private saveItem(item: StoredItem) {
+  private saveItem(item: StoredItem, checkBudget = true) {
     const doc = { ...item, originMediaUrl: item.originMediaUrl?.slice(mediaPrefix.length) ?? null,
       presentMediaUrl: item.presentMediaUrl?.slice(mediaPrefix.length) ?? null };
     this.db.prepare('INSERT INTO items VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
       .run(item.id, JSON.stringify(doc));
-    this.assertLedgerJsonBudget();
+    if (checkBudget) this.assertLedgerJsonBudget();
   }
 
   private items(): StoredItem[] {
@@ -174,9 +175,9 @@ export class RemainderStore {
     return this.db.prepare('SELECT doc FROM rules ORDER BY rowid').all().map(row => JSON.parse(String(row.doc)));
   }
 
-  private saveRule(rule: AntiDeceptionRule) {
+  private saveRule(rule: AntiDeceptionRule, checkBudget = true) {
     this.db.prepare('INSERT INTO rules VALUES (?, ?)').run(rule.id, JSON.stringify(rule));
-    this.assertLedgerJsonBudget();
+    if (checkBudget) this.assertLedgerJsonBudget();
   }
 
   getState(): LedgerStateResponse {
@@ -438,22 +439,19 @@ export class RemainderStore {
       const incoming = new Map(items.map(item => [item.id, item]));
       for (const existing of this.items()) {
         if (existing.isSample) continue;
+        const replacement = incoming.get(existing.id);
+        if (existing.presentDate !== null) {
+          if (!replacement || replacement.isSample || replacement.presentDate !== existing.presentDate) {
+            immutable();
+          }
+        }
         const isProtected = Boolean(existing.sealHash) || existing.status === 'released';
         if (!isProtected) continue;
-        const replacement = incoming.get(existing.id);
         if (!replacement || replacement.isSample) immutable();
         if (existing.sealHash && replacement.sealHash !== existing.sealHash) immutable();
         if (existing.status === 'released') {
-          if (
-            replacement.status !== 'released' ||
-            replacement.releaseNote !== existing.releaseNote ||
-            replacement.releasedAt !== existing.releasedAt ||
-            replacement.firstStepAction !== existing.firstStepAction ||
-            replacement.presentNote !== existing.presentNote ||
-            replacement.presentDate !== existing.presentDate ||
-            replacement.presentMediaUrl !== existing.presentMediaUrl ||
-            replacement.originMediaUrl !== existing.originMediaUrl
-          ) {
+          const stripMutable = (it: StoredItem) => ({ ...it, verdicts: undefined, updatedAt: undefined });
+          if (canonicalJson(stripMutable(replacement)) !== canonicalJson(stripMutable(existing))) {
             immutable();
           }
         }
@@ -464,9 +462,9 @@ export class RemainderStore {
       }
       for (const image of media) this.writeMedia(image, false);
       this.db.exec('DELETE FROM items; DELETE FROM rules;');
-      this.saveProfile(profile);
-      for (const item of items) this.saveItem(item);
-      for (const rule of rules) this.saveRule(rule);
+      this.saveProfile(profile, false);
+      for (const item of items) this.saveItem(item, false);
+      for (const rule of rules) this.saveRule(rule, false);
     });
   }
 
@@ -475,7 +473,7 @@ export class RemainderStore {
     const now = this.clock();
     const today = ymd(now);
     const stamp = now.toISOString();
-    this.saveProfile({ ...DEFAULT_QUOTA_PROFILE, updatedAt: stamp });
+    this.saveProfile({ ...DEFAULT_QUOTA_PROFILE, updatedAt: stamp }, false);
     const card = (caption: string, drawing: string, color: string) => {
       const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">' +
         '<rect width="800" height="500" fill="' + color + '"/><g fill="none" stroke="#fae7bf" stroke-width="4">' +

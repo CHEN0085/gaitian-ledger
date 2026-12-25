@@ -120,7 +120,7 @@ test('importBackup prevents sealed erasure, sample downgrade, verdict rollback/r
     });
     assert.equal(store.getState().items[0].status, 'released');
 
-    // 5. Unsealed released item also cannot be rolled back to sparked via earlier backup
+    // 5. Unsealed released item also cannot be rolled back to sparked or have category/originQuote altered via backup
     store.createItem({
       category: 'self',
       title: '未封印但已庄重释怀的旧愿',
@@ -128,13 +128,32 @@ test('importBackup prevents sealed erasure, sample downgrade, verdict rollback/r
       originQuote: '当年的一句念头',
     });
     const unsealedId = store.getState().items[1].id;
+    const preSparkSnap = store.exportBackup();
     store.spark(unsealedId, { firstStepAction: '今晚20点写下第一页大纲并保存本地' });
+    // Pre-spark backup cannot wipe locked presentDate on an active non-sample item
+    assert.throws(() => store.importBackup(preSparkSnap), {
+      statusCode: 409,
+      code: 'SEAL_IMMUTABLE',
+    });
     const sparkedBeforeRelease = store.exportBackup();
     store.release(unsealedId, { releaseNote: '已经放下，不再回头修改' });
     assert.throws(() => store.importBackup(sparkedBeforeRelease), {
       statusCode: 409,
       code: 'SEAL_IMMUTABLE',
     });
+    const unsealedReleasedSnap = store.exportBackup();
+    for (const mutate of [
+      (b: BackupBundle) => { b.items[1].originQuote = '偷改未封印释怀条目的当年原话'; },
+      (b: BackupBundle) => { b.items[1].category = 'bond'; },
+      (b: BackupBundle) => { b.items[0].category = 'kinship'; },
+    ]) {
+      const forged = structuredClone(unsealedReleasedSnap);
+      mutate(forged);
+      assert.throws(() => store.importBackup(rehashBundle(forged)), {
+        statusCode: 409,
+        code: 'SEAL_IMMUTABLE',
+      });
+    }
   } finally {
     store.close();
     rmSync(tmpRoot, { recursive: true, force: true });
