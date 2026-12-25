@@ -453,23 +453,31 @@ html[data-theme="night"] .kbd-hint {
   justify-content: space-between;
   align-items: flex-end;
   gap: 0.75rem;
-  margin-bottom: 1.65rem;
+  margin-bottom: 1.35rem;
   padding-bottom: 1rem;
   border-bottom: 1px solid var(--line-soft);
 }
 
 .almanac-date-line {
-  font-size: 0.78rem;
-  letter-spacing: 0.06em;
+  font-size: 0.76rem;
+  letter-spacing: 0.05em;
   color: var(--stone);
   margin-bottom: 0.25rem;
 }
 
+.today-hero-headline {
+  margin: 0 0 0.28rem;
+  font-family: var(--font-serif);
+  font-size: clamp(1.28rem, 2.6vw, 1.52rem);
+  font-weight: 700;
+  line-height: 1.34;
+  color: var(--ink);
+}
+
 .almanac-epigram {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 0.98rem;
-  color: var(--ink-mid);
+  font-size: 0.88rem;
+  color: var(--stone);
 }
 
 .momentum-pill {
@@ -483,6 +491,39 @@ html[data-theme="night"] .kbd-hint {
   white-space: nowrap;
 }
 
+/* Top 2-Mode Segmented Pill: Flip Cards | Write Your Own */
+.compose-mode-switch {
+  display: inline-grid;
+  grid-template-columns: 1fr 1fr;
+  background: var(--subtle-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  padding: 0.24rem;
+  margin-bottom: 1.15rem;
+  width: min(320px, 100%);
+}
+
+.compose-mode-btn {
+  background: transparent;
+  border: none;
+  border-radius: 8px;
+  padding: 0.46rem 0.9rem;
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--stone);
+  transition: all 0.15s ease;
+}
+
+.compose-mode-btn:hover {
+  color: var(--ink);
+}
+
+.compose-mode-btn.is-active {
+  background: var(--card-bg);
+  color: var(--ink);
+  box-shadow: var(--shadow-xs);
+}
+
 .flipcard-shell {
   width: 100%;
   max-width: 540px;
@@ -492,16 +533,16 @@ html[data-theme="night"] .kbd-hint {
   display: flex;
   justify-content: center;
   gap: 0.35rem;
-  margin-bottom: 1rem;
+  margin-bottom: 0.85rem;
 }
 
 .deck-pill {
   background: transparent;
   border: 1px solid var(--line-soft);
   color: var(--stone);
-  padding: 0.3rem 0.8rem;
+  padding: 0.26rem 0.78rem;
   border-radius: 999px;
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   font-weight: 500;
   transition: all 0.15s ease;
 }
@@ -527,6 +568,106 @@ html[data-theme="night"] .kbd-hint {
   color: var(--stone);
   margin-bottom: 0.6rem;
   padding: 0 0.2rem;
+  min-height: 24px;
+}
+
+.progress-left-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.card-progress-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.32rem;
+}
+
+.progress-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--line-strong);
+  transition: all 0.18s ease;
+}
+
+.progress-dot.is-current {
+  width: 18px;
+  background: var(--ink);
+}
+
+.progress-dot.is-debt {
+  background: var(--cinnabar);
+}
+
+.progress-dot.is-ok {
+  background: var(--pine);
+  opacity: 0.55;
+}
+
+.cards-early-bar {
+  margin-top: 0.9rem;
+  background: var(--card-bg);
+  border: 1px solid var(--line-soft);
+  border-radius: 11px;
+  padding: 0.65rem 0.95rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-size: 0.84rem;
+  color: var(--ink-mid);
+  box-shadow: var(--shadow-xs);
+}
+
+.btn-early-print {
+  background: var(--cinnabar);
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 0.38rem 0.85rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.btn-early-print:hover {
+  background: var(--cinnabar-deep);
+}
+
+.celebration-bar {
+  margin-top: 1rem;
+  width: min(500px, 100%);
+  background: var(--pine-wash);
+  border: 1px solid rgba(31, 99, 73, 0.24);
+  border-radius: 13px;
+  padding: 1rem 1.2rem;
+  text-align: center;
+  color: var(--pine);
+  font-size: 0.92rem;
+}
+
+.tail-relation-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.5rem;
+}
+
+.detail-secondary-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+  margin-top: 1.2rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--line-soft);
+}
+
+.settings-export-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
 }
 
 @keyframes cardEnter {

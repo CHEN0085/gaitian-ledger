@@ -661,6 +661,7 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
       { id: 'a', title: '带爸妈看海', category: 'kinship', status: 'drifting', originDate: '2022', elapsedDays: 1200, updatedAt: '2026-12-20T00:00:00Z', originQuote: '等放假去' },
       { id: 'b', title: '发布作品初版', category: 'opus', status: 'sparked', originDate: '2024', elapsedDays: 600, updatedAt: '2026-12-25T00:00:00Z', originQuote: '怕做不好', presentNote: '已发出第一版' },
       { id: 'c', title: '旧执念', category: 'self', status: 'released', originDate: '2018', elapsedDays: 3000, updatedAt: '2026-12-24T00:00:00Z', originQuote: '早就不想做了', releaseNote: '已放下' },
+      { id: 'd', title: '从 waste 目录打捞余生第一件真正的主权作品', isSample: true, category: 'opus', status: 'slotted', presentDate: null, originDate: '2023', elapsedDays: 900, updatedAt: '2026-12-23T00:00:00Z', originQuote: '一直没动笔' },
     ];
     return {
       byOverdue: filterAndSortItems(sampleItems, 'all', '', 'overdue').map(i => i.id),
@@ -668,13 +669,19 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
       byOldest: filterAndSortItems(sampleItems, 'all', '', 'oldest').map(i => i.id),
       bySearch: filterAndSortItems(sampleItems, 'all', '第一版', 'overdue').map(i => i.id),
       byStatus: filterAndSortItems(sampleItems, 'released', '', 'overdue').map(i => i.id),
+      byPending: filterAndSortItems(sampleItems, 'pending', '', 'overdue').map(i => i.id),
+      byDone: filterAndSortItems(sampleItems, 'done', '', 'overdue').map(i => i.id),
+      humanSampleTitle: getHumanDisplayItem(sampleItems[3]).title,
     };
-  })())`, ctx))) as Record<string, string[]>;
-  assert.deepEqual(sortedAndSearched.byOverdue, ['a', 'b', 'c']);
-  assert.deepEqual(sortedAndSearched.byUpdated, ['b', 'c', 'a']);
-  assert.deepEqual(sortedAndSearched.byOldest, ['c', 'a', 'b']);
-  assert.deepEqual(sortedAndSearched.bySearch, ['b']);
+  })())`, ctx))) as Record<string, unknown>;
+  assert.deepEqual(sortedAndSearched.byOverdue, ['a', 'd', 'b', 'c']);
+  assert.deepEqual(sortedAndSearched.byUpdated, ['b', 'c', 'd', 'a']);
+  assert.deepEqual(sortedAndSearched.byOldest, ['c', 'a', 'd', 'b']);
+  assert.deepEqual(sortedAndSearched.bySearch, ['d', 'b']);
   assert.deepEqual(sortedAndSearched.byStatus, ['c']);
+  assert.deepEqual(sortedAndSearched.byPending, ['a', 'd']);
+  assert.deepEqual(sortedAndSearched.byDone, ['b']);
+  assert.equal(String(sortedAndSearched.humanSampleTitle).includes('waste'), false);
 
   vm.runInContext(`renderAlmanacHeader('2026-12-25', [{ id: 'p1', isSample: false, status: 'sparked', elapsedDays: 365 }])`, ctx);
   assert.ok(String(getEl('almanac-date-text').textContent).includes('2026 年 12 月 25 日 · 星期五'));
