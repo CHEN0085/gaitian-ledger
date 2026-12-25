@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { request } from 'node:http';
 import { createHash } from 'node:crypto';
 import { MAX_LEDGER_JSON_BYTES, RemainderStore } from '../src/db.ts';
-import { canonicalJson, computeItemSealHash } from '../src/engine.ts';
+import { canonicalJson, computeItemSealHash, validateConcreteText } from '../src/engine.ts';
 import { createRemainderServer, listenRemainderServer } from '../src/server.ts';
 import type { BackupBundle, LedgerStateResponse, MarkdownExportResult, RemainderItem } from '../src/types.ts';
 
@@ -589,4 +589,63 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   assert.equal(getEl('machine-saved-peek').innerHTML, '');
   vm.runInContext(`renderSavedPeek([{ id: 'u9', title: '带爸妈看海', isSample: false, status: 'drifting', elapsedDays: 400, isApproximateElapsed: true }])`, ctx);
   assert.ok(String(getEl('machine-saved-peek').innerHTML).includes('带爸妈看海') && String(getEl('machine-saved-peek').innerHTML).includes('约 400 天'));
+
+  // Plan A content engine: scene-tailored receipt breakdown, zero-friction ammunition, 30-sec total bill, and The Tail End math
+  const kinProfile = vm.runInContext(`buildSceneReceiptProfile({ title: '教我做红烧带鱼', category: 'kinship', emotionTag: 'waiting_perfect_time', elapsedDays: 2557, status: 'drifting' })`, ctx);
+  assert.equal(kinProfile.storeName, '【亲情时间补票处】');
+  assert.equal(kinProfile.breakdown.length, 3);
+  assert.ok(kinProfile.tailEndNote && kinProfile.tailEndNote.includes('The Tail End'));
+  assert.ok(kinProfile.diagnosis.includes('等忙完这阵'));
+
+  const opusProfile = vm.runInContext(`buildSceneReceiptProfile({ title: '发布作品', category: 'opus', emotionTag: 'perfectionism', elapsedDays: 730, status: 'drifting' })`, ctx);
+  assert.equal(opusProfile.storeName, '【未竟作品清算台】');
+  assert.equal(opusProfile.tailEndNote, null);
+  assert.ok(opusProfile.breakdown[0].value.includes('小时'));
+
+  const bondAmmo = vm.runInContext(`buildFulfillAmmunition({ title: '约老友吃饭', category: 'bond', elapsedDays: 1200 })`, ctx);
+  assert.equal(bondAmmo.type, 'social');
+  assert.equal(bondAmmo.cards.length, 3);
+
+  const selfAmmo = vm.runInContext(`buildFulfillAmmunition({ title: '体检复查', category: 'self', elapsedDays: 365 })`, ctx);
+  assert.equal(selfAmmo.type, 'steps');
+  assert.equal(selfAmmo.cards.length, 3);
+
+  const bill = vm.runInContext(`buildTotalBillAnalysis([
+    { id: '1', title: '陪爸妈吃饭', category: 'kinship', originDate: '2022', elapsedDays: 1638 },
+    { id: '2', title: '做自己的作品', category: 'opus', originDate: '2024', elapsedDays: 907 }
+  ])`, ctx);
+  assert.equal(bill.totalDays, 2545);
+  assert.equal(bill.earliestYear, 2022);
+  assert.equal(bill.topItem.id, '1');
+
+  const tail = vm.runInContext(`computeTailEndStats(58, 85, 6)`, ctx);
+  assert.equal(tail.remainingYears, 27);
+  assert.equal(tail.remainingDays, 162);
+  assert.ok(tail.passedPercent >= 95);
+
+  // Rule-to-Check guard: EVERY generated defaultConcreteStep and card.step across all 24 prompts, 12 audit items, and slogan-heavy inputs MUST pass backend validateConcreteText!
+  const allGeneratedSteps = vm.runInContext(`(() => {
+    const samples = [];
+    for (const [cat, cfg] of Object.entries(SCENE_CONFIG)) {
+      for (const p of cfg.prompts) samples.push({ title: p.title, category: cat, elapsedDays: 1000 });
+    }
+    for (const a of AUDIT_CHECKLIST_ITEMS) samples.push({ title: a.title, category: a.category, elapsedDays: 1000 });
+    samples.push(
+      { title: '等这阵子忙完，改天一定约顿饭', category: 'bond', elapsedDays: 1638 },
+      { title: '改天有空再以后多努力调整心态', category: 'opus', elapsedDays: 500 },
+      { title: '改天', category: 'self', elapsedDays: 100 }
+    );
+    const out = [];
+    for (const s of samples) {
+      const ammo = buildFulfillAmmunition(s);
+      out.push({ src: s.title, step: ammo.defaultConcreteStep });
+      for (const c of ammo.cards) out.push({ src: s.title, step: c.step });
+    }
+    return out;
+  })()`, ctx) as Array<{ src: string; step: string }>;
+  assert.ok(allGeneratedSteps.length >= 150);
+  for (const entry of allGeneratedSteps) {
+    const check = validateConcreteText(entry.step, '第一步');
+    assert.equal(check.ok, true, `Generated step failed backend concrete guard for "${entry.src}": "${entry.step}" -> ${check.reason}`);
+  }
 });

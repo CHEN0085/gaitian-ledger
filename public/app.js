@@ -90,9 +90,108 @@ const diptychNodeSelection = new Map(); // itemId -> { leftKey: string, rightKey
 
 // Someday Receipt Machine State (Front Door)
 let activeReceipt = null;
+let activeMachineMode = 'single'; // 'single' | 'audit'
+let activeScene = 'kinship';
+let activeExcuse = '';
+let promptPageIndex = 0;
+let activeFulfillMode = 'now'; // 'now' | 'done'
+let activeAuditBill = null;
+let lastTornSnapshot = null;
 let flipAnimToken = 0;
 let tearResultTimer = null;
 let audioCtxSingleton = null;
+
+// 24 Scene-Tailored Life Prompts (6 per scene)
+const SCENE_CONFIG = {
+  kinship: {
+    label: '家人与父母',
+    storeName: '【亲情时间补票处】',
+    placeholder: '例如：妈，下次回家教我做那道红烧带鱼',
+    prompts: [
+      { title: '「妈，下次回家教我做那道红烧带鱼」', yearsAgo: 7, excuse: 'waiting_perfect_time', quote: '那年冬至刚过，电话里随口说了一句“下次回来一定跟您学”，以为下次就是下个月。' },
+      { title: '「等放假一定带爸妈做一次全面体检」', yearsAgo: 2, excuse: 'waiting_perfect_time', quote: '每次听到他们说老毛病犯了，都说等手头这阵忙完就安排，结果拖过了一个又一个冬天。' },
+      { title: '「改天带父母去一趟他们一直想看的海」', yearsAgo: 4, excuse: 'overwhelm', quote: '总觉得要攒够一整个长假、做好完美攻略才出发，却忘了他们腿脚最好的年份正在倒数。' },
+      { title: '「这周末一定给家里打一通不催挂的长视频」', yearsAgo: 1, excuse: 'low_energy', quote: '每次接起电话都在忙工作或说“先挂了回头聊”，其实他们只是想多看看你吃饭的样子。' },
+      { title: '「回头把爸妈年轻时的旧相册扫描备份好」', yearsAgo: 3, excuse: 'overwhelm', quote: '相册已经微微泛黄了，总说等周末有空一张张整理，至今还没打开过第一页。' },
+      { title: '「回家前一定给爷爷奶奶 / 外婆外公录一段聊家常的声音」', yearsAgo: 3, excuse: 'waiting_perfect_time', quote: '总觉得以后回家的机会还多，却忘了声音和那些旧故事一旦错过就再也听不到了。' },
+    ],
+  },
+  bond: {
+    label: '老友与想见的人',
+    storeName: '【老友重逢账房】',
+    placeholder: '例如：等这阵子忙完，改天一定约顿饭',
+    prompts: [
+      { title: '「等这阵子忙完，改天一定约顿饭」', yearsAgo: 4, excuse: 'awkwardness', quote: '上次分开时说回头有空一定聚，后来连朋友圈都很少点开问候一句。' },
+      { title: '「下次路过你的城市，一定去找你坐坐」', yearsAgo: 5, excuse: 'waiting_perfect_time', quote: '明明高铁只要几个小时，却把“顺路再约”拖成了好几年没见过面。' },
+      { title: '「早就想好好跟你道一声谢（或解开那次误会）」', yearsAgo: 3, excuse: 'awkwardness', quote: '话在对话框里打了一半又删掉，总怕突然发过去显得太唐突。' },
+      { title: '「回头把以前一起拍的旧合照翻出来发给你」', yearsAgo: 2, excuse: 'low_energy', quote: '聊天时答应晚上回家就找，结果一转头就忘了，成了没下文的一句顺口溜。' },
+      { title: '「毕业之后说过每年至少聚齐一次的大学室友」', yearsAgo: 5, excuse: 'overwhelm', quote: '群里每次有人提议约饭都说“我都行看大家时间”，结果谁也没定下具体的那一天。' },
+      { title: '「给那个曾经帮过自己一把的老前辈 / 老师发句近况问候」', yearsAgo: 3, excuse: 'awkwardness', quote: '总觉得等自己混出点成绩再联系，结果一拖就是好几年不敢开口。' },
+    ],
+  },
+  opus: {
+    label: '一直想做的作品/事',
+    storeName: '【未竟作品清算台】',
+    placeholder: '例如：等准备充分就动手做那个自己的作品',
+    prompts: [
+      { title: '「等准备充分就动手做那个自己的作品」', yearsAgo: 3, excuse: 'perfectionism', quote: '总觉得资料还没看全、工具还没搭好，其实一直在躲着真正交出粗糙第一版的那天。' },
+      { title: '「改天认真更新简历和作品集，换一条想走的路」', yearsAgo: 2, excuse: 'overwhelm', quote: '每天下班都在抱怨现状，但周末打开空白简历文档五分钟又关掉了。' },
+      { title: '「等周末有整块时间，把拖了很久的副业第一版上线」', yearsAgo: 2, excuse: 'waiting_perfect_time', quote: '脑海里已经规划了十几个功能，现实里连给第一个真实用户看的页面还没发出去。' },
+      { title: '「把收藏夹里囤了上百篇教程的技能真正练出成品」', yearsAgo: 4, excuse: 'perfectionism', quote: '收藏等于学会的错觉让我很安心，但从没真正合上教程独立做完过一次。' },
+      { title: '「认真写完那篇 / 那本一直记在备忘录里的长文或故事」', yearsAgo: 3, excuse: 'perfectionism', quote: '大纲和金句攒了十几条，正文却始终停在第一段没再往下写。' },
+      { title: '「考完那个说了好几年、总差临门一脚的关键资格或语言」', yearsAgo: 3, excuse: 'low_energy', quote: '教材买了一套又一套，每次都从第一章第一页重新背起。' },
+    ],
+  },
+  self: {
+    label: '欠自己的身体与爱好',
+    storeName: '【欠自己的生活账本】',
+    placeholder: '例如：买回来就再也没翻过第三十页的旧书与旧琴',
+    prompts: [
+      { title: '「买回来就再也没翻过第三十页的旧书与旧琴」', yearsAgo: 5, excuse: 'low_energy', quote: '当时兴冲冲买回来，说周末一定每天练半小时，结果一放就是好几年。' },
+      { title: '「把体检报告上写了『建议复查』的那一项去医院看明白」', yearsAgo: 1, excuse: 'awkwardness', quote: '既嫌挂号麻烦，又有点不敢面对结果，一直拿“过两周不忙再去”糊弄过去。' },
+      { title: '「从下周一开始早睡半小时、认真去跑一次步」', yearsAgo: 2, excuse: 'low_energy', quote: '运动鞋就在门边摆着，每个周一都因为太累顺延到了“下周一”。' },
+      { title: '「攒个假期给自己来一次不回工作消息的独自旅行」', yearsAgo: 3, excuse: 'waiting_perfect_time', quote: '总怕请假耽误事、怕独自出门麻烦，结果连着好几年都没好好喘过一口气。' },
+      { title: '「把手机里攒了上万张照片和杂乱房间彻底断舍离一次」', yearsAgo: 2, excuse: 'overwhelm', quote: '一想到工程量太大就头疼，宁愿继续忍着爆满的存储空间也不愿动前 5 分钟。' },
+      { title: '「重新捡起小时候最喜欢、长大后却丢掉的那个小爱好」', yearsAgo: 6, excuse: 'waiting_perfect_time', quote: '总觉得成年人做“没用”的事很奢侈，却忘了那是让自己眼里重新有光的东西。' },
+    ],
+  },
+};
+
+// 12 High-Resonance Audit Checklist Items (3 per scene)
+const AUDIT_CHECKLIST_ITEMS = [
+  { id: 'aud-k1', category: 'kinship', defaultYears: 3, excuse: 'waiting_perfect_time', title: '答应陪爸妈好好吃顿饭、或学做一道拿手菜' },
+  { id: 'aud-k2', category: 'kinship', defaultYears: 2, excuse: 'waiting_perfect_time', title: '说过带爸妈去做一次全面体检或出门旅游' },
+  { id: 'aud-k3', category: 'kinship', defaultYears: 1, excuse: 'low_energy', title: '总想着周末给家里打一通不催挂的长视频' },
+  { id: 'aud-b1', category: 'bond', defaultYears: 3, excuse: 'awkwardness', title: '跟老朋友说过「等忙完这阵改天一定聚」' },
+  { id: 'aud-b2', category: 'bond', defaultYears: 4, excuse: 'waiting_perfect_time', title: '说过下次路过对方的城市一定去找 TA 坐坐' },
+  { id: 'aud-b3', category: 'bond', defaultYears: 2, excuse: 'awkwardness', title: '一直想认真给某个人道一声谢，或解开一次误会' },
+  { id: 'aud-o1', category: 'opus', defaultYears: 3, excuse: 'perfectionism', title: '等「准备充分」就动手做那个属于自己的作品' },
+  { id: 'aud-o2', category: 'opus', defaultYears: 2, excuse: 'overwhelm', title: '想认真整理作品集或简历，换一条真正想走的路' },
+  { id: 'aud-o3', category: 'opus', defaultYears: 3, excuse: 'perfectionism', title: '把收藏夹里囤了一堆教程的技能真正练出第一版' },
+  { id: 'aud-s1', category: 'self', defaultYears: 3, excuse: 'low_energy', title: '买回来就再也没翻过第三十页的旧书、乐器或装备' },
+  { id: 'aud-s2', category: 'self', defaultYears: 1, excuse: 'awkwardness', title: '体检报告上写了「建议复查」却一直拖着没去挂号' },
+  { id: 'aud-s3', category: 'self', defaultYears: 2, excuse: 'low_energy', title: '答应自己少熬夜、去跑一次步或来一场独行' },
+];
+
+const EXCUSE_DIAGNOSIS = {
+  waiting_perfect_time: '「等忙完这阵」是最温柔的谎话——忙完这一阵，前面永远还有下一阵。',
+  perfectionism: '你不是懒，你是怕一动手，做出来的现实配不上脑海里完美的想象。',
+  awkwardness: '其实对方并没有责怪你久未联系，只是你们都在等对方先发出第一句。',
+  overwhelm: '把整件事一口气想得太大，大脑就会自动按下逃避键；拆成 5 分钟就能动。',
+  low_energy: '你只是太累了，不必逼自己今晚做完，只摆出开头 2 分钟就已经赢了。',
+};
+
+const CATEGORY_DEFAULT_DIAGNOSIS = {
+  kinship: '我们总下意识以为家人的时间是无限的，其实每一次「下次」都在消耗余额。',
+  bond: '感情往往不是因为吵架走散的，而是在一次次「改天约」里慢慢静音的。',
+  opus: '拖住你的从来不是缺少教程，而是迟迟不肯交出那个「有点糙但真实存在」的第一版。',
+  self: '亏欠别人的很快会被催，唯独欠自己的承诺没人追债，所以最容易被无限顺延。',
+};
+
+const auditSelectionState = new Map(); // id -> { checked: boolean, yearsAgo: number }
+AUDIT_CHECKLIST_ITEMS.forEach((it) => {
+  auditSelectionState.set(it.id, { checked: false, yearsAgo: it.defaultYears });
+});
 
 // Focus Timer State
 let focusTimer = {
@@ -521,7 +620,8 @@ function buildReceiptFromItem(item) {
     title: item.title,
     originQuote: item.originQuote,
     originDate: item.originDate,
-    category: item.category,
+    category: item.category || guessCategoryFromText(item.title),
+    emotionTag: item.emotionTag || null,
     elapsedDays: item.elapsedDays,
     isApprox: Boolean(item.isApproximateElapsed),
     status: item.status,
@@ -530,6 +630,378 @@ function buildReceiptFromItem(item) {
     firstStepAction: item.firstStepAction || null,
     sealHash: item.sealHash || null,
   };
+}
+
+function getShortCleanTitle(title) {
+  return String(title || '').replace(/^[「『"“]+|[」』"”]+$/g, '').trim();
+}
+
+function sanitizeTopicForStep(title, fallback = '这件事') {
+  let clean = getShortCleanTitle(title);
+  for (const phrase of VAGUE_PHRASES) {
+    clean = clean.split(phrase).join('');
+  }
+  clean = clean
+    .replace(/^[，,、。！？!?\s]+|[，,、。！？!?\s]+$/g, '')
+    .replace(/[，,]{2,}/g, '，')
+    .trim();
+  if ([...clean].length < 2) return fallback;
+  return clean.length > 16 ? `${clean.slice(0, 16)}…` : clean;
+}
+
+function buildSceneReceiptProfile(receipt) {
+  const cat = SCENE_CONFIG[receipt?.category] ? receipt.category : guessCategoryFromText(receipt?.title || '');
+  const days = Math.max(0, Number(receipt?.elapsedDays || 0));
+  const isSettled = Boolean(receipt?.status === 'sparked' || (receipt?.status === 'slotted' && receipt?.presentDate));
+  const storeName = SCENE_CONFIG[cat].storeName;
+  const yearsApprox = Math.max(1, Math.round(days / 365.25));
+  const weeksApprox = Math.max(1, Math.round(days / 7));
+  const seasonsApprox = Math.max(1, Math.floor(days / 91.31));
+  const orbitsStr = (days / 365.2425).toFixed(1);
+
+  let lifeScale = `翻过了约 ${seasonsApprox} 个春夏秋冬`;
+  if (days <= 0) lifeScale = '就在今天刚说出口，趁热动手最轻';
+  else if (days >= 2200) lifeScale = '≈ 一只小猫从出生走到暮年';
+  else if (days >= 1400) lifeScale = '≈ 从大一新生一直读到毕业';
+  else if (days >= 700) lifeScale = `≈ 地球绕太阳转了 ${orbitsStr} 圈`;
+  else if (days >= 30) lifeScale = `≈ 跨过约 ${Math.max(1, Math.round(days / 29.53))} 次月圆月缺`;
+  else lifeScale = `≈ ${(days * 24).toLocaleString('zh-CN')} 小时静静溜走`;
+
+  let breakdown = [];
+  let tailEndNote = null;
+  let prescription = '';
+
+  if (cat === 'kinship') {
+    breakdown =
+      days >= 365
+        ? [
+            { label: '已错过的春节与中秋', value: `约 ${yearsApprox} 次春节 · ${yearsApprox} 次中秋` },
+            { label: '悄悄翻过的周末问候', value: `约 ${weeksApprox.toLocaleString('zh-CN')} 个周末` },
+            { label: '换算成生命尺度', value: lifeScale },
+          ]
+        : [
+            { label: '悄悄翻过的周末', value: days <= 0 ? '今天刚开始计时' : `约 ${weeksApprox} 个周末` },
+            { label: '静默溜走的小时', value: `约 ${(days * 24).toLocaleString('zh-CN')} 小时` },
+            { label: '换算成自然尺度', value: lifeScale },
+          ];
+    tailEndNote = '剩余见面提醒（The Tail End）：若一年只回家 2 次，每再拖 1 年，这一生面对面的总次数就实打实少掉 2 次。';
+    prescription = '今晚发一条不到 20 秒的语音给家人，直接约好这个周末通话或学做这件事的具体时间。';
+  } else if (cat === 'bond') {
+    breakdown =
+      days >= 365
+        ? [
+            { label: '彼此沉默的生日与跨年', value: `约 ${yearsApprox} 轮寒暑` },
+            { label: '停在聊天框的「下次聚」', value: `${days.toLocaleString('zh-CN')} 天未发出` },
+            { label: '换算成生命尺度', value: lifeScale },
+          ]
+        : [
+            { label: '停在聊天框里的沉默', value: days <= 0 ? '趁热发出去最自然' : `累计 ${days} 天未开口` },
+            { label: '跨过的月圆月缺', value: `约 ${Math.max(1, Math.round(days / 29.53))} 次月圆` },
+            { label: '开口阻力提示', value: '越久不发，下一次打招呼越难开口' },
+          ];
+    prescription = '点下方「今天就兑现」，直接一键复制 1 条零尴尬开场白发到微信，不强求立刻深聊。';
+  } else if (cat === 'opus') {
+    const lostHours = Math.max(3, Math.round((days / 7) * 3));
+    const versions = Math.max(1, Math.floor(lostHours / 40));
+    breakdown = [
+      { label: '按每周仅挤 3h 算已流走', value: days <= 0 ? '今天正好是第 0 小时' : `约 ${lostHours.toLocaleString('zh-CN')} 小时` },
+      { label: '原本够交付的粗糙初版', value: days <= 0 ? '今晚 15 分钟就能出雏形' : `约 ${versions} 个完整第一版` },
+      { label: '换算成自然刻度', value: lifeScale },
+    ];
+    prescription = '现在关掉教程与收藏夹，新建一个空白文件，花 5 分钟写出最丑的 3 行大纲并保存。';
+  } else {
+    breakdown = [
+      { label: '荒废的周末早晨', value: days <= 0 ? '从这个周末立刻开始' : `约 ${weeksApprox.toLocaleString('zh-CN')} 个双休日` },
+      { label: '大脑后台隐形内耗', value: days <= 0 ? '尚未产生逾期利息' : `静默挂起 ${days.toLocaleString('zh-CN')} 天` },
+      { label: '换算成生命尺度', value: lifeScale },
+    ];
+    prescription = '今天只做 2 分钟启动动作：把吃灰的书/装备摆到桌面上，或打开手机完成挂号预约。';
+  }
+
+  const diagnosis =
+    (receipt?.emotionTag && EXCUSE_DIAGNOSIS[receipt.emotionTag]) ||
+    CATEGORY_DEFAULT_DIAGNOSIS[cat];
+
+  const footerNote = isSettled
+    ? '此笔「改天」已亲手破冰核销 · 愿余生少一点下次'
+    : '本欠条免收违约金 · 今天迈出 5 分钟即可当场核销';
+
+  return {
+    category: cat,
+    storeName,
+    breakdown,
+    tailEndNote,
+    diagnosis,
+    prescription,
+    footerNote,
+    isSocial: cat === 'kinship' || cat === 'bond',
+  };
+}
+
+function buildFulfillAmmunition(receipt) {
+  const cat = SCENE_CONFIG[receipt?.category] ? receipt.category : guessCategoryFromText(receipt?.title || '');
+  const clean = getShortCleanTitle(receipt?.title || '这件事');
+  const shortTopic = sanitizeTopicForStep(receipt?.title, cat === 'bond' ? '老友聚会' : cat === 'kinship' ? '家人约定' : '这件事');
+  const days = Math.max(0, Number(receipt?.elapsedDays || 0));
+  const daysPhrase = days > 30 ? `拖了快 ${days.toLocaleString('zh-CN')} 天` : '惦记了很久';
+
+  if (cat === 'kinship') {
+    return {
+      type: 'social',
+      heading: '不知道怎么自然开口？选一条直接复制发微信，或点「设为第一步」：',
+      defaultConcreteStep: `今晚 8 点前给家人发一条 20 秒语音，定下周末兑现「${shortTopic}」的具体时间`,
+      cards: [
+        {
+          tone: '轻松自然',
+          message: `妈/爸，刚才刷到一个算时间的小工具，突然发现「${clean}」这事居然已经${daysPhrase}了！这周末有空吗，咱们视频/回家把这事安排上吧～`,
+          step: `今晚发微信/语音给爸妈约好这周末兑现「${shortTopic}」的具体时间`,
+        },
+        {
+          tone: '坦诚暖心',
+          message: `最近总觉得时间过得太快，想起之前答应过「${clean}」一直没兑现。不想再拖延了，这周挑一天我专门空出来陪你们好不好？`,
+          step: `今晚打一通 10 分钟不催挂的电话，跟父母定下「${shortTopic}」的明确日期`,
+        },
+        {
+          tone: '直接定日程',
+          message: `本周六下午或者周日上午你们哪天方便呀？我提前把东西/时间准备好，这次一定把「${clean}」给办了。`,
+          step: `现在打开日历锁定本周末 2 小时，发消息跟家里确认「${shortTopic}」`,
+        },
+      ],
+    };
+  }
+
+  if (cat === 'bond') {
+    return {
+      type: 'social',
+      heading: '怕隔太久发消息尴尬？选一条零压力开场白，一键复制去微信发：',
+      defaultConcreteStep: `现在发一条不超过 30 字的微信给对方，自然约好「${shortTopic}」的见面时间`,
+      cards: [
+        {
+          tone: '借小工具自然破冰',
+          message: `哈喽！刚才玩一个「改天欠条机」，一算发现咱俩上次说「${clean}」竟然已经${daysPhrase}了哈哈。最近忙不忙？挑个周末吃顿饭呀！`,
+          step: `今晚发微信给老友，约好下两周内见面兑现「${shortTopic}」`,
+        },
+        {
+          tone: '零压力轻量问候',
+          message: `突然想起你了，最近一切都还好吗？不用急着回长消息，等你有空咱约杯咖啡或打个电话叙叙旧。`,
+          step: `现在发一条 20 字以内的轻松问候给老友，不强求立刻深聊`,
+        },
+        {
+          tone: '直接给两个时间',
+          message: `不想再把见面拖到明年啦！下周六晚上或者下周日下午，你哪天有空？我来订地方。`,
+          step: `现在发消息给出两个具体备选时间，把「${shortTopic}」落到日历上`,
+        },
+      ],
+    };
+  }
+
+  if (cat === 'opus') {
+    return {
+      type: 'steps',
+      heading: '不用苦想第一步——按此刻精力挑一档微步骤，点一下立刻填入：',
+      defaultConcreteStep: `今晚关掉参考资料，用 5 分钟新建空白文件写出「${shortTopic}」的 3 行粗糙大纲`,
+      cards: [
+        {
+          tone: '2 分钟极速起手',
+          message: `新建一个空白文档/项目文件夹，只写下「${shortTopic}」的标题和最核心的 3 行丑大纲并保存。`,
+          step: `现在用 2 分钟新建文件并写下「${shortTopic}」的 3 行粗糙大纲`,
+        },
+        {
+          tone: '5 分钟破冰动作',
+          message: `关掉所有教程和搜索标签页，给「${shortTopic}」写出/做出哪怕很丑但能看的第一小段，绝不回头修改。`,
+          step: `今晚关掉教程，花 5 分钟完成「${shortTopic}」的第一小段粗糙草稿`,
+        },
+        {
+          tone: '15 分钟交付初版',
+          message: `开启 15 分钟静音倒计时，专心把「${shortTopic}」最小可演示原型跑起来，完成后立刻存一张截图。`,
+          step: `开启 15 分钟静音倒计时，推进「${shortTopic}」最小原型并截一张进度图`,
+        },
+      ],
+    };
+  }
+
+  return {
+    type: 'steps',
+    heading: '降低启动阻力——挑一个今天 5 分钟内绝对能干完的动作：',
+    defaultConcreteStep: `今晚花 5 分钟把「${shortTopic}」需要的物品摆到桌面或完成第一步预约`,
+    cards: [
+      {
+        tone: '2 分钟极简启动',
+        message: `把「${shortTopic}」用到的书、装备或病历/清单摆到最显眼的桌面上，拍张照片作为重启起点。`,
+        step: `今晚用 2 分钟把「${shortTopic}」的物品摆到桌面并拍一张今日起点照`,
+      },
+      {
+        tone: '5 分钟真正开始',
+        message: `只做 5 分钟：翻开第 1 页、练 5 分钟、或者打开手机完成医院挂号/日程预约，做完就允许休息。`,
+        step: `今晚只花 5 分钟实际动手推进「${shortTopic}」（读 1 页 / 预约 / 动起来）`,
+      },
+      {
+        tone: '15 分钟沉浸享受',
+        message: `手机开免打扰，开启 15 分钟计时，心无旁骛地把这段时间还给「${shortTopic}」和自己。`,
+        step: `手机开免打扰，开启 15 分钟倒计时专心把这段时间还给「${shortTopic}」`,
+      },
+    ],
+  };
+}
+
+function buildTotalBillAnalysis(entries) {
+  const totalDays = entries.reduce((sum, it) => sum + Number(it.elapsedDays || 0), 0);
+  const totalSomedayYears = (totalDays / 365.2425).toFixed(1);
+  const earliestYear = entries.reduce((minY, it) => Math.min(minY, Number(String(it.originDate).slice(0, 4)) || minY), 9999);
+
+  const catCounts = { kinship: 0, bond: 0, opus: 0, self: 0 };
+  for (const it of entries) catCounts[it.category] = (catCounts[it.category] || 0) + 1;
+  const sortedCats = Object.entries(catCounts).sort((a, b) => b[1] - a[1]);
+  const dominantCategory = sortedCats[0]?.[0] || 'self';
+
+  let personaTitle = '全能型「改天」大户';
+  let personaDesc = '你把太多真心想做、真心想见的人，都轻轻放进了「以后有空」的候车室里。';
+
+  if (entries.length >= 8) {
+    personaTitle = '大脑后台过载的「改天」大户';
+    personaDesc = '你不是不在乎生活，而是背了太多未关闭的旧窗口——今晚先亲手撕掉 2 张、兑现 1 张，整个人就会轻一半。';
+  } else if (dominantCategory === 'kinship') {
+    personaTitle = '把最亲近的人留给「下次」的人';
+    personaDesc = '越是包容你的人，越容易被排在日程表最后。其实他们要的从来不是完美的安排，而是今晚一通不赶时间的电话。';
+  } else if (dominantCategory === 'bond') {
+    personaTitle = '嘴硬心软的沉默想念型';
+    personaDesc = '你心里记得很多人，只是每次点开对话框又怕打扰。发出一句很轻的问候，比在心里想念三年更有力量。';
+  } else if (dominantCategory === 'opus') {
+    personaTitle = '重度「等准备好」收藏家';
+    personaDesc = '你攒了很多想法和参考资料，只差允许自己交出一个“不完美但真实存在”的粗糙第一版。';
+  } else if (dominantCategory === 'self') {
+    personaTitle = '最擅长亏欠自己的温柔好人';
+    personaDesc = '别人交代的事你很少迟到，唯独答应自己的休息、身体和爱好一拖再拖——今晚先还自己 5 分钟。';
+  }
+
+  // Pick the most emotionally urgent item (kinship first among oldest, else longest overdue)
+  const topItem = [...entries].sort((a, b) => {
+    const scoreA = a.elapsedDays + (a.category === 'kinship' ? 400 : 0);
+    const scoreB = b.elapsedDays + (b.category === 'kinship' ? 400 : 0);
+    return scoreB - scoreA;
+  })[0] || null;
+
+  return {
+    items: entries,
+    totalDays,
+    totalSomedayYears,
+    earliestYear: earliestYear === 9999 ? 2023 : earliestYear,
+    dominantCategory,
+    personaTitle,
+    personaDesc,
+    topItem,
+  };
+}
+
+function computeTailEndStats(currentAge, expectAge, daysPerYear) {
+  const safeCur = Math.max(1, Number(currentAge) || 58);
+  const safeExp = Math.max(safeCur, Number(expectAge) || 85);
+  const safeDays = Math.max(1, Number(daysPerYear) || 6);
+  const remainingYears = Math.max(0, safeExp - safeCur);
+  const remainingDays = remainingYears * safeDays;
+  const childhoodTogetherDays = 18 * 340;
+  const passedPercent = Math.min(99, Math.max(10, Math.round((childhoodTogetherDays / (childhoodTogetherDays + remainingDays)) * 100)));
+  return { remainingYears, remainingDays, passedPercent };
+}
+
+function renderScenePrompts() {
+  const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
+  const input = document.getElementById('machine-quote-input');
+  if (input) input.placeholder = cfg.placeholder;
+
+  document.querySelectorAll('.scene-pill[data-scene]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.scene === activeScene);
+  });
+
+  const container = document.getElementById('scene-prompt-chips');
+  if (!container) return;
+  const start = (promptPageIndex * 3) % cfg.prompts.length;
+  const visible = [0, 1, 2].map((offset) => cfg.prompts[(start + offset) % cfg.prompts.length]);
+
+  container.innerHTML = visible
+    .map(
+      (p) => `
+      <button type="button" class="instant-chip" data-fill-title="${escapeHtml(p.title)}" data-fill-years="${p.yearsAgo}" data-fill-excuse="${escapeHtml(p.excuse)}" data-fill-quote="${escapeHtml(p.quote)}">
+        ${escapeHtml(getShortCleanTitle(p.title))} · ${p.yearsAgo}年前
+      </button>`
+    )
+    .join('');
+}
+
+function renderAuditChecklist() {
+  const grid = document.getElementById('audit-checklist-grid');
+  if (!grid) return;
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const curYear = Number(todayStr.slice(0, 4));
+
+  grid.innerHTML = AUDIT_CHECKLIST_ITEMS.map((item) => {
+    const st = auditSelectionState.get(item.id) || { checked: false, yearsAgo: item.defaultYears };
+    const catLabel = SCENE_CONFIG[item.category]?.label || '生活';
+    return `
+      <div class="audit-check-card ${st.checked ? 'is-checked' : ''}" data-audit-card="${escapeHtml(item.id)}">
+        <label class="audit-check-top">
+          <input type="checkbox" class="audit-item-chk" data-audit-id="${escapeHtml(item.id)}" ${st.checked ? 'checked' : ''} />
+          <span class="audit-check-title">${escapeHtml(item.title)}</span>
+        </label>
+        <div class="audit-check-meta">
+          <span class="audit-cat-tag">${escapeHtml(catLabel)}</span>
+          <select class="audit-year-select mono-num" data-audit-year="${escapeHtml(item.id)}" aria-label="大约拖了几年">
+            ${[1, 2, 3, 5, 7]
+              .map((yr) => `<option value="${yr}" ${st.yearsAgo === yr ? 'selected' : ''}>约 ${yr} 年前（${curYear - yr}年）</option>`)
+              .join('')}
+          </select>
+        </div>
+      </div>
+    `;
+  }).join('');
+  updateAuditLiveSummary();
+}
+
+function collectCheckedAuditEntries() {
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const curYear = Number(todayStr.slice(0, 4));
+  const entries = [];
+  for (const item of AUDIT_CHECKLIST_ITEMS) {
+    const st = auditSelectionState.get(item.id);
+    if (!st?.checked) continue;
+    const yr = Math.max(1990, curYear - st.yearsAgo);
+    const originDate = String(yr);
+    const parsed = parseMachineOriginDate(originDate, todayStr);
+    entries.push({
+      id: item.id,
+      title: item.title,
+      category: item.category,
+      emotionTag: item.excuse || null,
+      yearsAgo: st.yearsAgo,
+      originDate,
+      elapsedDays: parsed.ok ? parsed.elapsedDays : st.yearsAgo * 365,
+      isApprox: true,
+    });
+  }
+  return entries;
+}
+
+function updateAuditLiveSummary() {
+  const entries = collectCheckedAuditEntries();
+  const totalDays = entries.reduce((sum, e) => sum + e.elapsedDays, 0);
+  const cntEl = document.getElementById('audit-selected-count');
+  const daysEl = document.getElementById('audit-selected-days');
+  const printBtn = document.getElementById('btn-audit-print');
+  if (cntEl) cntEl.textContent = String(entries.length);
+  if (daysEl) daysEl.textContent = totalDays.toLocaleString('zh-CN');
+  if (printBtn) printBtn.disabled = entries.length === 0;
+}
+
+function switchMachineMode(mode) {
+  activeMachineMode = mode;
+  document.querySelectorAll('.mode-switch-pill[data-machine-mode]').forEach((btn) => {
+    const isAct = btn.dataset.machineMode === mode;
+    btn.classList.toggle('is-active', isAct);
+    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
+  });
+  document.getElementById('compose-single-panel')?.classList.toggle('hidden', mode !== 'single');
+  document.getElementById('compose-audit-panel')?.classList.toggle('hidden', mode !== 'audit');
+  if (mode === 'audit') renderAuditChecklist();
 }
 
 function syncMachineYearOptions(serverToday) {
@@ -563,7 +1035,7 @@ function openMachineView(resetToCompose = false) {
   document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'false');
   if (resetToCompose) {
     showMachineStage('stage-compose');
-    document.getElementById('machine-quote-input')?.focus();
+    if (activeMachineMode === 'single') document.getElementById('machine-quote-input')?.focus();
   }
   if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -589,7 +1061,7 @@ function showMachineStage(stageId) {
     clearTimeout(tearResultTimer);
     tearResultTimer = null;
   }
-  ['stage-compose', 'stage-flipping', 'stage-receipt'].forEach((id) => {
+  ['stage-compose', 'stage-flipping', 'stage-receipt', 'stage-audit-receipt'].forEach((id) => {
     document.getElementById(id)?.classList.toggle('hidden', id !== stageId);
   });
 }
@@ -626,11 +1098,70 @@ function renderSavedPeek(items) {
   peekEl.classList.remove('hidden');
 }
 
+function renderFulfillAmmunition(receipt) {
+  const box = document.getElementById('rcpt-ammo-box');
+  if (!box || !receipt) return;
+  const ammo = buildFulfillAmmunition(receipt);
+  const isSocial = ammo.type === 'social';
+  box.innerHTML = `
+    <div class="ammo-title">
+      <span>${escapeHtml(ammo.heading)}</span>
+      ${
+        isSocial
+          ? `<button type="button" class="ammo-btn" data-ammo-invite="1">下载「今日兑现邀请函」(.PNG)</button>`
+          : ''
+      }
+    </div>
+    <div class="ammo-list">
+      ${ammo.cards
+        .map(
+          (c, idx) => `
+        <div class="ammo-card">
+          <div class="ammo-card-top">
+            <span class="ammo-tone-tag">${escapeHtml(c.tone)}</span>
+            <div class="ammo-card-actions">
+              ${isSocial ? `<button type="button" class="ammo-btn" data-copy-ammo="${idx}">复制发微信</button>` : ''}
+              <button type="button" class="ammo-btn is-primary" data-apply-ammo="${idx}">设为今天第一步</button>
+            </div>
+          </div>
+          <p class="ammo-text">${escapeHtml(c.message)}</p>
+        </div>`
+        )
+        .join('')}
+    </div>
+  `;
+  box.dataset.defaultStep = ammo.defaultConcreteStep;
+}
+
+function syncFulfillModeUI(mode) {
+  activeFulfillMode = mode;
+  document.querySelectorAll('.fulfill-mode-tab[data-fulfill-mode]').forEach((t) => {
+    const act = t.dataset.fulfillMode === mode;
+    t.classList.toggle('is-active', act);
+    t.setAttribute('aria-selected', act ? 'true' : 'false');
+  });
+  const extras = document.getElementById('rcpt-done-extras');
+  const timerBtn = document.getElementById('btn-fulfill-timer-submit');
+  const stampBtn = document.getElementById('btn-fulfill-stamp-submit');
+  const actionLabel = document.getElementById('rcpt-fulfill-action-label');
+  if (mode === 'now') {
+    extras?.classList.add('hidden');
+    timerBtn?.classList.remove('hidden');
+    if (stampBtn) stampBtn.textContent = '不用计时，直接盖绿章';
+    if (actionLabel) actionLabel.textContent = '接下来 5 分钟立刻去做的具体第一步（点上方建议即可一键填入）';
+  } else {
+    extras?.classList.remove('hidden');
+    timerBtn?.classList.add('hidden');
+    if (stampBtn) stampBtn.textContent = '盖上「已兑现」青玉印章';
+    if (actionLabel) actionLabel.textContent = '你刚才迈出的具体第一步';
+  }
+}
+
 function renderReceiptCard(receipt) {
   const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
   const isSettled = Boolean(receipt.status === 'sparked' || (receipt.status === 'slotted' && receipt.presentDate));
   const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
-  const equivalents = buildHumanEquivalents(receipt.elapsedDays || 0);
+  const profile = buildSceneReceiptProfile(receipt);
 
   const paperEl = document.getElementById('receipt-paper');
   const tornEl = document.getElementById('receipt-torn-halves');
@@ -652,12 +1183,13 @@ function renderReceiptCard(receipt) {
 
   if (paperEl) {
     paperEl.classList.remove('hidden');
-    // Retrigger receipt feed-out animation cleanly
     paperEl.style.animation = 'none';
     void paperEl.offsetWidth;
     paperEl.style.animation = '';
   }
 
+  const storeEl = document.getElementById('rcpt-store-name');
+  if (storeEl) storeEl.textContent = profile.storeName;
   document.getElementById('rcpt-serial').textContent = makeSerialCode(receipt, todayStr);
   document.getElementById('rcpt-title').textContent = receipt.title;
   const quoteEl = document.getElementById('rcpt-quote');
@@ -677,7 +1209,34 @@ function renderReceiptCard(receipt) {
   daysEl.textContent = daysStr;
   daysEl.classList.toggle('is-settled', isSettled);
 
-  document.getElementById('rcpt-equivalents').innerHTML = equivalents.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
+  // Itemized Scene Breakdown
+  document.getElementById('rcpt-equivalents').innerHTML = profile.breakdown
+    .map(
+      (row) => `
+      <li class="receipt-breakdown-row">
+        <span class="receipt-breakdown-label">${escapeHtml(row.label)}</span>
+        <span class="receipt-breakdown-val mono-num">${escapeHtml(row.value)}</span>
+      </li>`
+    )
+    .join('');
+
+  // Kinship Tail-End note
+  const tailNoteEl = document.getElementById('rcpt-tail-note');
+  if (tailNoteEl) {
+    if (profile.tailEndNote) {
+      tailNoteEl.textContent = profile.tailEndNote;
+      tailNoteEl.classList.remove('hidden');
+    } else {
+      tailNoteEl.classList.add('hidden');
+    }
+  }
+
+  // Diagnosis & Printed 3-min prescription
+  const diagEl = document.getElementById('rcpt-diagnosis');
+  if (diagEl) diagEl.textContent = profile.diagnosis;
+  const rxEl = document.getElementById('rcpt-prescription');
+  if (rxEl) rxEl.textContent = profile.prescription;
+  document.getElementById('rcpt-rx-row')?.classList.toggle('hidden', isSettled);
 
   const settledBlock = document.getElementById('rcpt-settled-block');
   if (isSettled) {
@@ -694,18 +1253,20 @@ function renderReceiptCard(receipt) {
   stampEl.innerHTML = isSettled
     ? '<span>已 兑 现</span><small>终 于 动 手</small>'
     : '<span>未 兑 现</span><small>改 天 再 说</small>';
-  // Retrigger stamp slam animation
   stampEl.style.animation = 'none';
   void stampEl.offsetWidth;
   stampEl.style.animation = '';
 
   document.getElementById('rcpt-footer-code').textContent = receipt.sealHash
     ? `SHA-256 · ${receipt.sealHash.slice(0, 16).toUpperCase()}`
-    : 'REMAINDER · LOCAL ARCHIVE · 本地零云端';
+    : profile.footerNote;
 
   // Update actions below receipt
   const fulfillBtn = document.getElementById('btn-rcpt-fulfill');
   if (fulfillBtn) fulfillBtn.textContent = isSettled ? '补充今天的兑现记录' : '我今天就把它兑现掉';
+
+  const inviteBtn = document.getElementById('btn-rcpt-invite-png');
+  if (inviteBtn) inviteBtn.classList.toggle('hidden', !profile.isSocial);
 
   const storeBtn = document.getElementById('btn-rcpt-store');
   if (storeBtn) {
@@ -718,31 +1279,63 @@ function renderReceiptCard(receipt) {
   }
 }
 
-function runFlipRevealAndPrint(receipt) {
-  activeReceipt = receipt;
-  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
-  const parsed = parseMachineOriginDate(receipt.originDate, todayStr);
-  const originYear = parsed.ok ? parsed.originYear : Number(todayStr.slice(0, 4));
-  const todayYear = parsed.ok ? parsed.todayYear : Number(todayStr.slice(0, 4));
-  const targetDays = receipt.elapsedDays ?? (parsed.ok ? parsed.elapsedDays : 0);
+function renderAuditReceipt(analysis) {
+  activeAuditBill = analysis;
+  const todayStr = appState?.serverToday || '2026-12-25';
+  document.getElementById('audit-rcpt-serial').textContent = `NO. ${todayStr.replace(/-/g, '')}-ALL`;
+  document.getElementById('audit-rcpt-date-line').textContent = `核对日期 ${todayStr} · 共勾选 ${analysis.items.length} 笔未兑现「改天」`;
 
+  document.getElementById('audit-rcpt-items').innerHTML = analysis.items
+    .map(
+      (it, idx) => `
+      <li class="audit-bill-row">
+        <div>
+          <span class="audit-bill-idx mono-num">${String(idx + 1).padStart(2, '0')}</span>
+          <span>${escapeHtml(it.title)}</span>
+        </div>
+        <span class="audit-bill-days mono-num">约 ${it.elapsedDays.toLocaleString('zh-CN')} 天</span>
+      </li>`
+    )
+    .join('');
+
+  document.getElementById('audit-rcpt-total-days').textContent = `约 ${analysis.totalDays.toLocaleString('zh-CN')} 天`;
+  document.getElementById('audit-rcpt-total-years').textContent = `折合 ${analysis.totalSomedayYears} 个在后台悄悄流走的「改天年」`;
+  document.getElementById('audit-persona-title').textContent = analysis.personaTitle;
+  document.getElementById('audit-persona-desc').textContent = analysis.personaDesc;
+  document.getElementById('audit-stamp-count').textContent = `共 ${analysis.items.length} 笔`;
+
+  const topBtn = document.getElementById('btn-audit-act-top');
+  if (topBtn && analysis.topItem) {
+    const shortTitle = getShortCleanTitle(analysis.topItem.title);
+    topBtn.textContent = `先兑现最扎心的一条：${shortTitle.length > 12 ? `${shortTitle.slice(0, 12)}…` : shortTitle}`;
+  }
+  const storeAllBtn = document.getElementById('btn-audit-store-all');
+  if (storeAllBtn) {
+    storeAllBtn.disabled = false;
+    storeAllBtn.textContent = `一键全部收进我的抽屉 (${analysis.items.length} 条)`;
+  }
+}
+
+function runFlipAnimation({ originYear, todayYear, targetDays, eyebrow, onComplete }) {
   const reducedMotion =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
     window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   if (reducedMotion || targetDays <= 0) {
-    showMachineStage('stage-receipt');
-    renderReceiptCard(receipt);
+    onComplete();
     playStampSound();
     return;
   }
+
+  const eyeEl = document.getElementById('flip-eyebrow-text');
+  if (eyeEl && eyebrow) eyeEl.textContent = eyebrow;
 
   showMachineStage('stage-flipping');
   const myToken = ++flipAnimToken;
   const yearEl = document.getElementById('flip-year-display');
   const daysEl = document.getElementById('flip-days-display');
-  const durationMs = 1380;
+  const durationMs = 1350;
   const startAt = performance.now();
   let lastShownYear = originYear;
 
@@ -771,16 +1364,53 @@ function runFlipRevealAndPrint(receipt) {
       daysEl.textContent = targetDays.toLocaleString('zh-CN');
       setTimeout(() => {
         if (myToken !== flipAnimToken) return;
-        showMachineStage('stage-receipt');
-        renderReceiptCard(receipt);
+        onComplete();
         playStampSound();
-      }, 220);
+      }, 210);
     }
   };
   requestAnimationFrame(step);
 }
 
-function triggerTearCeremony(receipt, persistedToDrawer) {
+function runFlipRevealAndPrint(receipt) {
+  activeReceipt = receipt;
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const parsed = parseMachineOriginDate(receipt.originDate, todayStr);
+  const originYear = parsed.ok ? parsed.originYear : Number(todayStr.slice(0, 4));
+  const todayYear = parsed.ok ? parsed.todayYear : Number(todayStr.slice(0, 4));
+  const targetDays = receipt.elapsedDays ?? (parsed.ok ? parsed.elapsedDays : 0);
+
+  runFlipAnimation({
+    originYear,
+    todayYear,
+    targetDays,
+    eyebrow: '正在核对那句「改天」至今走过的时间',
+    onComplete: () => {
+      showMachineStage('stage-receipt');
+      renderReceiptCard(receipt);
+    },
+  });
+}
+
+function runAuditFlipAndPrint(entries) {
+  const analysis = buildTotalBillAnalysis(entries);
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const todayYear = Number(todayStr.slice(0, 4));
+
+  runFlipAnimation({
+    originYear: analysis.earliestYear,
+    todayYear,
+    targetDays: analysis.totalDays,
+    eyebrow: `正在汇总你勾选的 ${entries.length} 句「改天」累计逾期天数`,
+    onComplete: () => {
+      showMachineStage('stage-audit-receipt');
+      renderAuditReceipt(analysis);
+    },
+  });
+}
+
+function triggerTearCeremony(receipt, persistedToDrawer, releaseNote) {
+  lastTornSnapshot = { receipt, releaseNote };
   const paperEl = document.getElementById('receipt-paper');
   const tornEl = document.getElementById('receipt-torn-halves');
   const leftHalf = document.getElementById('torn-half-left');
@@ -830,6 +1460,10 @@ function triggerTearCeremony(receipt, persistedToDrawer) {
   }, reducedMotion ? 20 : 880);
 }
 
+// ----------------------------------------------------------------------------
+// Four High-DPI Offline Canvas Exporters (Receipt / Total Bill / Invitation / Relief)
+// ----------------------------------------------------------------------------
+
 function drawReceiptDashedLine(ctx, x1, x2, y) {
   ctx.save();
   ctx.strokeStyle = '#bcc5d3';
@@ -842,30 +1476,15 @@ function drawReceiptDashedLine(ctx, x1, x2, y) {
   ctx.restore();
 }
 
-function exportReceiptPng(receipt) {
-  const canvas = document.getElementById('receipt-export-canvas');
-  if (!canvas || !receipt) return;
-  const ctx = canvas.getContext('2d');
-  const W = 1080;
-  const H = 1620;
-  canvas.width = W;
-  canvas.height = H;
-
-  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
-  const isSettled = Boolean(receipt.status === 'sparked' || (receipt.status === 'slotted' && receipt.presentDate));
-  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
-  const equivalents = buildHumanEquivalents(receipt.elapsedDays || 0);
-
-  // Studio desk background
+function drawThermalPaperBase(ctx, W, H, paperH) {
   const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
   bgGrad.addColorStop(0, '#1a202c');
   bgGrad.addColorStop(1, '#11151d');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, W, H);
 
-  // Metallic thermal printer slot mouth
   const slotX = 110;
-  const slotY = 92;
+  const slotY = 76;
   const slotW = W - 220;
   const slotH = 38;
   ctx.fillStyle = '#252c3b';
@@ -878,11 +1497,9 @@ function exportReceiptPng(receipt) {
   ctx.fillStyle = '#090b10';
   ctx.fillRect(slotX + 36, slotY + 13, slotW - 72, 11);
 
-  // Thermal receipt paper sheet with real serrated top & bottom teeth
-  const px = 148;
+  const px = 136;
   const py = slotY + slotH - 8;
-  const pw = W - 296;
-  const ph = 1370;
+  const pw = W - 272;
   const toothW = 24;
   const toothH = 14;
   const toothCount = Math.floor(pw / toothW);
@@ -900,152 +1517,602 @@ function exportReceiptPng(receipt) {
     ctx.lineTo(tx + toothW, py + toothH);
   }
   ctx.lineTo(px + pw, py + toothH);
-  ctx.lineTo(px + pw, py + ph - toothH);
+  ctx.lineTo(px + pw, py + paperH - toothH);
   for (let i = toothCount - 1; i >= 0; i--) {
     const tx = px + i * toothW;
-    ctx.lineTo(tx + toothW / 2, py + ph);
-    ctx.lineTo(tx, py + ph - toothH);
+    ctx.lineTo(tx + toothW / 2, py + paperH);
+    ctx.lineTo(tx, py + paperH - toothH);
   }
-  ctx.lineTo(px, py + ph - toothH);
+  ctx.lineTo(px, py + paperH - toothH);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
 
-  const ix = px + 60;
-  const iw = pw - 120;
-  let y = py + 76;
+  return { px, py, pw, ph: paperH, ix: px + 56, iw: pw - 112 };
+}
 
-  // Header metadata
-  ctx.fillStyle = '#667387';
-  ctx.font = '600 22px Consolas, monospace';
-  ctx.fillText('改天欠条 // SOMEDAY RECEIPT', ix, y);
-  ctx.textAlign = 'right';
-  ctx.fillText(makeSerialCode(receipt, todayStr), ix + iw, y);
-  ctx.textAlign = 'left';
-
-  y += 30;
-  drawReceiptDashedLine(ctx, ix, ix + iw, y);
-  y += 62;
-
-  // Title
-  ctx.fillStyle = '#111622';
-  ctx.font = '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
-  y = drawWrappedText(ctx, receipt.title, ix, y, iw, 58, 2);
-
-  // Optional quote
-  if (receipt.originQuote && receipt.originQuote.trim() !== receipt.title.trim()) {
-    y += 8;
-    ctx.fillStyle = '#556378';
-    ctx.font = '400 25px "Noto Serif SC", "Songti SC", Georgia, serif';
-    y = drawWrappedText(ctx, receipt.originQuote, ix, y, iw, 36, 2);
-  }
-
-  y += 24;
-  // Dates grid
-  ctx.fillStyle = '#667387';
-  ctx.font = '500 21px sans-serif';
-  ctx.fillText('立约时间', ix, y);
-  ctx.fillText('核对日期', ix + iw / 2 + 20, y);
-  y += 32;
-  ctx.fillStyle = '#171c26';
-  ctx.font = '700 27px Consolas, monospace';
-  ctx.fillText(`${receipt.originDate}${receipt.isApprox ? ' (约)' : ''}`, ix, y);
-  ctx.fillText(todayStr, ix + iw / 2 + 20, y);
-
-  y += 32;
-  drawReceiptDashedLine(ctx, ix, ix + iw, y);
-  y += 56;
-
-  // Big Overdue / Settled Centerpiece
-  ctx.textAlign = 'center';
-  ctx.fillStyle = '#667387';
-  ctx.font = '600 24px sans-serif';
-  ctx.fillText(isSettled ? '跨  越  等  待' : '已   逾   期', W / 2, y);
-  y += 88;
-  ctx.fillStyle = isSettled ? '#1d6b52' : '#c2352b';
-  ctx.font = '800 82px Consolas, monospace';
-  ctx.fillText(daysStr, W / 2, y);
-  ctx.textAlign = 'left';
-
-  y += 56;
-  // Poetic Human Equivalents
-  for (const eq of equivalents) {
-    ctx.fillStyle = '#8a6421';
-    ctx.font = '700 25px sans-serif';
-    ctx.fillText('≈', ix, y);
-    ctx.fillStyle = '#3d4a5f';
-    ctx.font = '400 24px "Inter", "Microsoft YaHei UI", sans-serif';
-    y = drawWrappedText(ctx, eq, ix + 34, y, iw - 34, 34, 2);
-    y += 10;
-  }
-
-  // Optional settled note (kept clear of bottom-right stamp)
-  if (isSettled) {
-    y += 12;
-    drawReceiptDashedLine(ctx, ix, ix + iw, y);
-    y += 38;
-    ctx.fillStyle = '#1d6b52';
-    ctx.font = '700 22px Consolas, monospace';
-    ctx.fillText(`已于 ${receipt.presentDate || todayStr} 迈出兑现第一步`, ix, y);
-    y += 34;
-    ctx.fillStyle = '#1b3d32';
-    ctx.font = '400 25px "Noto Serif SC", "Songti SC", Georgia, serif';
-    drawWrappedText(ctx, receipt.presentNote || receipt.firstStepAction || '今天终于没有再说「改天」。', ix, y, iw - 235, 36, 2);
-  }
-
-  // Tilted physical rubber stamp (cleanly seated above footer line, clear of settled text)
-  const footerLineY = py + ph - 142;
+function drawThermalStamp(ctx, cx, cy, color, line1, line2) {
   ctx.save();
-  const stampCx = ix + iw - 114;
-  const stampCy = footerLineY - 76;
-  ctx.translate(stampCx, stampCy);
-  ctx.rotate(-0.17);
-  const stampColor = isSettled ? '#1d6b52' : '#c2352b';
-  ctx.fillStyle = 'rgba(248, 249, 251, 0.92)';
-  ctx.fillRect(-104, -52, 208, 104);
-  ctx.strokeStyle = stampColor;
+  ctx.translate(cx, cy);
+  ctx.rotate(-0.16);
+  ctx.fillStyle = 'rgba(248, 249, 251, 0.94)';
+  ctx.fillRect(-102, -50, 204, 100);
+  ctx.strokeStyle = color;
   ctx.lineWidth = 5;
-  ctx.strokeRect(-104, -52, 208, 104);
+  ctx.strokeRect(-102, -50, 204, 100);
   ctx.lineWidth = 2;
-  ctx.strokeRect(-94, -42, 188, 84);
-  ctx.fillStyle = stampColor;
+  ctx.strokeRect(-92, -40, 184, 80);
+  ctx.fillStyle = color;
   ctx.textAlign = 'center';
-  ctx.font = '800 32px "Noto Serif SC", "Songti SC", serif';
-  ctx.fillText(isSettled ? '已 兑 现' : '未 兑 现', 0, 2);
-  ctx.font = '600 18px "Noto Serif SC", "Songti SC", serif';
-  ctx.fillText(isSettled ? '终 于 动 手' : '改 天 再 说', 0, 30);
+  ctx.font = '800 31px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(line1, 0, 1);
+  ctx.font = '600 17px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(line2, 0, 28);
   ctx.restore();
+}
 
-  // Bottom dashed rule & thermal barcode
+function drawThermalBarcodeFooter(ctx, W, ix, iw, footerLineY, footerText) {
   drawReceiptDashedLine(ctx, ix, ix + iw, footerLineY);
-  const barX = ix + 64;
-  const barW = iw - 128;
-  const barY = footerLineY + 26;
+  const barX = ix + 56;
+  const barW = iw - 112;
+  const barY = footerLineY + 24;
   const pattern = [4, 3, 2, 5, 7, 3, 2, 4, 6, 2, 3, 5, 2, 4, 8, 3];
   let cx = barX;
   let pi = 0;
   ctx.fillStyle = '#1c2230';
   while (cx < barX + barW) {
     const bw = pattern[pi % pattern.length];
-    if (pi % 2 === 0 && cx + bw <= barX + barW) {
-      ctx.fillRect(cx, barY, bw, 46);
-    }
+    if (pi % 2 === 0 && cx + bw <= barX + barW) ctx.fillRect(cx, barY, bw, 44);
     cx += bw + 3;
     pi++;
   }
   ctx.textAlign = 'center';
   ctx.fillStyle = '#7c889b';
-  ctx.font = '500 20px Consolas, monospace';
-  ctx.fillText('REMAINDER · 改天实体欠条机 · 本地零云端', W / 2, barY + 78);
+  ctx.font = '500 19px Consolas, "Microsoft YaHei UI", monospace';
+  ctx.fillText(footerText, W / 2, barY + 76);
   ctx.textAlign = 'left';
+}
 
+function triggerCanvasDownload(canvas, filename, toastMsg) {
   const link = document.createElement('a');
   link.href = canvas.toDataURL('image/png');
-  link.download = `改天欠条-${receipt.originDate}-${Number(receipt.elapsedDays || 0)}天.png`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
-  showToast('高清《改天》欠条图 (.PNG) 已保存，可直接分享或留作纪念。');
+  showToast(toastMsg);
+}
+
+// Exporter 1: Itemized Scene Thermal Receipt (1080×1620)
+function exportReceiptPng(receipt) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !receipt) return;
+  const ctx = canvas.getContext('2d');
+  const W = 1080;
+  const H = 1620;
+  canvas.width = W;
+  canvas.height = H;
+
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const isSettled = Boolean(receipt.status === 'sparked' || (receipt.status === 'slotted' && receipt.presentDate));
+  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  const profile = buildSceneReceiptProfile(receipt);
+
+  const { py, ph, ix, iw } = drawThermalPaperBase(ctx, W, H, 1430);
+  let y = py + 68;
+
+  ctx.fillStyle = '#556378';
+  ctx.font = '700 22px "Microsoft YaHei UI", Consolas, monospace';
+  ctx.fillText(profile.storeName, ix, y);
+  ctx.textAlign = 'right';
+  ctx.font = '600 21px Consolas, monospace';
+  ctx.fillText(makeSerialCode(receipt, todayStr), ix + iw, y);
+  ctx.textAlign = 'left';
+
+  y += 26;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 56;
+
+  ctx.fillStyle = '#111622';
+  ctx.font = '700 38px "Noto Serif SC", "Songti SC", Georgia, serif';
+  y = drawWrappedText(ctx, receipt.title, ix, y, iw, 52, 2);
+
+  if (receipt.originQuote && receipt.originQuote.trim() !== receipt.title.trim()) {
+    y += 6;
+    ctx.fillStyle = '#556378';
+    ctx.font = '400 23px "Noto Serif SC", "Songti SC", Georgia, serif';
+    y = drawWrappedText(ctx, receipt.originQuote, ix, y, iw, 34, 2);
+  }
+
+  y += 20;
+  ctx.fillStyle = '#667387';
+  ctx.font = '500 20px sans-serif';
+  ctx.fillText('立约时间', ix, y);
+  ctx.fillText('核对日期', ix + iw / 2 + 20, y);
+  y += 30;
+  ctx.fillStyle = '#171c26';
+  ctx.font = '700 25px Consolas, monospace';
+  ctx.fillText(`${receipt.originDate}${receipt.isApprox ? ' (约)' : ''}`, ix, y);
+  ctx.fillText(todayStr, ix + iw / 2 + 20, y);
+
+  y += 28;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 48;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#667387';
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText(isSettled ? '跨  越  等  待' : '已   逾   期', W / 2, y);
+  y += 78;
+  ctx.fillStyle = isSettled ? '#1d6b52' : '#c2352b';
+  ctx.font = '800 76px Consolas, monospace';
+  ctx.fillText(daysStr, W / 2, y);
+  ctx.textAlign = 'left';
+
+  y += 44;
+  ctx.fillStyle = '#7c889b';
+  ctx.font = '600 18px Consolas, monospace';
+  ctx.fillText('逾期明细账 // TIME COST BREAKDOWN', ix, y);
+  y += 34;
+
+  for (const row of profile.breakdown) {
+    ctx.fillStyle = '#5a677b';
+    ctx.font = '400 23px "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(row.label, ix, y);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#161d29';
+    ctx.font = '700 23px Consolas, "Microsoft YaHei UI", monospace';
+    ctx.fillText(row.value, ix + iw, y);
+    ctx.textAlign = 'left';
+    y += 40;
+  }
+
+  if (profile.tailEndNote) {
+    y += 4;
+    ctx.fillStyle = '#f1ede4';
+    ctx.fillRect(ix, y - 22, iw, 68);
+    ctx.fillStyle = '#a67c2e';
+    ctx.fillRect(ix, y - 22, 6, 68);
+    ctx.fillStyle = '#4f4124';
+    ctx.font = '500 20px "Microsoft YaHei UI", sans-serif';
+    drawWrappedText(ctx, profile.tailEndNote, ix + 20, y + 6, iw - 34, 28, 2);
+    y += 64;
+  }
+
+  y += 8;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 38;
+
+  // Diagnosis
+  ctx.fillStyle = '#4a5970';
+  ctx.font = '700 19px sans-serif';
+  ctx.fillText('【心理诊断签】', ix, y);
+  y += 30;
+  ctx.fillStyle = '#222b3a';
+  ctx.font = '400 23px "Noto Serif SC", "Songti SC", Georgia, serif';
+  y = drawWrappedText(ctx, profile.diagnosis, ix, y, iw, 33, 2);
+
+  y += 14;
+  if (isSettled) {
+    ctx.fillStyle = '#1d6b52';
+    ctx.font = '700 20px Consolas, sans-serif';
+    ctx.fillText(`【已于 ${receipt.presentDate || todayStr} 迈出兑现第一步】`, ix, y);
+    y += 32;
+    ctx.fillStyle = '#1b3d32';
+    ctx.font = '400 23px "Noto Serif SC", "Songti SC", Georgia, serif';
+    drawWrappedText(ctx, receipt.presentNote || receipt.firstStepAction || '今天终于没有再说「改天」。', ix, y, iw - 230, 33, 2);
+  } else {
+    ctx.fillStyle = '#1d6b52';
+    ctx.font = '700 19px sans-serif';
+    ctx.fillText('【今日 3 分钟结清处方】', ix, y);
+    y += 30;
+    ctx.fillStyle = '#1b3d32';
+    ctx.font = '400 22px "Noto Serif SC", "Songti SC", Georgia, serif';
+    drawWrappedText(ctx, profile.prescription, ix, y, iw - 230, 32, 2);
+  }
+
+  const footerLineY = py + ph - 138;
+  drawThermalStamp(
+    ctx,
+    ix + iw - 110,
+    footerLineY - 72,
+    isSettled ? '#1d6b52' : '#c2352b',
+    isSettled ? '已 兑 现' : '未 兑 现',
+    isSettled ? '终 于 动 手' : '改 天 再 说'
+  );
+  drawThermalBarcodeFooter(ctx, W, ix, iw, footerLineY, profile.footerNote);
+
+  triggerCanvasDownload(
+    canvas,
+    `改天欠条-${receipt.originDate}-${Number(receipt.elapsedDays || 0)}天.png`,
+    '高清分场景《改天》明细欠条 (.PNG) 已保存。'
+  );
+}
+
+// Exporter 2: 30-Second Audit Long Supermarket Total Bill (1080 × Adaptive Height)
+function exportTotalBillPng(analysis) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !analysis) return;
+  const ctx = canvas.getContext('2d');
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const W = 1080;
+  const paperH = Math.max(1380, 960 + analysis.items.length * 76);
+  const H = paperH + 190;
+  canvas.width = W;
+  canvas.height = H;
+
+  const { py, ph, ix, iw } = drawThermalPaperBase(ctx, W, H, paperH);
+  let y = py + 70;
+
+  ctx.fillStyle = '#556378';
+  ctx.font = '700 22px "Microsoft YaHei UI", Consolas, monospace';
+  ctx.fillText('【个人「改天」总清算局】', ix, y);
+  ctx.textAlign = 'right';
+  ctx.fillText(`NO. ${todayStr.replace(/-/g, '')}-ALL`, ix + iw, y);
+  ctx.textAlign = 'left';
+
+  y += 28;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 62;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#111622';
+  ctx.font = '700 44px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText('个人「改天」总账单', W / 2, y);
+  y += 38;
+  ctx.fillStyle = '#667387';
+  ctx.font = '400 22px Consolas, sans-serif';
+  ctx.fillText(`核对日期 ${todayStr} · 共勾选 ${analysis.items.length} 笔未兑现事项`, W / 2, y);
+  ctx.textAlign = 'left';
+
+  y += 44;
+  ctx.fillStyle = '#7c889b';
+  ctx.font = '600 18px Consolas, monospace';
+  ctx.fillText('未兑现清单 // ITEMIZED SOMEDAY LIST', ix, y);
+  y += 36;
+
+  analysis.items.forEach((it, idx) => {
+    const num = String(idx + 1).padStart(2, '0');
+    const titleShort = it.title.length > 22 ? `${it.title.slice(0, 22)}…` : it.title;
+    ctx.fillStyle = '#7c889b';
+    ctx.font = '600 20px Consolas, monospace';
+    ctx.fillText(num, ix, y);
+    ctx.fillStyle = '#171c26';
+    ctx.font = '500 23px "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(titleShort, ix + 40, y);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#c2352b';
+    ctx.font = '700 23px Consolas, monospace';
+    ctx.fillText(`约 ${it.elapsedDays.toLocaleString('zh-CN')} 天`, ix + iw, y);
+    ctx.textAlign = 'left';
+    y += 24;
+    ctx.strokeStyle = '#dde3ec';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(ix, y);
+    ctx.lineTo(ix + iw, y);
+    ctx.stroke();
+    y += 42;
+  });
+
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 56;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#667387';
+  ctx.font = '600 24px sans-serif';
+  ctx.fillText('合  计  已  逾  期', W / 2, y);
+  y += 88;
+  ctx.fillStyle = '#c2352b';
+  ctx.font = '800 80px Consolas, monospace';
+  ctx.fillText(`约 ${analysis.totalDays.toLocaleString('zh-CN')} 天`, W / 2, y);
+  y += 42;
+  ctx.fillStyle = '#5b687c';
+  ctx.font = '500 22px "Microsoft YaHei UI", sans-serif';
+  ctx.fillText(`折合 ${analysis.totalSomedayYears} 个悄悄流走的「改天年」`, W / 2, y);
+  ctx.textAlign = 'left';
+
+  y += 38;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 44;
+
+  ctx.fillStyle = '#4a5970';
+  ctx.font = '700 20px sans-serif';
+  ctx.fillText('【你的欠条人格签】', ix, y);
+  y += 42;
+  ctx.fillStyle = '#141b27';
+  ctx.font = '700 32px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(analysis.personaTitle, ix, y);
+  y += 40;
+  ctx.fillStyle = '#384559';
+  ctx.font = '400 23px "Noto Serif SC", "Songti SC", serif';
+  drawWrappedText(ctx, analysis.personaDesc, ix, y, iw - 230, 34, 3);
+
+  const footerLineY = py + ph - 142;
+  drawThermalStamp(ctx, ix + iw - 110, footerLineY - 76, '#c2352b', '待 核 销', `共 ${analysis.items.length} 笔`);
+  drawThermalBarcodeFooter(ctx, W, ix, iw, footerLineY, '无需一次性还清 · 今晚挑最轻的一笔开始核销');
+
+  triggerCanvasDownload(
+    canvas,
+    `个人改天总账单-${analysis.items.length}笔-${analysis.totalDays}天.png`,
+    '《个人改天总账单》超市长小票 (.PNG) 已保存，可直接分享！'
+  );
+}
+
+// Exporter 3: Warm Postcard "今日兑现邀请函" (1080×1350, for Kinship / Bond)
+function exportInvitationCardPng(receipt) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !receipt) return;
+  const ctx = canvas.getContext('2d');
+  const W = 1080;
+  const H = 1350;
+  canvas.width = W;
+  canvas.height = H;
+
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const cleanTitle = getShortCleanTitle(receipt.title);
+  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  const isKin = (receipt.category || guessCategoryFromText(receipt.title)) === 'kinship';
+
+  // Warm cream cotton paper background
+  ctx.fillStyle = '#f6f1e7';
+  ctx.fillRect(0, 0, W, H);
+  // Subtle archival double brass frame
+  ctx.strokeStyle = '#a67c2e';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(48, 48, W - 96, H - 96);
+  ctx.strokeStyle = 'rgba(166, 124, 46, 0.35)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(66, 66, W - 132, H - 132);
+
+  // Kicker
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#8a6421';
+  ctx.font = '600 24px Consolas, "Microsoft YaHei UI", monospace';
+  ctx.fillText('A SMALL INVITATION // 今日兑现邀请函', W / 2, 165);
+
+  ctx.strokeStyle = '#c8b080';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(420, 198);
+  ctx.lineTo(660, 198);
+  ctx.stroke();
+
+  // Headline
+  ctx.fillStyle = '#1c2433';
+  ctx.font = '700 48px "Noto Serif SC", "Songti SC", Georgia, serif';
+  ctx.fillText(isKin ? '不想再把陪伴留在「下次」了' : '不想再把重逢留在「改天」了', W / 2, 305);
+
+  // Highlighted Promise Box
+  ctx.fillStyle = '#efe7d8';
+  ctx.fillRect(118, 375, W - 236, 235);
+  ctx.strokeStyle = '#c8b080';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(118, 375, W - 236, 235);
+
+  ctx.fillStyle = '#8a6421';
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText(`挂在心里 ${daysStr} 的那句约定`, W / 2, 430);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#141b27';
+  ctx.font = '700 38px "Noto Serif SC", "Songti SC", serif';
+  drawWrappedText(ctx, `「${cleanTitle}」`, 164, 498, W - 328, 54, 2);
+
+  // Warm Message Body
+  ctx.fillStyle = '#3c4654';
+  ctx.font = '400 30px "Noto Serif SC", "Songti SC", serif';
+  const bodyText = isKin
+    ? `从 ${receipt.originDate} 到今天（${todayStr}），居然已经悄悄走过了 ${daysStr}。趁现在天气和时间都刚好，这周末方便一起吃顿饭、或者打一通不赶时间的视频吗？`
+    : `从 ${receipt.originDate} 到今天（${todayStr}），一转眼已经过去了 ${daysStr}。最近如果得空，挑个周末一起吃顿饭、喝杯咖啡叙叙旧吧——时间你定，我来安排。`;
+  drawWrappedText(ctx, bodyText, 128, 700, W - 256, 52, 5);
+
+  // Emerald Seal on bottom right
+  drawThermalStamp(ctx, W - 220, 1055, '#1d6b52', '今 日 赴 约', '不 再 改 天');
+
+  // Footer gentle note
+  ctx.fillStyle = '#7b6d54';
+  ctx.font = '400 24px "Microsoft YaHei UI", sans-serif';
+  ctx.fillText('不用回很长，回一个「好」或者发个有空的日子就行。', 128, 1065);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#9a8c74';
+  ctx.font = '500 20px Consolas, monospace';
+  ctx.fillText(`发自《改天 · 欠条机》 · ${todayStr}`, W / 2, H - 108);
+  ctx.textAlign = 'left';
+
+  triggerCanvasDownload(
+    canvas,
+    `今日兑现邀请函-${todayStr}.png`,
+    '温暖版「今日兑现邀请函」(.PNG) 已保存，可以直接发给家人或老友啦！'
+  );
+}
+
+// Exporter 4: Minimalist Midnight "已放过自己 · 释怀签" (1080×1350)
+function exportReliefCardPng(snapshot, releaseNote) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !snapshot) return;
+  const ctx = canvas.getContext('2d');
+  const W = 1080;
+  const H = 1350;
+  canvas.width = W;
+  canvas.height = H;
+
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const daysStr = `${snapshot.isApprox ? '约 ' : ''}${Number(snapshot.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, H);
+  grad.addColorStop(0, '#131b2c');
+  grad.addColorStop(1, '#0c111c');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H);
+
+  ctx.strokeStyle = 'rgba(212, 169, 83, 0.45)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(52, 52, W - 104, H - 104);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#d4a953';
+  ctx.font = '600 24px Consolas, monospace';
+  ctx.fillText('PERMISSION TO LET GO // 已放过自己 · 释怀签', W / 2, 175);
+
+  ctx.fillStyle = '#f2f5fa';
+  ctx.font = '700 44px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(`今天亲手撕掉了一张欠了 ${daysStr} 的旧账`, W / 2, 290);
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.05)';
+  ctx.fillRect(118, 370, W - 236, 200);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(118, 370, W - 236, 200);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#9fb0c9';
+  ctx.font = '400 22px sans-serif';
+  ctx.fillText(`已注销旧念头 · 立于 ${snapshot.originDate}`, 160, 428);
+  ctx.fillStyle = '#e5ebf4';
+  ctx.font = '600 34px "Noto Serif SC", "Songti SC", serif';
+  drawWrappedText(ctx, snapshot.title, 160, 488, W - 320, 48, 2);
+
+  ctx.fillStyle = '#d4a953';
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText('告别理由', 128, 668);
+  ctx.fillStyle = '#dbe3f0';
+  ctx.font = '400 30px "Noto Serif SC", "Songti SC", serif';
+  drawWrappedText(ctx, releaseNote || '时过境迁，今天正式放过自己，不再内耗。', 128, 725, W - 256, 50, 4);
+
+  ctx.strokeStyle = 'rgba(212, 169, 83, 0.3)';
+  ctx.beginPath();
+  ctx.moveTo(128, 1020);
+  ctx.lineTo(W - 128, 1020);
+  ctx.stroke();
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#a5b3c7';
+  ctx.font = '400 28px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText('你不必把过去的每一句随口承诺，都背成余生的债。', W / 2, 1110);
+  ctx.fillStyle = '#6f7e96';
+  ctx.font = '500 20px Consolas, monospace';
+  ctx.fillText(`REMAINDER · 正式放下于 ${todayStr}`, W / 2, 1225);
+  ctx.textAlign = 'left';
+
+  triggerCanvasDownload(canvas, `已放过自己-释怀签-${todayStr}.png`, '「已放过自己」释怀签 (.PNG) 已保存。');
+}
+
+// ----------------------------------------------------------------------------
+// Deep Drawer Bridge Renderers (Overview Strip, The Tail End, Procrastination Profile)
+// ----------------------------------------------------------------------------
+
+function renderDrawerOverview(items, computation) {
+  const strip = document.getElementById('drawer-overview-strip');
+  if (!strip) return;
+  const drifting = items.filter((it) => it.status === 'drifting');
+  const driftingDays = drifting.reduce((s, it) => s + (it.elapsedDays || 0), 0);
+  const sparked = items.filter((it) => it.status === 'sparked');
+  const released = items.filter((it) => it.status === 'released');
+
+  strip.innerHTML = `
+    <button type="button" class="overview-stat-card" data-overview-jump="drifting">
+      <span class="overview-stat-label">未兑现欠条</span>
+      <span class="overview-stat-num mono-num">${drifting.length} 张</span>
+      <span class="overview-stat-sub">合计逾期 ${driftingDays.toLocaleString('zh-CN')} 天</span>
+    </button>
+    <button type="button" class="overview-stat-card" data-overview-jump="sparked">
+      <span class="overview-stat-label">已亲手兑现</span>
+      <span class="overview-stat-num mono-num">${sparked.length} 张</span>
+      <span class="overview-stat-sub">点击回看前后对比</span>
+    </button>
+    <button type="button" class="overview-stat-card" data-overview-jump="released">
+      <span class="overview-stat-label">已撕掉放下</span>
+      <span class="overview-stat-num mono-num">${released.length} 张</span>
+      <span class="overview-stat-sub">卸下的大脑后台负担</span>
+    </button>
+    <button type="button" class="overview-stat-card" data-overview-jump="slots">
+      <span class="overview-stat-label">未来大事名额</span>
+      <span class="overview-stat-num mono-num">${computation.occupiedSlots} / ${computation.totalOpusSlots}</span>
+      <span class="overview-stat-sub">还剩 ${computation.freeSlots} 个有限席位</span>
+    </button>
+  `;
+}
+
+function renderTailEndWidget() {
+  const ageEl = document.getElementById('tail-age');
+  const expEl = document.getElementById('tail-expect');
+  const visEl = document.getElementById('tail-visits');
+  if (!ageEl || !expEl || !visEl) return;
+
+  const curAge = Number(ageEl.value);
+  let expAge = Number(expEl.value);
+  if (expAge < curAge) {
+    expAge = curAge;
+    expEl.value = String(expAge);
+  }
+  const visits = Number(visEl.value);
+
+  document.getElementById('tail-age-val').textContent = `${curAge} 岁`;
+  document.getElementById('tail-expect-val').textContent = `${expAge} 岁`;
+  document.getElementById('tail-visits-val').textContent = `${visits} 天/年`;
+
+  const { remainingYears, remainingDays, passedPercent } = computeTailEndStats(curAge, expAge, visits);
+  document.getElementById('tail-end-verdict').innerHTML =
+    remainingDays <= 0
+      ? `按当前设置，剩余年限为 0——<strong>珍惜眼下的每一次面对面</strong>。`
+      : `按还能健康陪伴 <strong>${remainingYears} 年</strong>、每年当面相聚 <strong>${visits} 天</strong> 算：你和 TA 这一生剩下的面对面时光，总共只剩 <strong class="mono-num" style="color:var(--cinnabar);font-size:1.25rem;">${remainingDays.toLocaleString('zh-CN')} 天</strong>（如果你 18 岁后离家生活，你们这一生超过 <strong class="mono-num">${passedPercent}%</strong> 的面对面其实已经过完了）。`;
+
+  const dotsEl = document.getElementById('tail-end-dots');
+  const maxDots = 360;
+  const shown = Math.min(remainingDays, maxDots);
+  const parts = [];
+  for (let i = 0; i < shown; i++) parts.push('<span class="tail-dot" aria-hidden="true"></span>');
+  if (remainingDays > maxDots) {
+    parts.push(`<span class="tail-dot is-extra mono-num">+${(remainingDays - maxDots).toLocaleString('zh-CN')} 天</span>`);
+  }
+  dotsEl.innerHTML = parts.join('');
+}
+
+function renderProcrastinationProfile(items) {
+  const card = document.getElementById('procrastination-profile-card');
+  if (!card) return;
+  const personal = items.filter((it) => !it.isSample && it.emotionTag && EMOTION_META[it.emotionTag]);
+  const pool = personal.length > 0 ? personal : items.filter((it) => it.emotionTag && EMOTION_META[it.emotionTag]);
+  const usingSamples = personal.length === 0 && pool.length > 0;
+
+  if (pool.length === 0) {
+    card.innerHTML = `
+      <h3>你的个人拖延画像（待生成）</h3>
+      <p style="margin:0;font-size:0.88rem;color:var(--prussian-muted);">
+        下次在前台打欠条时，顺手点选「当初拿什么借口挡掉了」，这里会自动统计你最常掉进哪一种拖延陷阱，并给出对症打断建议。
+      </p>
+    `;
+    return;
+  }
+
+  const counts = {};
+  for (const it of pool) counts[it.emotionTag] = (counts[it.emotionTag] || 0) + 1;
+  const sorted = Object.entries(counts).sort((a, b) => b[1] - a[1]);
+  const [topKey, topCnt] = sorted[0];
+  const topPct = Math.round((topCnt / pool.length) * 100);
+  const topMeta = EMOTION_META[topKey];
+
+  card.innerHTML = `
+    <h3>你的个人拖延画像${usingSamples ? '（基于当前示范样本）' : `（基于你自己的 ${pool.length} 条记录）`}</h3>
+    <p style="margin:0;font-size:0.9rem;color:#dce5f3;line-height:1.65;">
+      你目前最容易卡在 <strong style="color:var(--brass-bright);">「${escapeHtml(topMeta.label)}」</strong>（占 ${topPct}%）。${escapeHtml(EXCUSE_DIAGNOSIS[topKey] || '')}
+    </p>
+    <div class="profile-bars">
+      ${sorted
+        .map(([k, cnt]) => {
+          const pct = Math.round((cnt / pool.length) * 100);
+          return `
+            <div class="profile-bar-row">
+              <span>${escapeHtml(EMOTION_META[k].label)}</span>
+              <div class="profile-bar-track"><div class="profile-bar-fill" style="width:${pct}%"></div></div>
+              <span class="mono-num" style="text-align:right;color:var(--brass-bright);">${pct}%</span>
+            </div>`;
+        })
+        .join('')}
+    </div>
+  `;
 }
 
 // ----------------------------------------------------------------------------
@@ -2446,6 +3513,11 @@ function renderRitualBody() {
 function applyState(nextState) {
   appState = nextState;
   syncMachineYearOptions(appState.serverToday);
+  renderScenePrompts();
+  renderAuditChecklist();
+  renderDrawerOverview(appState.items, appState.computation);
+  renderTailEndWidget();
+  renderProcrastinationProfile(appState.items);
   renderObservatory(appState.profile, appState.computation, appState.items);
   renderTopReminders(appState.items, appState.serverToday);
   renderSavedPeek(appState.items);
@@ -2535,7 +3607,11 @@ function bindEvents() {
     const target = e.target;
     if (target instanceof HTMLElement && target.dataset.concreteCheck === '1') {
       const tip = target.closest('.field-group, .rcpt-field')?.querySelector('.live-slogan-tip');
-      if (tip) tip.textContent = checkVaguePhrasesLocally(target.value);
+      const warn = checkVaguePhrasesLocally(target.value);
+      if (tip) tip.textContent = warn;
+      if (target.id === 'rcpt-fulfill-action') {
+        document.getElementById('btn-rcpt-rewrite')?.classList.toggle('hidden', !warn);
+      }
     }
     if (target instanceof HTMLInputElement && target.classList.contains('conf-slider-live')) {
       const group = target.closest('.field-group');
@@ -2547,12 +3623,102 @@ function bindEvents() {
   });
 
   // ==========================================================================
-  // Front Door: 《改天》实体欠条机 Events
+  // Front Door: 《改天》实体欠条机 Events (Single Scene + 30-Sec Audit + Ammo Kit)
   // ==========================================================================
 
   document.getElementById('btn-brand-home')?.addEventListener('click', () => openMachineView(true));
   document.getElementById('btn-toggle-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
   document.getElementById('btn-back-to-machine')?.addEventListener('click', () => openMachineView(false));
+
+  // Mode Switch (Single vs 30-Second Audit)
+  document.querySelectorAll('.mode-switch-pill[data-machine-mode]').forEach((btn) => {
+    btn.addEventListener('click', () => switchMachineMode(btn.dataset.machineMode));
+  });
+
+  // Scene Selector Pills (kinship / bond / opus / self)
+  document.querySelectorAll('.scene-pill[data-scene]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeScene = btn.dataset.scene;
+      promptPageIndex = 0;
+      renderScenePrompts();
+    });
+  });
+
+  // Optional Excuse Chips
+  document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const next = activeExcuse === chip.dataset.machineExcuse ? '' : chip.dataset.machineExcuse;
+      activeExcuse = next;
+      document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((c) => {
+        c.classList.toggle('is-selected', c.dataset.machineExcuse === next);
+      });
+    });
+  });
+
+  // Shuffle 24 Inspirations
+  document.getElementById('btn-shuffle-prompts')?.addEventListener('click', () => {
+    promptPageIndex++;
+    renderScenePrompts();
+  });
+
+  // Clicking a scene prompt fills the composer (editable + pulses print button)
+  document.getElementById('scene-prompt-chips')?.addEventListener('click', (e) => {
+    const chip = e.target.closest('[data-fill-title]');
+    if (!chip) return;
+    const input = document.getElementById('machine-quote-input');
+    const yearSel = document.getElementById('machine-year-select');
+    const customIn = document.getElementById('machine-custom-date');
+    const printBtn = document.getElementById('btn-print-trigger');
+    const todayYear = Number((appState?.serverToday || '2026-12-25').slice(0, 4));
+    const targetYr = String(Math.max(todayYear - 10, todayYear - Number(chip.dataset.fillYears || 3)));
+
+    if (input) {
+      input.value = getShortCleanTitle(chip.dataset.fillTitle);
+      input.dataset.originQuoteHint = chip.dataset.fillQuote || '';
+      input.focus();
+    }
+    if (yearSel && Array.from(yearSel.options).some((o) => o.value === targetYr)) {
+      yearSel.value = targetYr;
+      customIn?.classList.add('hidden');
+    }
+    if (chip.dataset.fillExcuse) {
+      activeExcuse = chip.dataset.fillExcuse;
+      document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((c) => {
+        c.classList.toggle('is-selected', c.dataset.machineExcuse === activeExcuse);
+      });
+    }
+    if (printBtn) {
+      printBtn.classList.remove('is-pulsing');
+      void printBtn.offsetWidth;
+      printBtn.classList.add('is-pulsing');
+    }
+  });
+
+  // 1-Click Instant Demo Link for zero-typing tourists
+  document.getElementById('btn-instant-demo')?.addEventListener('click', () => {
+    const todayStr = appState?.serverToday || '2026-12-25';
+    const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
+    const sample = cfg.prompts[0];
+    const originDate = activeScene === 'kinship' ? '2019-12-25' : String(Number(todayStr.slice(0, 4)) - sample.yearsAgo);
+    const parsed = parseMachineOriginDate(originDate, todayStr);
+    runFlipRevealAndPrint({
+      id: null,
+      isSaved: false,
+      isPresetDemo: true,
+      title: sample.title,
+      originQuote: sample.quote,
+      originDate,
+      category: activeScene,
+      emotionTag: sample.excuse,
+      elapsedDays: parsed.ok ? parsed.elapsedDays : sample.yearsAgo * 365,
+      isApprox: parsed.ok ? parsed.isApprox : true,
+      status: 'drifting',
+      presentDate: null,
+      presentNote: null,
+      firstStepAction: null,
+      sealHash: null,
+    });
+  });
 
   const yearSelect = document.getElementById('machine-year-select');
   const customDateInput = document.getElementById('machine-custom-date');
@@ -2567,9 +3733,10 @@ function bindEvents() {
     const errEl = document.getElementById('machine-input-error');
     errEl?.classList.add('hidden');
 
-    const quote = document.getElementById('machine-quote-input').value.trim();
+    const inputEl = document.getElementById('machine-quote-input');
+    const quote = inputEl.value.trim();
     if (!quote) {
-      errEl.textContent = '先写一句你一直拖到今天的「改天」，或者直接点下面的现成例子试试。';
+      errEl.textContent = '先写一句你一直拖到今天的「改天」，或者点下面灵感填入一句试试。';
       errEl.classList.remove('hidden');
       return;
     }
@@ -2582,14 +3749,19 @@ function bindEvents() {
       return;
     }
 
+    const hintQuote = inputEl.dataset.originQuoteHint || '';
+    const useQuote = hintQuote && quote.length >= 6 ? hintQuote : quote;
+    inputEl.dataset.originQuoteHint = '';
+
     runFlipRevealAndPrint({
       id: null,
       isSaved: false,
       isPresetDemo: false,
       title: quote,
-      originQuote: quote,
+      originQuote: useQuote,
       originDate: parsed.dateStr,
-      category: guessCategoryFromText(quote),
+      category: activeScene || guessCategoryFromText(quote),
+      emotionTag: activeExcuse || null,
       elapsedDays: parsed.elapsedDays,
       isApprox: parsed.isApprox,
       status: 'drifting',
@@ -2600,28 +3772,121 @@ function bindEvents() {
     });
   });
 
-  // 4 instant starter chips for 1-click stranger tryout
-  document.querySelectorAll('.instant-chip[data-try-title]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
-      const parsed = parseMachineOriginDate(chip.dataset.tryDate, todayStr);
-      runFlipRevealAndPrint({
-        id: null,
-        isSaved: false,
-        isPresetDemo: true,
-        title: chip.dataset.tryTitle,
-        originQuote: chip.dataset.tryQuote || chip.dataset.tryTitle,
-        originDate: chip.dataset.tryDate,
-        category: chip.dataset.tryCat || 'self',
-        elapsedDays: parsed.ok ? parsed.elapsedDays : 0,
-        isApprox: parsed.ok ? parsed.isApprox : true,
-        status: 'drifting',
-        presentDate: null,
-        presentNote: null,
-        firstStepAction: null,
-        sealHash: null,
-      });
+  // 30-Second Audit Checklist Interactions
+  const auditGrid = document.getElementById('audit-checklist-grid');
+  auditGrid?.addEventListener('change', (e) => {
+    const chk = e.target.closest('.audit-item-chk');
+    if (chk) {
+      const id = chk.dataset.auditId;
+      const cur = auditSelectionState.get(id) || { checked: false, yearsAgo: 2 };
+      cur.checked = chk.checked;
+      auditSelectionState.set(id, cur);
+      chk.closest('.audit-check-card')?.classList.toggle('is-checked', chk.checked);
+      updateAuditLiveSummary();
+      return;
+    }
+    const sel = e.target.closest('.audit-year-select');
+    if (sel) {
+      const id = sel.dataset.auditYear;
+      const cur = auditSelectionState.get(id) || { checked: true, yearsAgo: 2 };
+      cur.yearsAgo = Number(sel.value) || 2;
+      cur.checked = true;
+      auditSelectionState.set(id, cur);
+      const card = sel.closest('.audit-check-card');
+      card?.classList.add('is-checked');
+      const box = card?.querySelector('.audit-item-chk');
+      if (box) box.checked = true;
+      updateAuditLiveSummary();
+    }
+  });
+
+  document.getElementById('btn-audit-quickfill')?.addEventListener('click', () => {
+    const picks = new Set(['aud-k1', 'aud-b1', 'aud-o1', 'aud-s1']);
+    AUDIT_CHECKLIST_ITEMS.forEach((it) => {
+      auditSelectionState.set(it.id, { checked: picks.has(it.id), yearsAgo: it.defaultYears });
     });
+    renderAuditChecklist();
+  });
+
+  document.getElementById('btn-audit-print')?.addEventListener('click', () => {
+    const entries = collectCheckedAuditEntries();
+    if (entries.length === 0) return;
+    runAuditFlipAndPrint(entries);
+  });
+
+  // Total Bill Receipt Actions
+  document.getElementById('btn-audit-save-png')?.addEventListener('click', () => {
+    if (activeAuditBill) exportTotalBillPng(activeAuditBill);
+  });
+
+  document.getElementById('btn-audit-act-top')?.addEventListener('click', () => {
+    if (!activeAuditBill?.topItem) return;
+    const t = activeAuditBill.topItem;
+    activeReceipt = {
+      id: null,
+      isSaved: false,
+      isPresetDemo: false,
+      title: t.title,
+      originQuote: t.title,
+      originDate: t.originDate,
+      category: t.category,
+      emotionTag: t.emotionTag,
+      elapsedDays: t.elapsedDays,
+      isApprox: true,
+      status: 'drifting',
+      presentDate: null,
+      presentNote: null,
+      firstStepAction: null,
+      sealHash: null,
+    };
+    showMachineStage('stage-receipt');
+    renderReceiptCard(activeReceipt);
+    // Automatically open the zero-friction fulfill kit so user can act right away!
+    document.getElementById('btn-rcpt-fulfill')?.click();
+  });
+
+  document.getElementById('btn-audit-store-all')?.addEventListener('click', async (e) => {
+    if (!activeAuditBill?.items?.length) return;
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '正在存入本地抽屉…';
+    try {
+      let latestState = appState;
+      const existingTitles = new Set((appState?.items || []).map((it) => it.title));
+      let added = 0;
+      for (const entry of activeAuditBill.items) {
+        if (existingTitles.has(entry.title)) continue;
+        latestState = await apiRequest('/api/items', {
+          method: 'POST',
+          body: {
+            title: entry.title,
+            category: entry.category,
+            originDate: entry.originDate,
+            originQuote: entry.title,
+            ...(entry.emotionTag ? { emotionTag: entry.emotionTag } : {}),
+          },
+        });
+        existingTitles.add(entry.title);
+        added++;
+      }
+      if (latestState) applyState(latestState);
+      btn.textContent = added > 0 ? `已存入抽屉（新增 ${added} 条）` : '这些欠条都已在抽屉里啦';
+      showToast(added > 0 ? `已把 ${added} 笔「改天」安全存进你的本地抽屉。` : '所选条目均已存在你的抽屉中。');
+    } catch (err) {
+      btn.disabled = false;
+      btn.textContent = '一键全部收进我的抽屉';
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('btn-audit-redo')?.addEventListener('click', () => {
+    switchMachineMode('audit');
+    showMachineStage('stage-compose');
+  });
+  document.getElementById('btn-audit-to-single')?.addEventListener('click', () => {
+    switchMachineMode('single');
+    showMachineStage('stage-compose');
+    document.getElementById('machine-quote-input')?.focus();
   });
 
   // Quiet bottom saved-peek clicks
@@ -2636,12 +3901,19 @@ function bindEvents() {
     if (item) runFlipRevealAndPrint(buildReceiptFromItem(item));
   });
 
-  // Receipt Action: Save vertical thermal receipt PNG
+  // Receipt Actions: Save PNG / Invitation PNG / Relief PNG / Store / New
   document.getElementById('btn-rcpt-save-png')?.addEventListener('click', () => {
     if (activeReceipt) exportReceiptPng(activeReceipt);
   });
 
-  // Receipt Action: Store into drawer / jump to drawer if already stored
+  document.getElementById('btn-rcpt-invite-png')?.addEventListener('click', () => {
+    if (activeReceipt) exportInvitationCardPng(activeReceipt);
+  });
+
+  document.getElementById('btn-save-relief-png')?.addEventListener('click', () => {
+    if (lastTornSnapshot) exportReliefCardPng(lastTornSnapshot.receipt, lastTornSnapshot.releaseNote);
+  });
+
   document.getElementById('btn-rcpt-store')?.addEventListener('click', async () => {
     if (!activeReceipt) return;
     if (activeReceipt.id) {
@@ -2661,6 +3933,7 @@ function bindEvents() {
           category: activeReceipt.category || 'self',
           originDate: activeReceipt.originDate,
           originQuote: activeReceipt.originQuote || activeReceipt.title,
+          ...(activeReceipt.emotionTag ? { emotionTag: activeReceipt.emotionTag } : {}),
         },
       });
       const created = nextState.items[nextState.items.length - 1];
@@ -2675,24 +3948,78 @@ function bindEvents() {
     }
   });
 
-  // Receipt Action: Switch to new receipt
   document.getElementById('btn-rcpt-new')?.addEventListener('click', () => {
     document.getElementById('machine-quote-input').value = '';
+    switchMachineMode('single');
     showMachineStage('stage-compose');
     document.getElementById('machine-quote-input')?.focus();
   });
 
   document.getElementById('btn-after-tear-new')?.addEventListener('click', () => {
     document.getElementById('machine-quote-input').value = '';
+    switchMachineMode('single');
     showMachineStage('stage-compose');
     document.getElementById('machine-quote-input')?.focus();
   });
 
   document.getElementById('btn-after-tear-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
 
-  // Receipt Action: Diptych PNG preview directly from studio desk
   document.getElementById('btn-rcpt-diptych')?.addEventListener('click', async () => {
     if (activeReceipt?.id) await openDiptychPreview(activeReceipt.id);
+  });
+
+  // Fulfill Mode Tabs & Zero-Friction Ammunition Interactions
+  document.querySelectorAll('.fulfill-mode-tab[data-fulfill-mode]').forEach((tab) => {
+    tab.addEventListener('click', () => syncFulfillModeUI(tab.dataset.fulfillMode));
+  });
+
+  document.getElementById('rcpt-ammo-box')?.addEventListener('click', async (e) => {
+    if (!activeReceipt) return;
+    if (e.target.closest('[data-ammo-invite]')) {
+      exportInvitationCardPng(activeReceipt);
+      return;
+    }
+    const ammo = buildFulfillAmmunition(activeReceipt);
+    const copyBtn = e.target.closest('[data-copy-ammo]');
+    if (copyBtn) {
+      const card = ammo.cards[Number(copyBtn.dataset.copyAmmo)];
+      if (card) {
+        try {
+          if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(card.message);
+          showToast('已复制零尴尬话术！打开微信直接粘贴发出去吧。');
+        } catch {
+          showToast('话术已选中，可手动复制发送。');
+        }
+        const actionInput = document.getElementById('rcpt-fulfill-action');
+        if (actionInput && !actionInput.readOnly && !actionInput.value.trim()) {
+          actionInput.value = card.step;
+        }
+      }
+      return;
+    }
+    const applyBtn = e.target.closest('[data-apply-ammo]');
+    if (applyBtn) {
+      const card = ammo.cards[Number(applyBtn.dataset.applyAmmo)];
+      const actionInput = document.getElementById('rcpt-fulfill-action');
+      if (card && actionInput && !actionInput.readOnly) {
+        actionInput.value = card.step;
+        document.querySelector('#form-rcpt-fulfill .live-slogan-tip').textContent = '';
+        document.getElementById('btn-rcpt-rewrite')?.classList.add('hidden');
+        actionInput.focus();
+      }
+    }
+  });
+
+  // Gentle 1-Click Slogan Rewriter
+  document.getElementById('btn-rcpt-rewrite')?.addEventListener('click', () => {
+    const actionInput = document.getElementById('rcpt-fulfill-action');
+    const ammoBox = document.getElementById('rcpt-ammo-box');
+    if (actionInput && !actionInput.readOnly) {
+      actionInput.value = ammoBox?.dataset.defaultStep || '今晚 8 点前花 5 分钟完成这件事的最小第一步并记录进展';
+      document.querySelector('#form-rcpt-fulfill .live-slogan-tip').textContent = '';
+      document.getElementById('btn-rcpt-rewrite')?.classList.add('hidden');
+      actionInput.focus();
+    }
   });
 
   // Receipt Action: Fulfill panel toggle & submit
@@ -2703,6 +4030,9 @@ function bindEvents() {
     const willOpen = panel.classList.contains('hidden');
     panel.classList.toggle('hidden', !willOpen);
     if (willOpen) {
+      renderFulfillAmmunition(activeReceipt);
+      const isAlreadySettled = Boolean(activeReceipt.status === 'sparked' || (activeReceipt.status === 'slotted' && activeReceipt.presentDate));
+      syncFulfillModeUI(isAlreadySettled ? 'done' : 'now');
       const actionInput = document.getElementById('rcpt-fulfill-action');
       const noteInput = document.getElementById('rcpt-fulfill-note');
       const pastPhotoField = document.getElementById('rcpt-fulfill-past-photo')?.closest('.rcpt-field');
@@ -2749,6 +4079,7 @@ function bindEvents() {
             category: activeReceipt.category || 'self',
             originDate: activeReceipt.originDate,
             originQuote: activeReceipt.originQuote || activeReceipt.title,
+            ...(activeReceipt.emotionTag ? { emotionTag: activeReceipt.emotionTag } : {}),
             ...(originMediaDataUrl ? { originMediaDataUrl } : {}),
           },
         });
@@ -2788,6 +4119,7 @@ function bindEvents() {
       e.target.reset();
       const tip = document.querySelector('#form-rcpt-fulfill .live-slogan-tip');
       if (tip) tip.textContent = '';
+      document.getElementById('btn-rcpt-rewrite')?.classList.add('hidden');
 
       applyState(nextState);
       const updatedItem = nextState.items.find((it) => it.id === itemId);
@@ -2796,9 +4128,9 @@ function bindEvents() {
         renderReceiptCard(activeReceipt);
         playStampSound();
         if (launchTimer) {
-          openFocusTimer(updatedItem, 15, true);
+          openFocusTimer(updatedItem, 5, true);
         } else {
-          showToast('已盖上「已兑现」印章！现在可保存欠条或生成前后对比图。');
+          showToast('已盖上「已兑现」青玉印章！现在可保存欠条或生成前后对比图。');
         }
       }
     } catch (err) {
@@ -2807,7 +4139,7 @@ function bindEvents() {
     }
   });
 
-  // Receipt Action: Tear panel toggle, presets & physical rip ceremony
+  // Receipt Action: Tear panel toggle, 4 permission-to-quit cards & physical rip ceremony
   document.getElementById('btn-rcpt-tear')?.addEventListener('click', () => {
     if (!activeReceipt) return;
     document.getElementById('rcpt-fulfill-panel')?.classList.add('hidden');
@@ -2822,10 +4154,11 @@ function bindEvents() {
   document.getElementById('btn-close-tear')?.addEventListener('click', () => {
     document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
   });
-  document.querySelectorAll('.tear-preset-chip').forEach((chip) => {
-    chip.addEventListener('click', () => {
+  document.querySelectorAll('.tear-preset-card[data-tear-reason]').forEach((card) => {
+    card.addEventListener('click', () => {
+      document.querySelectorAll('.tear-preset-card').forEach((c) => c.classList.toggle('is-selected', c === card));
       const input = document.getElementById('rcpt-tear-reason');
-      if (input) input.value = chip.dataset.tearReason || '';
+      if (input) input.value = card.dataset.tearReason || '';
     });
   });
 
@@ -2859,6 +4192,7 @@ function bindEvents() {
             category: activeReceipt.category || 'self',
             originDate: activeReceipt.originDate,
             originQuote: activeReceipt.originQuote || activeReceipt.title,
+            ...(activeReceipt.emotionTag ? { emotionTag: activeReceipt.emotionTag } : {}),
           },
         });
         const created = createdState.items[createdState.items.length - 1];
@@ -2870,11 +4204,46 @@ function bindEvents() {
         persisted = true;
       }
       activeReceipt = null;
-      triggerTearCeremony(snapshot, persisted);
+      triggerTearCeremony(snapshot, persisted, releaseNote);
     } catch (err) {
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
     }
+  });
+
+  // Drawer Overview Strip Quick Jumps
+  document.getElementById('drawer-overview-strip')?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-overview-jump]');
+    if (!card || !appState) return;
+    const target = card.dataset.overviewJump;
+    if (target === 'slots') {
+      switchWorkspace('pane-slots');
+      return;
+    }
+    switchWorkspace('pane-ledger');
+    currentFilter = target;
+    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === target));
+    renderLedger(appState.items);
+  });
+
+  // The Tail End Interactive Calculator Events
+  ['tail-age', 'tail-expect', 'tail-visits'].forEach((id) => {
+    document.getElementById(id)?.addEventListener('input', () => renderTailEndWidget());
+  });
+  document.querySelectorAll('[data-tail-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const visEl = document.getElementById('tail-visits');
+      if (visEl) {
+        visEl.value = btn.dataset.tailPreset;
+        renderTailEndWidget();
+      }
+    });
+  });
+  document.getElementById('btn-tail-to-receipt')?.addEventListener('click', () => {
+    activeScene = 'kinship';
+    switchMachineMode('single');
+    renderScenePrompts();
+    openMachineView(true);
   });
 
   // Due & Anniversary banner jumps
@@ -3417,6 +4786,8 @@ function bindEvents() {
     if (!item) return;
     if (document.body.classList.contains('mode-machine') && activeReceipt?.id === id) {
       const panel = document.getElementById('rcpt-fulfill-panel');
+      renderFulfillAmmunition(activeReceipt);
+      syncFulfillModeUI('done');
       panel?.classList.remove('hidden');
       const actionInput = document.getElementById('rcpt-fulfill-action');
       const noteInput = document.getElementById('rcpt-fulfill-note');
