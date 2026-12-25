@@ -1,0 +1,496 @@
+﻿import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { DEFAULT_QUOTA_PROFILE } from './types.ts';
+import type {
+  AntiDeceptionRule, BackupBundle, CreateItemInput, CreateRuleInput, CreateVerdictInput,
+  LedgerStateResponse, QuotaProfile, ReleaseItemInput, SlotItemInput, SparkItemInput,
+} from './types.ts';
+import {
+  canonicalJson, computeItemSealHash, computeQuota, computeVerdictHash, LedgerError,
+  parseOriginDateAndElapsed, sealPayload, sha256, validateConcreteText,
+} from './engine.ts';
+
+type StoredItem = BackupBundle['items'][number];
+const mediaTypes: Record<string, string> = {
+  png: 'image/png', jpg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif', svg: 'image/svg+xml',
+};
+const mediaPrefix = '/api/media/';
+const mediaName = /^([a-f0-9]{64})\.(png|jpg|webp|gif|svg)$/;
+const categories = ['kinship', 'opus', 'self', 'bond'];
+const outcomes = ['fulfilled', 'pivoted', 'honest_miss'];
+
+function invalid(message: string, code = 'INVALID_INPUT'): never {
+  throw new LedgerError(422, code, message);
+}
+
+function check(condition: unknown, message = '备份内容不完整或格式错误。'): asserts condition {
+  if (!condition) invalid(message, 'INVALID_BACKUP');
+}
+
+function required(value: string, name: string): string {
+  if (typeof value !== 'string' || !value.trim()) invalid('请填写' + name + '。');
+  return value.trim();
+}
+
+function concrete(value: string, label: string): string {
+  const result = validateConcreteText(value, label);
+  if (!result.ok) throw new LedgerError(422, 'VAGUE_TEXT', result.reason!, result.flaggedPhrases);
+  return value.trim();
+}
+
+function ymd(date: Date): string {
+  return [date.getFullYear().toString().padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'),
+    String(date.getDate()).padStart(2, '0')].join('-');
+}
+
+function fullDate(value: string, latest = '9999-12-31'): string {
+  if (parseOriginDateAndElapsed(value, latest).precision !== 'day') invalid('请填写完整的年月日。', 'INVALID_DATE');
+  return value;
+}
+
+function decodeMedia(url: string) {
+  const match = typeof url === 'string' && /^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,/.exec(url);
+  if (!match) invalid('仅支持 PNG、JPEG、WebP、GIF 或 SVG 图片。', 'INVALID_MEDIA');
+  const ext = match[1] === 'jpeg' ? 'jpg' : match[1] === 'svg+xml' ? 'svg' : match[1];
+  const base64 = url.slice(match[0].length);
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length > 8 * 1024 * 1024) throw new LedgerError(413, 'PAYLOAD_TOO_LARGE', '每张图片不能超过 8 MB。');
+  if (!bytes.length || bytes.toString('base64') !== base64) invalid('图片的 Base64 编码无效。', 'INVALID_MEDIA');
+  return { filename: sha256(bytes) + '.' + ext, bytes };
+}
+
+function newItem(input: CreateItemInput, now: Date, originMediaUrl: string | null): StoredItem {
+  if (!categories.includes(input.category)) invalid('请选择有效的分类。');
+  const { precision } = parseOriginDateAndElapsed(input.originDate, ymd(now));
+  return {
+    id: randomUUID(), category: input.category, isSample: false, title: required(input.title, '标题'),
+    originQuote: required(input.originQuote, '当年的话'), originDate: input.originDate,
+    originDatePrecision: precision, originMediaUrl, status: 'drifting', slotIndex: null,
+    firstStepAction: null, presentNote: null, presentDate: null, presentMediaUrl: null,
+    killList: null, fearTruth: null, falsifiableMilestone: null, reviewDueDate: null,
+    releaseNote: null, releasedAt: null, sealedAt: null, sealHash: null,
+    createdAt: now.toISOString(), updatedAt: now.toISOString(), verdicts: [],
+  };
+}
+
+function checkSlots(items: StoredItem[], profile: QuotaProfile) {
+  const slots = items.filter(i => i.status === 'slotted').map(i => i.slotIndex);
+  const quota = computeQuota(profile, slots.length);
+  if (slots.length > quota.totalOpusSlots || slots.some(s => !Number.isSafeInteger(s) || s! < 1 || s! > quota.totalOpusSlots)
+      || new Set(slots).size !== slots.length) {
+    throw new LedgerError(409, 'SLOT_CONFLICT', '现有席位重复或超出额度，请先释放相应席位。');
+  }
+  return quota;
+}
+
+function seal(item: StoredItem, stamp: string) {
+  if (item.sealHash) immutable();
+  if (item.status !== 'slotted') throw new LedgerError(409, 'NOT_SLOTTED', '请先铸入席位。');
+  item.sealedAt = stamp;
+  item.sealHash = computeItemSealHash(item);
+}
+
+function immutable(): never {
+  throw new LedgerError(409, 'SEAL_IMMUTABLE', '封印后的承诺不可改写。可以补充现实记录、追加裁决或释怀。');
+}
+
+export class RemainderStore {
+  private db: DatabaseSync;
+  private mediaDir: string;
+  private clock: () => Date;
+
+  constructor(dataDir: string, clock: () => Date = () => new Date()) {
+    this.clock = clock;
+    this.mediaDir = join(dataDir, 'media');
+    mkdirSync(this.mediaDir, { recursive: true });
+    this.db = new DatabaseSync(join(dataDir, 'remainder.db'));
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS items (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
+      CREATE UNIQUE INDEX IF NOT EXISTS occupied ON items(json_extract(doc, '$.slotIndex'))
+        WHERE json_extract(doc, '$.status') = 'slotted';
+      CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
+    `);
+    this.transaction(() => this.seedIfEmpty());
+  }
+
+  close() { this.db.close(); }
+
+  private transaction<T>(fn: () => T, write = true): T {
+    this.db.exec(write ? 'BEGIN IMMEDIATE' : 'BEGIN');
+    try {
+      const result = fn();
+      this.db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      if (this.db.isTransaction) this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private saveProfile(profile: QuotaProfile) {
+    this.db.prepare("INSERT OR REPLACE INTO meta VALUES ('profile', ?)").run(JSON.stringify(profile));
+  }
+
+  private profile(): QuotaProfile {
+    return JSON.parse(String(this.db.prepare("SELECT value FROM meta WHERE key='profile'").get()!.value));
+  }
+
+  private saveItem(item: StoredItem) {
+    const doc = { ...item, originMediaUrl: item.originMediaUrl?.slice(mediaPrefix.length) ?? null,
+      presentMediaUrl: item.presentMediaUrl?.slice(mediaPrefix.length) ?? null };
+    this.db.prepare('INSERT INTO items VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
+      .run(item.id, JSON.stringify(doc));
+  }
+
+  private items(): StoredItem[] {
+    return this.db.prepare('SELECT doc FROM items ORDER BY rowid').all().map(row => {
+      const item: StoredItem = JSON.parse(String(row.doc));
+      if (item.originMediaUrl) item.originMediaUrl = mediaPrefix + item.originMediaUrl;
+      if (item.presentMediaUrl) item.presentMediaUrl = mediaPrefix + item.presentMediaUrl;
+      return item;
+    });
+  }
+
+  private rules(): AntiDeceptionRule[] {
+    return this.db.prepare('SELECT doc FROM rules ORDER BY rowid').all().map(row => JSON.parse(String(row.doc)));
+  }
+
+  private saveRule(rule: AntiDeceptionRule) {
+    this.db.prepare('INSERT INTO rules VALUES (?, ?)').run(rule.id, JSON.stringify(rule));
+  }
+
+  getState(): LedgerStateResponse {
+    return this.transaction(() => {
+      const serverToday = ymd(this.clock());
+      const profile = this.profile();
+      const items = this.items().map(item => {
+        const { elapsedDays, isApproximateElapsed } = parseOriginDateAndElapsed(item.originDate, serverToday);
+        return { ...item, elapsedDays, isApproximateElapsed };
+      });
+      return { serverToday, profile, computation: checkSlots(items, profile), items, rules: this.rules() };
+    }, false);
+  }
+
+  updateProfile(input: Partial<QuotaProfile>) {
+    this.transaction(() => {
+      const profile = this.profile();
+      for (const key of Object.keys(DEFAULT_QUOTA_PROFILE) as (keyof typeof DEFAULT_QUOTA_PROFILE)[]) {
+        if (Object.hasOwn(input, key)) profile[key] = input[key]!;
+      }
+      profile.updatedAt = this.clock().toISOString();
+      checkSlots(this.items(), profile);
+      this.saveProfile(profile);
+    });
+  }
+
+  private writeMedia({ filename, bytes }: ReturnType<typeof decodeMedia>): string {
+    const path = join(this.mediaDir, filename);
+    if (!existsSync(path) || !readFileSync(path).equals(bytes)) {
+      const tmp = join(this.mediaDir, randomUUID() + '.tmp');
+      try {
+        writeFileSync(tmp, bytes, { flag: 'wx' });
+        renameSync(tmp, path);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+    }
+    return mediaPrefix + filename;
+  }
+
+  readMedia(filename: string) {
+    const match = mediaName.exec(filename);
+    if (!match || !existsSync(join(this.mediaDir, filename))) {
+      throw new LedgerError(404, 'NOT_FOUND', '未找到图片。');
+    }
+    const bytes = readFileSync(join(this.mediaDir, filename));
+    if (sha256(bytes) !== match[1]) throw new LedgerError(409, 'MEDIA_CORRUPT', '图片内容与指纹不符。');
+    return { bytes, mimeType: mediaTypes[match[2]] };
+  }
+
+  createItem(input: CreateItemInput) {
+    this.transaction(() => {
+      const item = newItem(input, this.clock(), null);
+      if (input.originMediaDataUrl != null) item.originMediaUrl = this.writeMedia(decodeMedia(input.originMediaDataUrl));
+      this.saveItem(item);
+    });
+  }
+
+  private change(id: string, input: object, fn: (item: StoredItem, now: Date, items: StoredItem[]) => void) {
+    this.transaction(() => {
+      const items = this.items();
+      const item = items.find(i => i.id === id);
+      if (!item) throw new LedgerError(404, 'NOT_FOUND', '未找到这条记录。');
+      if (item.sealHash) {
+        const fields = { ...sealPayload(item), sealHash: item.sealHash };
+        for (const [key, value] of Object.entries(fields)) {
+          if (Object.hasOwn(input, key) && Reflect.get(input, key) !== value) immutable();
+        }
+      }
+      const now = this.clock();
+      fn(item, now, items);
+      item.updatedAt = now.toISOString();
+      if (item.sealHash && computeItemSealHash(item) !== item.sealHash) immutable();
+      this.saveItem(item);
+    });
+  }
+
+  spark(id: string, input: SparkItemInput) {
+    this.change(id, input, (item, now) => {
+      if (input.firstStepAction !== undefined || !item.firstStepAction) {
+        item.firstStepAction = concrete(input.firstStepAction, '第一步');
+      }
+      if (input.presentNote !== undefined) {
+        item.presentNote = input.presentNote === null ? null : required(input.presentNote, '现实记录');
+      }
+      if (input.presentDate !== undefined) {
+        item.presentDate = input.presentDate === null ? null : fullDate(input.presentDate, ymd(now));
+      } else if (!item.presentDate && (input.presentNote || input.presentMediaDataUrl)) {
+        item.presentDate = ymd(now);
+      }
+      if (input.presentMediaDataUrl !== undefined) {
+        item.presentMediaUrl = input.presentMediaDataUrl === null ? null : this.writeMedia(decodeMedia(input.presentMediaDataUrl));
+      }
+      if (item.status === 'drifting') item.status = 'sparked';
+    });
+  }
+
+  slot(id: string, input: SlotItemInput) {
+    this.change(id, input, (item, now, items) => {
+      if (item.sealHash) immutable();
+      if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再占用席位。');
+      if (!Array.isArray(input.acknowledgedRuleIds)
+          || this.rules().some(rule => !input.acknowledgedRuleIds.includes(rule.id))) {
+        throw new LedgerError(422, 'RULES_NOT_ACKNOWLEDGED', '铸入席位前，请逐条确认当前的防自欺规则。');
+      }
+      if (input.sealNow !== undefined && typeof input.sealNow !== 'boolean') invalid('封印选项无效。');
+      const used = new Set(items.filter(i => i.id !== id && i.status === 'slotted').map(i => i.slotIndex));
+      const { totalOpusSlots, freeSlots } = computeQuota(this.profile(), used.size);
+      if (!freeSlots) throw new LedgerError(409, 'NO_FREE_SLOTS', '席位已满，请先释放一个席位。');
+      let slot = input.slotIndex;
+      if (slot === undefined) {
+        slot = 1;
+        while (used.has(slot)) slot++;
+      }
+      if (!Number.isSafeInteger(slot) || slot < 1 || slot > totalOpusSlots) invalid('席位编号超出范围。', 'INVALID_SLOT');
+      if (used.has(slot)) throw new LedgerError(409, 'SLOT_TAKEN', '这个席位已被占用。');
+      item.firstStepAction = concrete(input.firstStepAction, '第一步');
+      item.killList = concrete(input.killList, '放弃清单');
+      item.fearTruth = concrete(input.fearTruth, '真正的恐惧');
+      item.falsifiableMilestone = concrete(input.falsifiableMilestone, '证伪标准');
+      item.reviewDueDate = fullDate(input.reviewDueDate);
+      item.slotIndex = slot;
+      item.status = 'slotted';
+      if (input.sealNow) seal(item, now.toISOString());
+    });
+  }
+
+  sealItem(id: string, input: object) {
+    this.change(id, input, (item, now) => seal(item, now.toISOString()));
+  }
+
+  release(id: string, input: ReleaseItemInput) {
+    this.change(id, input, (item, now) => {
+      if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '这条记录已释怀。');
+      item.releaseNote = required(input.releaseNote, '释怀的理由');
+      item.releasedAt = now.toISOString();
+      item.status = 'released';
+      item.slotIndex = null;
+    });
+  }
+
+  verdict(id: string, input: CreateVerdictInput) {
+    this.change(id, input, (item, now) => {
+      if (!item.sealHash) throw new LedgerError(409, 'UNSEALED', '请先封印承诺。');
+      if (!outcomes.includes(input.outcome)) invalid('裁决结果无效。');
+      const entry = { id: randomUUID(), itemId: id, createdAt: now.toISOString(), outcome: input.outcome,
+        reflection: required(input.reflection, '复盘记录'), prevHash: item.verdicts.at(-1)?.entryHash ?? item.sealHash };
+      item.verdicts.push({ ...entry, entryHash: computeVerdictHash(entry) });
+    });
+  }
+
+  createRule(input: CreateRuleInput) {
+    this.saveRule({ id: randomUUID(), isSample: false, createdAt: this.clock().toISOString(),
+      excusePattern: required(input.excusePattern, '借口'), redFlagSignal: required(input.redFlagSignal, '危险信号'),
+      hardInterceptor: concrete(input.hardInterceptor, '拦截动作') });
+  }
+
+  deleteRecord(table: 'items' | 'rules', id: string) {
+    const sql = table === 'items' ? 'DELETE FROM items WHERE id = ?' : 'DELETE FROM rules WHERE id = ?';
+    if (!this.db.prepare(sql).run(id).changes) throw new LedgerError(404, 'NOT_FOUND', '没有这条记录。');
+  }
+
+  deleteSamples() {
+    this.transaction(() => this.db.exec("DELETE FROM items WHERE json_extract(doc,'$.isSample') = 1;" +
+      "DELETE FROM rules WHERE json_extract(doc,'$.isSample') = 1;"));
+  }
+
+  exportBackup(): BackupBundle {
+    return this.transaction(() => {
+      const items = this.items();
+      const mediaBlobs: BackupBundle['mediaBlobs'] = {};
+      for (const filename of referencedMedia(items)) {
+        const { mimeType, bytes } = this.readMedia(filename);
+        mediaBlobs[filename] = { mimeType, base64: bytes.toString('base64') };
+      }
+      const payload = { schemaVersion: 1 as const, exportedAt: this.clock().toISOString(),
+        profile: this.profile(), items, rules: this.rules(), mediaBlobs };
+      return { ...payload, bundleHash: sha256(canonicalJson(payload)) };
+    }, false);
+  }
+
+  importBackup(bundle: BackupBundle) {
+    const { bundleHash, ...payload } = bundle;
+    check(bundle.schemaVersion === 1 && bundleHash === sha256(canonicalJson(payload)), '备份版本或整体指纹不匹配。');
+    const { profile, rules, items, mediaBlobs } = bundle;
+    check(isRecord(profile) && timestamp(profile.updatedAt) && timestamp(bundle.exportedAt)
+      && Array.isArray(items) && Array.isArray(rules) && isRecord(mediaBlobs));
+    const today = ymd(this.clock());
+    const ids = new Set<string>();
+    for (const rule of rules) {
+      check(isRecord(rule) && typeof rule.isSample === 'boolean' && timestamp(rule.createdAt)
+        && [rule.excusePattern, rule.redFlagSignal, rule.hardInterceptor].every(nonempty));
+      uniqueId(rule.id, ids);
+    }
+    for (const item of items) validateStoredItem(item, today, ids);
+    checkSlots(items, profile);
+    const files = referencedMedia(items);
+    check(files.size === Object.keys(mediaBlobs).length, '媒体清单不匹配。');
+    const media = [...files].map(filename => {
+      const blob = mediaBlobs[filename];
+      check(isRecord(blob) && nonempty(blob.base64) && blob.mimeType === mediaTypes[filename.split('.')[1]]);
+      const image = decodeMedia('data:' + blob.mimeType + ';base64,' + blob.base64);
+      check(image.filename === filename, '图片指纹不匹配。');
+      return image;
+    });
+    this.transaction(() => {
+      const incoming = new Map(items.map(item => [item.id, item]));
+      for (const existing of this.items()) {
+        const replacement = incoming.get(existing.id);
+        if (existing.sealHash && replacement && replacement.sealHash !== existing.sealHash) immutable();
+      }
+      for (const image of media) this.writeMedia(image);
+      this.db.exec('DELETE FROM items; DELETE FROM rules;');
+      this.saveProfile(profile);
+      for (const item of items) this.saveItem(item);
+      for (const rule of rules) this.saveRule(rule);
+    });
+  }
+
+  private seedIfEmpty() {
+    if (this.db.prepare("SELECT value FROM meta WHERE key='seeded'").get()) return;
+    const now = this.clock();
+    const today = ymd(now);
+    const stamp = now.toISOString();
+    this.saveProfile({ ...DEFAULT_QUOTA_PROFILE, updatedAt: stamp });
+    const card = (caption: string, drawing: string, color: string) => {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 500" width="800" height="500">' +
+        '<rect width="800" height="500" fill="' + color + '"/><g fill="none" stroke="#fae7bf" stroke-width="4">' +
+        '<rect x="32" y="32" width="736" height="436" stroke-width="1"/>' + drawing +
+        '</g><text x="66" y="424" fill="#fae7bf" font-family="serif" font-size="27">' + caption + '</text></svg>';
+      return this.writeMedia(decodeMedia('data:image/svg+xml;base64,' + Buffer.from(svg).toString('base64')));
+    };
+    const sample = (category: StoredItem['category'], title: string, originDate: string, originQuote: string,
+      media: string): StoredItem => ({
+      ...newItem({ category, title, originDate: originDate > today ? today : originDate, originQuote }, now, media),
+      isSample: true,
+    });
+    const kin = sample('kinship', '「妈，下次回家教我做那道红烧带鱼」', '2019-12-25',
+      '那年冬至刚过，电话里随口说了一句“下次回来一定跟您学”，挂掉电话后以为下次就是下个月。',
+      card('2019.12.25   /   冬至后的那通电话',
+        '<path d="M200 214 Q400 310 600 214 Q565 360 400 360 Q235 360 200 214Z M330 191q-30-35 0-65t0-54 M400 191q-30-35 0-65t0-54 M470 191q-30-35 0-65t0-54"/>', '#764332'));
+    const opus = sample('opus', '从 waste 目录打捞余生第一件真正的主权作品', '2026-12-25',
+      '把原本准备随手花掉的剩余额度，变成不再用“准备充分”逃避核心检验的起点。',
+      card('2026.12.25   /   第一件作品',
+        '<path d="M210 312V114H347L388 154H590V312Z M242 205H460 M242 245H540 M242 285H380"/>', '#374945'));
+    Object.assign(opus, { status: 'slotted', slotIndex: 1,
+      firstStepAction: '今晚关机前写下最怕被证伪的核心命题与 14 天最小验证动作',
+      killList: '停止同时维护两条退路式的备选支线，砍掉无证伪标准的伪忙基建',
+      fearTruth: '害怕全力以赴做出来之后发现它没有想象中惊艳，于是躲在“还在准备”的安全区里',
+      falsifiableMilestone: '2027-01-08 前交付可独立运行的第一个真实版本并接受外部检验', reviewDueDate: '2027-01-08' });
+    seal(opus, stamp);
+    const keys = '<path d="M170 150H630V330H170Z M216 150V330 M262 150V330 M308 150V330 M354 150V330 M400 150V330 M446 150V330 M492 150V330 M538 150V330 M584 150V330"/>';
+    const self = sample('self', '那本买了四年一直没翻过第三十页的手稿与旧琴', '2022-04',
+      '当时说“等这阵子忙完，改天一定重新捡起来”。',
+      card('2022.04   /   停在第三十页', keys + '<path fill="#494440" d="M300 116L485 94L511 270L326 292Z"/>', '#494440'));
+    self.status = 'sparked';
+    self.firstStepAction = '今晚关掉手机通知，只弹完第一段最初级的十六小节并录下声音';
+    self.presentDate = today < '2026-12-25' ? today : '2026-12-25';
+    self.presentNote = '生疏得像第一次碰它，指尖发紧，但停滞了一千七百多天的时针终于重新走了一格。';
+    self.presentMediaUrl = card('2026.12.25   /   重新响起的十六小节', keys +
+      '<path d="M305 125V65L370 52V112 M446 151V330H492V151Z" fill="#e0ad69"/><circle cx="293" cy="125" r="12"/><circle cx="358" cy="112" r="12"/>', '#895938');
+    for (const item of [kin, opus, self]) this.saveItem(item);
+    for (const [excusePattern, redFlagSignal, hardInterceptor] of [
+      ['先把工具链和周边基建打磨完美再碰核心问题', '连续 3 天产出全是配置/整理而没有任何可能失败的核心验证',
+        '立即冻结周边整理，24 小时内直接运行最残酷的最小证伪测试'],
+      ['等忙完这一阵再给家里打电话', '连续两周只转发消息，没有听到彼此的声音',
+        '今晚饭后拨通电话，问清那道菜的第一步并写进手稿'],
+    ]) this.saveRule({ id: randomUUID(), isSample: true, createdAt: stamp, excusePattern, redFlagSignal, hardInterceptor });
+    this.db.exec("INSERT INTO meta VALUES ('seeded', '1')");
+  }
+}
+
+function referencedMedia(items: StoredItem[]) {
+  const files = new Set<string>();
+  for (const item of items) {
+    for (const url of [item.originMediaUrl, item.presentMediaUrl]) {
+      if (url === null) continue;
+      check(typeof url === 'string' && url.startsWith(mediaPrefix) && mediaName.test(url.slice(mediaPrefix.length)));
+      files.add(url.slice(mediaPrefix.length));
+    }
+  }
+  return files;
+}
+
+function isRecord(value: unknown) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function nonempty(value: unknown) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function timestamp(value: unknown) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function uniqueId(id: string, seen: Set<string>) {
+  check(typeof id === 'string' && /^[a-zA-Z0-9_-]+$/.test(id) && !seen.has(id), '备份中存在无效或重复的编号。');
+  seen.add(id);
+}
+
+function validateStoredItem(item: StoredItem, today: string, ids: Set<string>) {
+  check(isRecord(item) && typeof item.isSample === 'boolean' && categories.includes(item.category)
+    && nonempty(item.title) && nonempty(item.originQuote) && timestamp(item.createdAt) && timestamp(item.updatedAt)
+    && ['drifting', 'sparked', 'slotted', 'released'].includes(item.status) && Array.isArray(item.verdicts));
+  uniqueId(item.id, ids);
+  check(parseOriginDateAndElapsed(item.originDate, today).precision === item.originDatePrecision);
+  const commitment = [item.killList, item.fearTruth, item.falsifiableMilestone, item.reviewDueDate];
+  check([...commitment, item.firstStepAction, item.presentNote, item.releaseNote].every(v => v === null || nonempty(v)));
+  if (item.presentDate !== null) fullDate(item.presentDate, today);
+  if (item.reviewDueDate !== null) fullDate(item.reviewDueDate);
+  if (item.status === 'sparked') check(nonempty(item.firstStepAction));
+  if (item.status !== 'slotted') check(item.slotIndex === null);
+  if (item.status === 'slotted' || item.sealHash !== null) {
+    check(nonempty(item.firstStepAction) && commitment.every(nonempty));
+  }
+  if (item.status === 'released') check(timestamp(item.releasedAt) && nonempty(item.releaseNote));
+  else check(item.releasedAt === null && item.releaseNote === null);
+  if (item.sealHash === null) {
+    check(item.sealedAt === null && !item.verdicts.length);
+    return;
+  }
+  check(['slotted', 'released'].includes(item.status) && timestamp(item.sealedAt)
+    && computeItemSealHash(item) === item.sealHash, '承诺的封印指纹不匹配。');
+  let previous = item.sealHash;
+  for (const entry of item.verdicts) {
+    check(isRecord(entry) && timestamp(entry.createdAt) && outcomes.includes(entry.outcome) && nonempty(entry.reflection)
+      && entry.itemId === item.id && entry.prevHash === previous && entry.entryHash === computeVerdictHash(entry),
+    '裁决链不完整或指纹不匹配。');
+    uniqueId(entry.id, ids);
+    previous = entry.entryHash;
+  }
+}
