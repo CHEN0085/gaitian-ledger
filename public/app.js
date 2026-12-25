@@ -79,8 +79,6 @@ const INSPIRATION_PRESETS = {
   },
 };
 
-const GUIDE_STORAGE_KEY = 'remainder_quickstart_dismissed_v1';
-
 let appState = null;
 let currentFilter = 'all';
 // mode: 'spark' | 'slot' | 'release' | 'verdict' | 'edit' | 'milestone'
@@ -89,7 +87,12 @@ let activeSlotPicker = null; // { slotIndex: number, tab: 'existing' | 'create' 
 let profileSaveTimer = null;
 let pendingRestoreBundle = null;
 const diptychNodeSelection = new Map(); // itemId -> { leftKey: string, rightKey: string }
-const sessionOpenedAt = Date.now();
+
+// Someday Receipt Machine State (Front Door)
+let activeReceipt = null;
+let flipAnimToken = 0;
+let tearResultTimer = null;
+let audioCtxSingleton = null;
 
 // Focus Timer State
 let focusTimer = {
@@ -342,23 +345,707 @@ function getSelectedPair(item) {
 }
 
 // ----------------------------------------------------------------------------
-// Live Session Chronometer
+// Tactile Web Audio Synthesizers (Zero External Assets, Silent Safe Fallback)
 // ----------------------------------------------------------------------------
 
-function startLiveChronometer() {
-  const clockEl = document.getElementById('live-elapsed-clock');
-  const opusPctEl = document.getElementById('live-opus-pct');
-  const tick = () => {
-    const elapsedSec = Math.max(0, (Date.now() - sessionOpenedAt) / 1000);
-    const hrs = String(Math.floor(elapsedSec / 3600)).padStart(2, '0');
-    const mins = String(Math.floor((elapsedSec % 3600) / 60)).padStart(2, '0');
-    const secs = String(Math.floor(elapsedSec % 60)).padStart(2, '0');
-    if (clockEl) clockEl.textContent = `${hrs}:${mins}:${secs}`;
-    const secPerOpus = appState?.computation?.secondsPerOpus || 1980000;
-    if (opusPctEl) opusPctEl.textContent = `${((elapsedSec / secPerOpus) * 100).toFixed(4)}%`;
+function getAudioCtx() {
+  try {
+    const AudioCtx = typeof window !== 'undefined' ? (window.AudioContext || window.webkitAudioContext) : null;
+    if (!AudioCtx) return null;
+    if (!audioCtxSingleton) audioCtxSingleton = new AudioCtx();
+    if (audioCtxSingleton.state === 'suspended') audioCtxSingleton.resume().catch(() => {});
+    return audioCtxSingleton;
+  } catch {
+    return null;
+  }
+}
+
+function playSplitFlapTick() {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(520, now);
+    osc.frequency.exponentialRampToValueAtTime(140, now + 0.032);
+    gain.gain.setValueAtTime(0.045, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.035);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.04);
+  } catch { /* audio optional */ }
+}
+
+function playStampSound() {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(160, now);
+    osc.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+    gain.gain.setValueAtTime(0.18, now);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
+  } catch { /* audio optional */ }
+}
+
+function playPaperRipSound() {
+  const ctx = getAudioCtx();
+  if (!ctx) return;
+  try {
+    const duration = 0.42;
+    const sampleRate = ctx.sampleRate;
+    const frameCount = Math.floor(sampleRate * duration);
+    const buffer = ctx.createBuffer(1, frameCount, sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < frameCount; i++) {
+      const progress = i / frameCount;
+      // Modulate white noise with crackling bursts resembling tearing paper fibers
+      const env = Math.sin(progress * Math.PI) * (0.6 + 0.4 * Math.sin(progress * 42));
+      data[i] = (Math.random() * 2 - 1) * env * 0.35;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1850, ctx.currentTime);
+    filter.frequency.linearRampToValueAtTime(2900, ctx.currentTime + duration);
+    filter.Q.value = 1.1;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.24, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + duration);
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    source.start();
+  } catch { /* audio optional */ }
+}
+
+// ----------------------------------------------------------------------------
+// Front Door: 《改天》实体欠条机 Helpers & Rendering
+// ----------------------------------------------------------------------------
+
+function parseMachineOriginDate(rawDateStr, todayStr) {
+  const trimmed = String(rawDateStr || '').trim();
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(trimmed)) {
+    return { ok: false, reason: '日期格式请填年份、年月或完整日期，例如 2019、2021-06 或 2019-12-25。' };
+  }
+  const precision = trimmed.length === 4 ? 'year' : trimmed.length === 7 ? 'month' : 'day';
+  let norm = trimmed + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
+  if (precision !== 'day' && todayStr.startsWith(trimmed) && norm > todayStr) norm = todayStr;
+  const [y, m, d] = norm.split('-').map(Number);
+  const checkDt = new Date(0);
+  checkDt.setUTCFullYear(y, m - 1, d);
+  if (!y || checkDt.toISOString().slice(0, 10) !== norm) {
+    return { ok: false, reason: '这个日期在日历上不存在，请检查月份和天数。' };
+  }
+  const diff = Math.round((utcMidnightMs(todayStr) - checkDt.getTime()) / 86400000);
+  if (diff < 0) {
+    return { ok: false, reason: '日期不能晚于今天，请填过去说过这句「改天」的时间。' };
+  }
+  return {
+    ok: true,
+    dateStr: trimmed,
+    normalizedDate: norm,
+    originYear: y,
+    todayYear: Number(todayStr.slice(0, 4)),
+    elapsedDays: diff,
+    isApprox: precision !== 'day',
   };
-  tick();
-  setInterval(tick, 1000);
+}
+
+function guessCategoryFromText(text) {
+  const s = String(text || '');
+  if (/[妈爸母父家外婆外公爷爷奶奶回家团圆菜]/.test(s)) return 'kinship';
+  if (/[朋友老友同学聚约顿饭见面联系]/.test(s)) return 'bond';
+  if (/[作品写书上线发布项目原型创业论文设计]/.test(s)) return 'opus';
+  return 'self';
+}
+
+function buildHumanEquivalents(days) {
+  if (days <= 0) {
+    return [
+      '就在今天刚说出口——趁还没变成「改天」，现在动手最轻',
+      '此刻还没有任何逾期利息，花 5 分钟就能当场清零',
+      '大多数一拖好几年的事，最初都只是今天晚了一步',
+    ];
+  }
+  if (days < 30) {
+    return [
+      `已经走过 ${days} 次日落与深夜的「明天再说」`,
+      `相当于 ${(days * 24).toLocaleString('zh-CN')} 个小时静静从指缝溜走`,
+      '趁记忆和念头还热，花 15 分钟就能亲手画上句号',
+    ];
+  }
+  if (days < 365) {
+    const moons = Math.max(1, Math.round(days / 29.53));
+    const seasons = Math.max(1, Math.round(days / 91.3));
+    const tries = Math.max(2, Math.floor(days / 14));
+    return [
+      `已经跨过约 ${moons} 次月圆月缺`,
+      `大约走完了 ${seasons} 个完整的季节更替`,
+      `哪怕每两周只推进一小步，也早够完成 ${tries} 轮`,
+    ];
+  }
+  const orbits = (days / 365.2425).toFixed(1);
+  const seasons = Math.max(4, Math.floor(days / 91.31));
+  let lifeScale = `足够你趁周末慢慢读完约 ${Math.max(10, Math.round(days / 21))} 本一直想看的书`;
+  if (days >= 2200) {
+    lifeScale = '足够一只小猫从睁开眼陪你走到暮年';
+  } else if (days >= 1400) {
+    lifeScale = '足够一个年轻人从大一新生一直读到毕业';
+  } else if (days >= 700) {
+    lifeScale = `足够从零学会一门乐器，或走过约 ${Math.round(days / 29.53)} 次阴晴圆缺`;
+  }
+  return [
+    `地球已经载着你绕太阳转了 ${orbits} 圈`,
+    `已经悄悄翻过了 ${seasons} 个春夏秋冬`,
+    lifeScale,
+  ];
+}
+
+function buildReceiptFromItem(item) {
+  return {
+    id: item.id,
+    isSaved: true,
+    isPresetDemo: Boolean(item.isSample),
+    title: item.title,
+    originQuote: item.originQuote,
+    originDate: item.originDate,
+    category: item.category,
+    elapsedDays: item.elapsedDays,
+    isApprox: Boolean(item.isApproximateElapsed),
+    status: item.status,
+    presentDate: item.presentDate || null,
+    presentNote: item.presentNote || null,
+    firstStepAction: item.firstStepAction || null,
+    sealHash: item.sealHash || null,
+  };
+}
+
+function syncMachineYearOptions(serverToday) {
+  const select = document.getElementById('machine-year-select');
+  if (!select || !serverToday || !/^\d{4}-\d{2}-\d{2}$/.test(serverToday)) return;
+  if (select.dataset.syncedYear === serverToday.slice(0, 4)) return;
+  const currentYear = Number(serverToday.slice(0, 4));
+  const defaultYear = currentYear - 7;
+  const opts = [`<option value="${currentYear}-01">今年年初</option>`];
+  for (let y = currentYear - 1; y >= currentYear - 10; y--) {
+    opts.push(`<option value="${y}"${y === defaultYear ? ' selected' : ''}>${y} 年</option>`);
+  }
+  opts.push('<option value="custom">自定义日期…</option>');
+  select.innerHTML = opts.join('');
+  select.dataset.syncedYear = String(currentYear);
+}
+
+function makeSerialCode(receipt, todayStr) {
+  const seed = `${receipt.title}|${receipt.originDate}`;
+  let acc = 0;
+  for (let i = 0; i < seed.length; i++) acc = (acc * 31 + seed.charCodeAt(i)) % 9999;
+  const tail = String(1000 + (acc % 9000)).slice(-4);
+  return `NO. ${todayStr.replace(/-/g, '')}-${tail}`;
+}
+
+function openMachineView(resetToCompose = false) {
+  document.body.classList.add('mode-machine');
+  document.body.classList.remove('mode-drawer');
+  document.getElementById('machine-stage')?.classList.remove('hidden');
+  document.getElementById('deep-drawer-view')?.classList.add('hidden');
+  document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'false');
+  if (resetToCompose) {
+    showMachineStage('stage-compose');
+    document.getElementById('machine-quote-input')?.focus();
+  }
+  if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function openDrawerView(paneId = 'pane-ledger') {
+  flipAnimToken++;
+  if (tearResultTimer) {
+    clearTimeout(tearResultTimer);
+    tearResultTimer = null;
+  }
+  document.body.classList.remove('mode-machine');
+  document.body.classList.add('mode-drawer');
+  document.getElementById('machine-stage')?.classList.add('hidden');
+  document.getElementById('deep-drawer-view')?.classList.remove('hidden');
+  document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'true');
+  if (paneId) switchWorkspace(paneId);
+  if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+function showMachineStage(stageId) {
+  flipAnimToken++;
+  if (tearResultTimer) {
+    clearTimeout(tearResultTimer);
+    tearResultTimer = null;
+  }
+  ['stage-compose', 'stage-flipping', 'stage-receipt'].forEach((id) => {
+    document.getElementById(id)?.classList.toggle('hidden', id !== stageId);
+  });
+}
+
+function renderSavedPeek(items) {
+  const peekEl = document.getElementById('machine-saved-peek');
+  if (!peekEl) return;
+  // Keep first-time front door pure: only display bottom quick-peek when user has personal non-released records
+  const personal = items.filter((it) => !it.isSample && it.status !== 'released').slice(0, 3);
+  if (personal.length === 0) {
+    peekEl.classList.add('hidden');
+    peekEl.innerHTML = '';
+    return;
+  }
+  peekEl.innerHTML = `
+    <div class="saved-peek-title">
+      <span>抽屉里你最近收下的欠条（点击重新出纸）</span>
+      <button type="button" class="btn-desk-link" data-open-drawer-peek="1">全部抽屉 →</button>
+    </div>
+    <div class="saved-peek-list">
+      ${personal
+        .map(
+          (it) => `
+        <button type="button" class="saved-peek-card" data-peek-item="${escapeHtml(it.id)}">
+          <strong style="font-size:0.86rem;line-height:1.35;">${escapeHtml(it.title)}</strong>
+          <span class="mono-num" style="font-size:0.75rem;color:${it.status === 'drifting' ? '#f38c84' : '#7ad6b4'};">
+            ${it.status === 'drifting' ? `已逾期 ${it.isApproximateElapsed ? '约 ' : ''}${it.elapsedDays.toLocaleString('zh-CN')} 天` : '已迈出兑现第一步'}
+          </span>
+        </button>`
+        )
+        .join('')}
+    </div>
+  `;
+  peekEl.classList.remove('hidden');
+}
+
+function renderReceiptCard(receipt) {
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const isSettled = Boolean(receipt.status === 'sparked' || (receipt.status === 'slotted' && receipt.presentDate));
+  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  const equivalents = buildHumanEquivalents(receipt.elapsedDays || 0);
+
+  const paperEl = document.getElementById('receipt-paper');
+  const tornEl = document.getElementById('receipt-torn-halves');
+  const aftermathEl = document.getElementById('torn-aftermath');
+  const actionsDock = document.getElementById('receipt-primary-actions');
+
+  if (tornEl) {
+    tornEl.classList.add('hidden');
+    tornEl.style.height = '';
+    const leftH = document.getElementById('torn-half-left');
+    const rightH = document.getElementById('torn-half-right');
+    if (leftH) leftH.innerHTML = '';
+    if (rightH) rightH.innerHTML = '';
+  }
+  aftermathEl?.classList.add('hidden');
+  actionsDock?.classList.remove('hidden');
+  document.getElementById('rcpt-fulfill-panel')?.classList.add('hidden');
+  document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
+
+  if (paperEl) {
+    paperEl.classList.remove('hidden');
+    // Retrigger receipt feed-out animation cleanly
+    paperEl.style.animation = 'none';
+    void paperEl.offsetWidth;
+    paperEl.style.animation = '';
+  }
+
+  document.getElementById('rcpt-serial').textContent = makeSerialCode(receipt, todayStr);
+  document.getElementById('rcpt-title').textContent = receipt.title;
+  const quoteEl = document.getElementById('rcpt-quote');
+  if (receipt.originQuote && receipt.originQuote.trim() !== receipt.title.trim()) {
+    quoteEl.textContent = receipt.originQuote;
+    quoteEl.classList.remove('hidden');
+  } else {
+    quoteEl.textContent = '';
+    quoteEl.classList.add('hidden');
+  }
+
+  document.getElementById('rcpt-origin-date').textContent = `${receipt.originDate}${receipt.isApprox ? '（约）' : ''}`;
+  document.getElementById('rcpt-today-date').textContent = todayStr;
+
+  document.getElementById('rcpt-overdue-label').textContent = isSettled ? '跨 越 等 待' : '已 逾 期';
+  const daysEl = document.getElementById('rcpt-overdue-days');
+  daysEl.textContent = daysStr;
+  daysEl.classList.toggle('is-settled', isSettled);
+
+  document.getElementById('rcpt-equivalents').innerHTML = equivalents.map((line) => `<li>${escapeHtml(line)}</li>`).join('');
+
+  const settledBlock = document.getElementById('rcpt-settled-block');
+  if (isSettled) {
+    document.getElementById('rcpt-settled-date').textContent = `已于 ${receipt.presentDate || todayStr} 迈出兑现第一步`;
+    document.getElementById('rcpt-settled-note').textContent =
+      receipt.presentNote || receipt.firstStepAction || '今天终于没有再说“改天”。';
+    settledBlock.classList.remove('hidden');
+  } else {
+    settledBlock.classList.add('hidden');
+  }
+
+  const stampEl = document.getElementById('rcpt-stamp');
+  stampEl.className = `receipt-stamp ${isSettled ? 'is-settled' : 'is-overdue'}`;
+  stampEl.innerHTML = isSettled
+    ? '<span>已 兑 现</span><small>终 于 动 手</small>'
+    : '<span>未 兑 现</span><small>改 天 再 说</small>';
+  // Retrigger stamp slam animation
+  stampEl.style.animation = 'none';
+  void stampEl.offsetWidth;
+  stampEl.style.animation = '';
+
+  document.getElementById('rcpt-footer-code').textContent = receipt.sealHash
+    ? `SHA-256 · ${receipt.sealHash.slice(0, 16).toUpperCase()}`
+    : 'REMAINDER · LOCAL ARCHIVE · 本地零云端';
+
+  // Update actions below receipt
+  const fulfillBtn = document.getElementById('btn-rcpt-fulfill');
+  if (fulfillBtn) fulfillBtn.textContent = isSettled ? '补充今天的兑现记录' : '我今天就把它兑现掉';
+
+  const storeBtn = document.getElementById('btn-rcpt-store');
+  if (storeBtn) {
+    storeBtn.textContent = receipt.id ? '已存在「我的抽屉」中 · 去查看' : '先存进抽屉以后兑现';
+  }
+
+  const diptychBtn = document.getElementById('btn-rcpt-diptych');
+  if (diptychBtn) {
+    diptychBtn.classList.toggle('hidden', !(isSettled && receipt.id));
+  }
+}
+
+function runFlipRevealAndPrint(receipt) {
+  activeReceipt = receipt;
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const parsed = parseMachineOriginDate(receipt.originDate, todayStr);
+  const originYear = parsed.ok ? parsed.originYear : Number(todayStr.slice(0, 4));
+  const todayYear = parsed.ok ? parsed.todayYear : Number(todayStr.slice(0, 4));
+  const targetDays = receipt.elapsedDays ?? (parsed.ok ? parsed.elapsedDays : 0);
+
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  if (reducedMotion || targetDays <= 0) {
+    showMachineStage('stage-receipt');
+    renderReceiptCard(receipt);
+    playStampSound();
+    return;
+  }
+
+  showMachineStage('stage-flipping');
+  const myToken = ++flipAnimToken;
+  const yearEl = document.getElementById('flip-year-display');
+  const daysEl = document.getElementById('flip-days-display');
+  const durationMs = 1380;
+  const startAt = performance.now();
+  let lastShownYear = originYear;
+
+  yearEl.textContent = String(originYear);
+  daysEl.textContent = '0';
+  playSplitFlapTick();
+
+  const step = (now) => {
+    if (myToken !== flipAnimToken) return;
+    const rawT = Math.min(1, (now - startAt) / durationMs);
+    const eased = 1 - Math.pow(1 - rawT, 3);
+    const curYear = Math.round(originYear + (todayYear - originYear) * eased);
+    const curDays = Math.round(targetDays * eased);
+
+    if (curYear !== lastShownYear) {
+      lastShownYear = curYear;
+      playSplitFlapTick();
+    }
+    yearEl.textContent = String(curYear);
+    daysEl.textContent = curDays.toLocaleString('zh-CN');
+
+    if (rawT < 1) {
+      requestAnimationFrame(step);
+    } else {
+      yearEl.textContent = String(todayYear);
+      daysEl.textContent = targetDays.toLocaleString('zh-CN');
+      setTimeout(() => {
+        if (myToken !== flipAnimToken) return;
+        showMachineStage('stage-receipt');
+        renderReceiptCard(receipt);
+        playStampSound();
+      }, 220);
+    }
+  };
+  requestAnimationFrame(step);
+}
+
+function triggerTearCeremony(receipt, persistedToDrawer) {
+  const paperEl = document.getElementById('receipt-paper');
+  const tornEl = document.getElementById('receipt-torn-halves');
+  const leftHalf = document.getElementById('torn-half-left');
+  const rightHalf = document.getElementById('torn-half-right');
+  const aftermathEl = document.getElementById('torn-aftermath');
+  const aftermathText = document.getElementById('torn-aftermath-text');
+
+  document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
+  document.getElementById('receipt-primary-actions')?.classList.add('hidden');
+
+  const measuredHeight = paperEl ? Math.max(360, paperEl.offsetHeight) : 460;
+  if (paperEl && tornEl && leftHalf && rightHalf) {
+    const cloneLeft = paperEl.cloneNode(true);
+    const cloneRight = paperEl.cloneNode(true);
+    cloneLeft.removeAttribute('id');
+    cloneRight.removeAttribute('id');
+    cloneLeft.style.animation = 'none';
+    cloneRight.style.animation = 'none';
+    cloneLeft.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+    cloneRight.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+
+    leftHalf.innerHTML = '';
+    rightHalf.innerHTML = '';
+    leftHalf.appendChild(cloneLeft);
+    rightHalf.appendChild(cloneRight);
+
+    tornEl.style.height = `${measuredHeight}px`;
+    paperEl.classList.add('hidden');
+    tornEl.classList.remove('hidden');
+  }
+
+  playPaperRipSound();
+
+  const daysLabel = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  aftermathText.textContent = persistedToDrawer
+    ? `这张欠了 ${daysLabel} 的旧欠条已经亲手撕掉并归档进「已撕掉放下」。你不用再为它感到内疚了。`
+    : `这张欠了 ${daysLabel} 的旧欠条已经亲手撕掉了。不是每一句「改天」都非做不可——你不用再为它感到内疚了。`;
+
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  tearResultTimer = setTimeout(() => {
+    tornEl?.classList.add('hidden');
+    aftermathEl?.classList.remove('hidden');
+  }, reducedMotion ? 20 : 880);
+}
+
+function drawReceiptDashedLine(ctx, x1, x2, y) {
+  ctx.save();
+  ctx.strokeStyle = '#bcc5d3';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([10, 8]);
+  ctx.beginPath();
+  ctx.moveTo(x1, y);
+  ctx.lineTo(x2, y);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function exportReceiptPng(receipt) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !receipt) return;
+  const ctx = canvas.getContext('2d');
+  const W = 1080;
+  const H = 1620;
+  canvas.width = W;
+  canvas.height = H;
+
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const isSettled = Boolean(receipt.status === 'sparked' || (receipt.status === 'slotted' && receipt.presentDate));
+  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  const equivalents = buildHumanEquivalents(receipt.elapsedDays || 0);
+
+  // Studio desk background
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
+  bgGrad.addColorStop(0, '#1a202c');
+  bgGrad.addColorStop(1, '#11151d');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, W, H);
+
+  // Metallic thermal printer slot mouth
+  const slotX = 110;
+  const slotY = 92;
+  const slotW = W - 220;
+  const slotH = 38;
+  ctx.fillStyle = '#252c3b';
+  ctx.fillRect(slotX, slotY, slotW, slotH);
+  ctx.strokeStyle = '#4a566f';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(slotX, slotY, slotW, slotH);
+  ctx.fillStyle = '#a67c2e';
+  ctx.fillRect(slotX, slotY + slotH - 4, slotW, 4);
+  ctx.fillStyle = '#090b10';
+  ctx.fillRect(slotX + 36, slotY + 13, slotW - 72, 11);
+
+  // Thermal receipt paper sheet with real serrated top & bottom teeth
+  const px = 148;
+  const py = slotY + slotH - 8;
+  const pw = W - 296;
+  const ph = 1370;
+  const toothW = 24;
+  const toothH = 14;
+  const toothCount = Math.floor(pw / toothW);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+  ctx.shadowBlur = 44;
+  ctx.shadowOffsetY = 20;
+  ctx.fillStyle = '#f8f9fb';
+  ctx.beginPath();
+  ctx.moveTo(px, py + toothH);
+  for (let i = 0; i < toothCount; i++) {
+    const tx = px + i * toothW;
+    ctx.lineTo(tx + toothW / 2, py);
+    ctx.lineTo(tx + toothW, py + toothH);
+  }
+  ctx.lineTo(px + pw, py + toothH);
+  ctx.lineTo(px + pw, py + ph - toothH);
+  for (let i = toothCount - 1; i >= 0; i--) {
+    const tx = px + i * toothW;
+    ctx.lineTo(tx + toothW / 2, py + ph);
+    ctx.lineTo(tx, py + ph - toothH);
+  }
+  ctx.lineTo(px, py + ph - toothH);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  const ix = px + 60;
+  const iw = pw - 120;
+  let y = py + 76;
+
+  // Header metadata
+  ctx.fillStyle = '#667387';
+  ctx.font = '600 22px Consolas, monospace';
+  ctx.fillText('改天欠条 // SOMEDAY RECEIPT', ix, y);
+  ctx.textAlign = 'right';
+  ctx.fillText(makeSerialCode(receipt, todayStr), ix + iw, y);
+  ctx.textAlign = 'left';
+
+  y += 30;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 62;
+
+  // Title
+  ctx.fillStyle = '#111622';
+  ctx.font = '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
+  y = drawWrappedText(ctx, receipt.title, ix, y, iw, 58, 2);
+
+  // Optional quote
+  if (receipt.originQuote && receipt.originQuote.trim() !== receipt.title.trim()) {
+    y += 8;
+    ctx.fillStyle = '#556378';
+    ctx.font = '400 25px "Noto Serif SC", "Songti SC", Georgia, serif';
+    y = drawWrappedText(ctx, receipt.originQuote, ix, y, iw, 36, 2);
+  }
+
+  y += 24;
+  // Dates grid
+  ctx.fillStyle = '#667387';
+  ctx.font = '500 21px sans-serif';
+  ctx.fillText('立约时间', ix, y);
+  ctx.fillText('核对日期', ix + iw / 2 + 20, y);
+  y += 32;
+  ctx.fillStyle = '#171c26';
+  ctx.font = '700 27px Consolas, monospace';
+  ctx.fillText(`${receipt.originDate}${receipt.isApprox ? ' (约)' : ''}`, ix, y);
+  ctx.fillText(todayStr, ix + iw / 2 + 20, y);
+
+  y += 32;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 56;
+
+  // Big Overdue / Settled Centerpiece
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#667387';
+  ctx.font = '600 24px sans-serif';
+  ctx.fillText(isSettled ? '跨  越  等  待' : '已   逾   期', W / 2, y);
+  y += 88;
+  ctx.fillStyle = isSettled ? '#1d6b52' : '#c2352b';
+  ctx.font = '800 82px Consolas, monospace';
+  ctx.fillText(daysStr, W / 2, y);
+  ctx.textAlign = 'left';
+
+  y += 56;
+  // Poetic Human Equivalents
+  for (const eq of equivalents) {
+    ctx.fillStyle = '#8a6421';
+    ctx.font = '700 25px sans-serif';
+    ctx.fillText('≈', ix, y);
+    ctx.fillStyle = '#3d4a5f';
+    ctx.font = '400 24px "Inter", "Microsoft YaHei UI", sans-serif';
+    y = drawWrappedText(ctx, eq, ix + 34, y, iw - 34, 34, 2);
+    y += 10;
+  }
+
+  // Optional settled note (kept clear of bottom-right stamp)
+  if (isSettled) {
+    y += 12;
+    drawReceiptDashedLine(ctx, ix, ix + iw, y);
+    y += 38;
+    ctx.fillStyle = '#1d6b52';
+    ctx.font = '700 22px Consolas, monospace';
+    ctx.fillText(`已于 ${receipt.presentDate || todayStr} 迈出兑现第一步`, ix, y);
+    y += 34;
+    ctx.fillStyle = '#1b3d32';
+    ctx.font = '400 25px "Noto Serif SC", "Songti SC", Georgia, serif';
+    drawWrappedText(ctx, receipt.presentNote || receipt.firstStepAction || '今天终于没有再说「改天」。', ix, y, iw - 235, 36, 2);
+  }
+
+  // Tilted physical rubber stamp (cleanly seated above footer line, clear of settled text)
+  const footerLineY = py + ph - 142;
+  ctx.save();
+  const stampCx = ix + iw - 114;
+  const stampCy = footerLineY - 76;
+  ctx.translate(stampCx, stampCy);
+  ctx.rotate(-0.17);
+  const stampColor = isSettled ? '#1d6b52' : '#c2352b';
+  ctx.fillStyle = 'rgba(248, 249, 251, 0.92)';
+  ctx.fillRect(-104, -52, 208, 104);
+  ctx.strokeStyle = stampColor;
+  ctx.lineWidth = 5;
+  ctx.strokeRect(-104, -52, 208, 104);
+  ctx.lineWidth = 2;
+  ctx.strokeRect(-94, -42, 188, 84);
+  ctx.fillStyle = stampColor;
+  ctx.textAlign = 'center';
+  ctx.font = '800 32px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(isSettled ? '已 兑 现' : '未 兑 现', 0, 2);
+  ctx.font = '600 18px "Noto Serif SC", "Songti SC", serif';
+  ctx.fillText(isSettled ? '终 于 动 手' : '改 天 再 说', 0, 30);
+  ctx.restore();
+
+  // Bottom dashed rule & thermal barcode
+  drawReceiptDashedLine(ctx, ix, ix + iw, footerLineY);
+  const barX = ix + 64;
+  const barW = iw - 128;
+  const barY = footerLineY + 26;
+  const pattern = [4, 3, 2, 5, 7, 3, 2, 4, 6, 2, 3, 5, 2, 4, 8, 3];
+  let cx = barX;
+  let pi = 0;
+  ctx.fillStyle = '#1c2230';
+  while (cx < barX + barW) {
+    const bw = pattern[pi % pattern.length];
+    if (pi % 2 === 0 && cx + bw <= barX + barW) {
+      ctx.fillRect(cx, barY, bw, 46);
+    }
+    cx += bw + 3;
+    pi++;
+  }
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#7c889b';
+  ctx.font = '500 20px Consolas, monospace';
+  ctx.fillText('REMAINDER · 改天实体欠条机 · 本地零云端', W / 2, barY + 78);
+  ctx.textAlign = 'left';
+
+  const link = document.createElement('a');
+  link.href = canvas.toDataURL('image/png');
+  link.download = `改天欠条-${receipt.originDate}-${Number(receipt.elapsedDays || 0)}天.png`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  showToast('高清《改天》欠条图 (.PNG) 已保存，可直接分享或留作纪念。');
 }
 
 // ----------------------------------------------------------------------------
@@ -421,6 +1108,8 @@ function renderObservatory(profile, computation, items) {
 
   document.getElementById('readout-slot-ratio').textContent =
     `已占 ${computation.occupiedSlots} / 共 ${computation.totalOpusSlots} 个名额（还剩 ${computation.freeSlots} 个）`;
+  const navSlotEl = document.getElementById('nav-slot-count');
+  if (navSlotEl) navSlotEl.textContent = `${computation.occupiedSlots}/${computation.totalOpusSlots}`;
   document.getElementById('truth-years').textContent = String(profile.horizonYears);
   document.getElementById('truth-slots').textContent = String(computation.totalOpusSlots);
 
@@ -489,6 +1178,9 @@ function renderTopReminders(items, serverToday) {
     .sort((a, b) => a.daysLeft - b.daysLeft);
 
   const dueBanner = document.getElementById('due-reminder-banner');
+  document.getElementById('drawer-due-dot')?.classList.toggle('hidden', dueItems.length === 0);
+  const drawerCountBadge = document.getElementById('drawer-count-badge');
+  if (drawerCountBadge) drawerCountBadge.textContent = String(items.length);
   if (dueItems.length > 0) {
     const first = dueItems[0];
     const statusText =
@@ -1328,6 +2020,11 @@ function renderLedger(items) {
                 : ''
             }
             ${
+              item.status !== 'released'
+                ? `<button type="button" class="btn btn-quiet btn-reprint-receipt" data-id="${escapeHtml(item.id)}">印出欠条</button>`
+                : ''
+            }
+            ${
               canEditDraft
                 ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改草稿</button>`
                 : ''
@@ -1748,11 +2445,19 @@ function renderRitualBody() {
 
 function applyState(nextState) {
   appState = nextState;
+  syncMachineYearOptions(appState.serverToday);
   renderObservatory(appState.profile, appState.computation, appState.items);
   renderTopReminders(appState.items, appState.serverToday);
+  renderSavedPeek(appState.items);
   renderSlotPickerDrawer();
   renderLedger(appState.items);
   renderRules(appState.rules);
+  if (activeReceipt?.id) {
+    const fresh = appState.items.find((it) => it.id === activeReceipt.id);
+    if (fresh && fresh.status !== 'released') {
+      activeReceipt = buildReceiptFromItem(fresh);
+    }
+  }
 }
 
 function switchWorkspace(paneId) {
@@ -1829,7 +2534,7 @@ function bindEvents() {
   document.addEventListener('input', (e) => {
     const target = e.target;
     if (target instanceof HTMLElement && target.dataset.concreteCheck === '1') {
-      const tip = target.closest('.field-group')?.querySelector('.live-slogan-tip');
+      const tip = target.closest('.field-group, .rcpt-field')?.querySelector('.live-slogan-tip');
       if (tip) tip.textContent = checkVaguePhrasesLocally(target.value);
     }
     if (target instanceof HTMLInputElement && target.classList.contains('conf-slider-live')) {
@@ -1841,23 +2546,336 @@ function bindEvents() {
     }
   });
 
-  // Quickstart guide
-  const guideEl = document.getElementById('quickstart-guide');
-  try {
-    if (localStorage.getItem(GUIDE_STORAGE_KEY) === '1') guideEl?.classList.add('hidden');
-  } catch { /* ignore */ }
-  document.getElementById('btn-dismiss-guide')?.addEventListener('click', () => {
-    guideEl?.classList.add('hidden');
-    try { localStorage.setItem(GUIDE_STORAGE_KEY, '1'); } catch { /* ignore */ }
+  // ==========================================================================
+  // Front Door: 《改天》实体欠条机 Events
+  // ==========================================================================
+
+  document.getElementById('btn-brand-home')?.addEventListener('click', () => openMachineView(true));
+  document.getElementById('btn-toggle-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
+  document.getElementById('btn-back-to-machine')?.addEventListener('click', () => openMachineView(false));
+
+  const yearSelect = document.getElementById('machine-year-select');
+  const customDateInput = document.getElementById('machine-custom-date');
+  yearSelect?.addEventListener('change', () => {
+    const isCustom = yearSelect.value === 'custom';
+    customDateInput?.classList.toggle('hidden', !isCustom);
+    if (isCustom) customDateInput?.focus();
   });
-  document.getElementById('qstep-add')?.addEventListener('click', () => openSalvageDrawer());
-  document.getElementById('qstep-choose')?.addEventListener('click', () => {
-    switchWorkspace('pane-ledger');
-    const firstCard = document.querySelector('.ledger-sheet');
-    if (firstCard) firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    else openSalvageDrawer();
+
+  document.getElementById('form-receipt-input')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('machine-input-error');
+    errEl?.classList.add('hidden');
+
+    const quote = document.getElementById('machine-quote-input').value.trim();
+    if (!quote) {
+      errEl.textContent = '先写一句你一直拖到今天的「改天」，或者直接点下面的现成例子试试。';
+      errEl.classList.remove('hidden');
+      return;
+    }
+    const rawDate = yearSelect.value === 'custom' ? customDateInput.value.trim() : yearSelect.value;
+    const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+    const parsed = parseMachineOriginDate(rawDate, todayStr);
+    if (!parsed.ok) {
+      errEl.textContent = parsed.reason;
+      errEl.classList.remove('hidden');
+      return;
+    }
+
+    runFlipRevealAndPrint({
+      id: null,
+      isSaved: false,
+      isPresetDemo: false,
+      title: quote,
+      originQuote: quote,
+      originDate: parsed.dateStr,
+      category: guessCategoryFromText(quote),
+      elapsedDays: parsed.elapsedDays,
+      isApprox: parsed.isApprox,
+      status: 'drifting',
+      presentDate: null,
+      presentNote: null,
+      firstStepAction: null,
+      sealHash: null,
+    });
   });
-  document.getElementById('qstep-archive')?.addEventListener('click', () => switchWorkspace('pane-vault'));
+
+  // 4 instant starter chips for 1-click stranger tryout
+  document.querySelectorAll('.instant-chip[data-try-title]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      const parsed = parseMachineOriginDate(chip.dataset.tryDate, todayStr);
+      runFlipRevealAndPrint({
+        id: null,
+        isSaved: false,
+        isPresetDemo: true,
+        title: chip.dataset.tryTitle,
+        originQuote: chip.dataset.tryQuote || chip.dataset.tryTitle,
+        originDate: chip.dataset.tryDate,
+        category: chip.dataset.tryCat || 'self',
+        elapsedDays: parsed.ok ? parsed.elapsedDays : 0,
+        isApprox: parsed.ok ? parsed.isApprox : true,
+        status: 'drifting',
+        presentDate: null,
+        presentNote: null,
+        firstStepAction: null,
+        sealHash: null,
+      });
+    });
+  });
+
+  // Quiet bottom saved-peek clicks
+  document.getElementById('machine-saved-peek')?.addEventListener('click', (e) => {
+    if (e.target.closest('[data-open-drawer-peek]')) {
+      openDrawerView('pane-ledger');
+      return;
+    }
+    const card = e.target.closest('[data-peek-item]');
+    if (!card || !appState) return;
+    const item = appState.items.find((it) => it.id === card.dataset.peekItem);
+    if (item) runFlipRevealAndPrint(buildReceiptFromItem(item));
+  });
+
+  // Receipt Action: Save vertical thermal receipt PNG
+  document.getElementById('btn-rcpt-save-png')?.addEventListener('click', () => {
+    if (activeReceipt) exportReceiptPng(activeReceipt);
+  });
+
+  // Receipt Action: Store into drawer / jump to drawer if already stored
+  document.getElementById('btn-rcpt-store')?.addEventListener('click', async () => {
+    if (!activeReceipt) return;
+    if (activeReceipt.id) {
+      const targetId = activeReceipt.id;
+      openDrawerView('pane-ledger');
+      currentFilter = 'all';
+      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
+      if (appState) renderLedger(appState.items);
+      document.getElementById(`item-card-${targetId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      return;
+    }
+    try {
+      const nextState = await apiRequest('/api/items', {
+        method: 'POST',
+        body: {
+          title: activeReceipt.title,
+          category: activeReceipt.category || 'self',
+          originDate: activeReceipt.originDate,
+          originQuote: activeReceipt.originQuote || activeReceipt.title,
+        },
+      });
+      const created = nextState.items[nextState.items.length - 1];
+      applyState(nextState);
+      if (created) {
+        activeReceipt = buildReceiptFromItem(created);
+        document.getElementById('btn-rcpt-store').textContent = '已存在「我的抽屉」中 · 去查看';
+      }
+      showToast('已收进你的本地抽屉，随时可回来兑现或归档。');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // Receipt Action: Switch to new receipt
+  document.getElementById('btn-rcpt-new')?.addEventListener('click', () => {
+    document.getElementById('machine-quote-input').value = '';
+    showMachineStage('stage-compose');
+    document.getElementById('machine-quote-input')?.focus();
+  });
+
+  document.getElementById('btn-after-tear-new')?.addEventListener('click', () => {
+    document.getElementById('machine-quote-input').value = '';
+    showMachineStage('stage-compose');
+    document.getElementById('machine-quote-input')?.focus();
+  });
+
+  document.getElementById('btn-after-tear-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
+
+  // Receipt Action: Diptych PNG preview directly from studio desk
+  document.getElementById('btn-rcpt-diptych')?.addEventListener('click', async () => {
+    if (activeReceipt?.id) await openDiptychPreview(activeReceipt.id);
+  });
+
+  // Receipt Action: Fulfill panel toggle & submit
+  document.getElementById('btn-rcpt-fulfill')?.addEventListener('click', () => {
+    if (!activeReceipt) return;
+    document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
+    const panel = document.getElementById('rcpt-fulfill-panel');
+    const willOpen = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !willOpen);
+    if (willOpen) {
+      const actionInput = document.getElementById('rcpt-fulfill-action');
+      const noteInput = document.getElementById('rcpt-fulfill-note');
+      const pastPhotoField = document.getElementById('rcpt-fulfill-past-photo')?.closest('.rcpt-field');
+      const existingItem = activeReceipt.id ? appState?.items.find((it) => it.id === activeReceipt.id) : null;
+      const canAttachOriginPhoto = !existingItem || (existingItem.status === 'drifting' && !existingItem.sealHash && !existingItem.presentDate);
+      pastPhotoField?.classList.toggle('hidden', !canAttachOriginPhoto);
+      actionInput.readOnly = Boolean(existingItem?.sealHash);
+      if (activeReceipt.firstStepAction && !actionInput.value) actionInput.value = activeReceipt.firstStepAction;
+      if (activeReceipt.presentNote && !noteInput.value) noteInput.value = activeReceipt.presentNote;
+      document.getElementById('rcpt-fulfill-error')?.classList.add('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      (actionInput.readOnly ? noteInput : actionInput)?.focus();
+    }
+  });
+  document.getElementById('btn-close-fulfill')?.addEventListener('click', () => {
+    document.getElementById('rcpt-fulfill-panel')?.classList.add('hidden');
+  });
+
+  document.getElementById('form-rcpt-fulfill')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeReceipt) return;
+    const errBox = document.getElementById('rcpt-fulfill-error');
+    errBox.classList.add('hidden');
+    const launchTimer = e.submitter?.dataset?.launchTimer === '1';
+
+    try {
+      const actionText = document.getElementById('rcpt-fulfill-action').value.trim();
+      const noteText = document.getElementById('rcpt-fulfill-note').value.trim();
+      const pastFile = document.getElementById('rcpt-fulfill-past-photo')?.files?.[0] || null;
+      const nowFile = document.getElementById('rcpt-fulfill-now-photo')?.files?.[0] || null;
+      const [originMediaDataUrl, presentMediaDataUrl] = await Promise.all([
+        readFileAsDataUrl(pastFile),
+        readFileAsDataUrl(nowFile),
+      ]);
+
+      let itemId = activeReceipt.id;
+      let latestState = appState;
+
+      if (!itemId) {
+        latestState = await apiRequest('/api/items', {
+          method: 'POST',
+          body: {
+            title: activeReceipt.title,
+            category: activeReceipt.category || 'self',
+            originDate: activeReceipt.originDate,
+            originQuote: activeReceipt.originQuote || activeReceipt.title,
+            ...(originMediaDataUrl ? { originMediaDataUrl } : {}),
+          },
+        });
+        const created = latestState.items[latestState.items.length - 1];
+        itemId = created.id;
+      }
+
+      let existingItem = latestState.items.find((it) => it.id === itemId);
+      if (
+        activeReceipt.id &&
+        originMediaDataUrl &&
+        existingItem &&
+        existingItem.status === 'drifting' &&
+        !existingItem.sealHash &&
+        !existingItem.presentDate
+      ) {
+        latestState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}`, {
+          method: 'PATCH',
+          body: { originMediaDataUrl },
+        });
+        existingItem = latestState.items.find((it) => it.id === itemId);
+      }
+      const isSealed = Boolean(existingItem?.sealHash);
+      const isDateLocked = Boolean(existingItem?.presentDate);
+      const sparkBody = {
+        ...(isSealed ? {} : { firstStepAction: actionText }),
+        presentNote: noteText || null,
+        ...(!isDateLocked && latestState?.serverToday ? { presentDate: latestState.serverToday } : {}),
+        ...(presentMediaDataUrl ? { presentMediaDataUrl } : {}),
+      };
+
+      const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
+        method: 'POST',
+        body: sparkBody,
+      });
+
+      e.target.reset();
+      const tip = document.querySelector('#form-rcpt-fulfill .live-slogan-tip');
+      if (tip) tip.textContent = '';
+
+      applyState(nextState);
+      const updatedItem = nextState.items.find((it) => it.id === itemId);
+      if (updatedItem) {
+        activeReceipt = buildReceiptFromItem(updatedItem);
+        renderReceiptCard(activeReceipt);
+        playStampSound();
+        if (launchTimer) {
+          openFocusTimer(updatedItem, 15, true);
+        } else {
+          showToast('已盖上「已兑现」印章！现在可保存欠条或生成前后对比图。');
+        }
+      }
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  });
+
+  // Receipt Action: Tear panel toggle, presets & physical rip ceremony
+  document.getElementById('btn-rcpt-tear')?.addEventListener('click', () => {
+    if (!activeReceipt) return;
+    document.getElementById('rcpt-fulfill-panel')?.classList.add('hidden');
+    const panel = document.getElementById('rcpt-tear-panel');
+    const willOpen = panel.classList.contains('hidden');
+    panel.classList.toggle('hidden', !willOpen);
+    if (willOpen) {
+      document.getElementById('rcpt-tear-error')?.classList.add('hidden');
+      panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  });
+  document.getElementById('btn-close-tear')?.addEventListener('click', () => {
+    document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
+  });
+  document.querySelectorAll('.tear-preset-chip').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const input = document.getElementById('rcpt-tear-reason');
+      if (input) input.value = chip.dataset.tearReason || '';
+    });
+  });
+
+  document.getElementById('form-rcpt-tear')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!activeReceipt) return;
+    const errBox = document.getElementById('rcpt-tear-error');
+    errBox.classList.add('hidden');
+    const releaseNote = document.getElementById('rcpt-tear-reason').value.trim();
+    if (!releaseNote) {
+      errBox.textContent = '写一句简短的告别理由，再亲手把它撕掉吧。';
+      errBox.classList.remove('hidden');
+      return;
+    }
+
+    try {
+      const snapshot = { ...activeReceipt };
+      let persisted = false;
+      if (activeReceipt.id) {
+        const nextState = await apiRequest(`/api/items/${encodeURIComponent(activeReceipt.id)}/release`, {
+          method: 'POST',
+          body: { releaseNote },
+        });
+        applyState(nextState);
+        persisted = true;
+      } else if (!activeReceipt.isPresetDemo) {
+        const createdState = await apiRequest('/api/items', {
+          method: 'POST',
+          body: {
+            title: activeReceipt.title,
+            category: activeReceipt.category || 'self',
+            originDate: activeReceipt.originDate,
+            originQuote: activeReceipt.originQuote || activeReceipt.title,
+          },
+        });
+        const created = createdState.items[createdState.items.length - 1];
+        const releasedState = await apiRequest(`/api/items/${encodeURIComponent(created.id)}/release`, {
+          method: 'POST',
+          body: { releaseNote },
+        });
+        applyState(releasedState);
+        persisted = true;
+      }
+      activeReceipt = null;
+      triggerTearCeremony(snapshot, persisted);
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove('hidden');
+    }
+  });
 
   // Due & Anniversary banner jumps
   document.getElementById('due-reminder-banner').addEventListener('click', (e) => {
@@ -2203,6 +3221,16 @@ function bindEvents() {
       return;
     }
 
+    const reprintBtn = e.target.closest('.btn-reprint-receipt');
+    if (reprintBtn) {
+      const item = appState.items.find((it) => it.id === reprintBtn.dataset.id);
+      if (item) {
+        openMachineView(false);
+        runFlipRevealAndPrint(buildReceiptFromItem(item));
+      }
+      return;
+    }
+
     const previewBtn = e.target.closest('.btn-preview-diptych');
     if (previewBtn) {
       await openDiptychPreview(previewBtn.dataset.printId);
@@ -2387,6 +3415,18 @@ function bindEvents() {
     if (!id || !appState) return;
     const item = appState.items.find((it) => it.id === id);
     if (!item) return;
+    if (document.body.classList.contains('mode-machine') && activeReceipt?.id === id) {
+      const panel = document.getElementById('rcpt-fulfill-panel');
+      panel?.classList.remove('hidden');
+      const actionInput = document.getElementById('rcpt-fulfill-action');
+      const noteInput = document.getElementById('rcpt-fulfill-note');
+      if (actionInput && item.firstStepAction) actionInput.value = item.firstStepAction;
+      if (noteInput && item.presentNote) noteInput.value = item.presentNote;
+      panel?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      noteInput?.focus();
+      showToast('干得漂亮！补一句刚做完的感受或上传今天的新照，即可生成前后对比图。');
+      return;
+    }
     switchWorkspace('pane-ledger');
     activeWorkbench = { itemId: id, mode: item.presentNote ? 'milestone' : 'spark' };
     renderLedger(appState.items);
@@ -2547,7 +3587,6 @@ function bindEvents() {
 // ----------------------------------------------------------------------------
 
 async function boot() {
-  startLiveChronometer();
   bindEvents();
   try {
     const initial = await apiRequest('/api/state');

@@ -568,4 +568,25 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   );
   assert.ok(wb73.includes('value="73"'));
   assert.ok(!code.includes('detailsOpen && rawConf'), 'Confidence submission must be decoupled from <details>.open');
+
+  // Front-door Someday Receipt Machine helpers: date parser, human equivalents, category guess, and clean saved peek
+  const parsedExact = vm.runInContext(`parseMachineOriginDate('2019-12-25', '2026-12-25')`, ctx);
+  assert.equal(parsedExact.ok, true);
+  assert.equal(parsedExact.elapsedDays, 2557);
+  assert.equal(parsedExact.isApprox, false);
+  const parsedFuture = vm.runInContext(`parseMachineOriginDate('2027-01', '2026-12-25')`, ctx);
+  assert.equal(parsedFuture.ok, false);
+  const eqLong = vm.runInContext(`buildHumanEquivalents(2557)`, ctx);
+  assert.equal(eqLong.length, 3);
+  assert.ok(eqLong[0].includes('7.0 圈') && eqLong[2].includes('小猫'));
+  const eqZero = vm.runInContext(`buildHumanEquivalents(0)`, ctx);
+  assert.equal(eqZero.length, 3);
+  assert.equal(vm.runInContext(`guessCategoryFromText('妈，下次回家教我做那道红烧带鱼')`, ctx), 'kinship');
+  assert.equal(vm.runInContext(`guessCategoryFromText('等忙完这阵约老友聚一顿饭')`, ctx), 'bond');
+
+  // First-visit front door keeps saved-peek hidden when only sample items exist, and reveals personal items once created
+  vm.runInContext(`renderSavedPeek([{ id: 's1', title: '示例', isSample: true, status: 'drifting', elapsedDays: 100 }])`, ctx);
+  assert.equal(getEl('machine-saved-peek').innerHTML, '');
+  vm.runInContext(`renderSavedPeek([{ id: 'u9', title: '带爸妈看海', isSample: false, status: 'drifting', elapsedDays: 400, isApproximateElapsed: true }])`, ctx);
+  assert.ok(String(getEl('machine-saved-peek').innerHTML).includes('带爸妈看海') && String(getEl('machine-saved-peek').innerHTML).includes('约 400 天'));
 });
