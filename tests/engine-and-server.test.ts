@@ -155,7 +155,7 @@ test('pre-flight, concurrent slot claims, sparse profile shrink, scarcity and lo
   await f.call(claim(a), ready);
   await f.call('profile', { blocksPerOpus: 1200 }, 'PUT');
   const racing = await Promise.all([b, c].map(i => fetch(f.base() + '/api/' + claim(i), {
-    method: 'POST', body: JSON.stringify(ready),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(ready),
   })));
   assert.deepEqual(racing.map(r => r.status).sort(), [200, 409]);
   const s = await f.state();
@@ -375,7 +375,11 @@ test('strict loopback, port fallback, host and origin validation, malformed JSON
   });
   assert.equal(badHost, 403);
   for (const body of ['null', '{', '[]']) {
-    const r = await fetch(f.base() + '/api/items', { method: 'POST', body });
+    const r = await fetch(f.base() + '/api/items', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body,
+    });
     assert.equal(r.status, 400);
     assert.equal((await r.json()).error, 'INVALID_JSON');
   }

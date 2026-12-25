@@ -41,33 +41,32 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function computeDiptychSpanDays(item) {
-  if (!item.presentDate || !/^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)) {
-    return item.elapsedDays;
-  }
-  const [py, pm, pd] = item.presentDate.split('-').map(Number);
-  const presentUtc = Date.UTC(py, pm - 1, pd);
+function utcMidnightMs(ymdStr) {
+  const [y, m, d] = ymdStr.split('-').map(Number);
+  const dt = new Date(0);
+  dt.setUTCFullYear(y, m - 1, d);
+  return dt.getTime();
+}
+
+function resolveDiptychDates(item) {
+  const presentDateStr =
+    item.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)
+      ? item.presentDate
+      : item.updatedAt && /^\d{4}-\d{2}-\d{2}/.test(item.updatedAt)
+        ? item.updatedAt.slice(0, 10)
+        : appState.serverToday;
+
   const rawOrigin = String(item.originDate || '');
-  let oy = py, om = 1, od = 1;
-  if (/^\d{4}-\d{2}-\d{2}$/.test(rawOrigin)) {
-    [oy, om, od] = rawOrigin.split('-').map(Number);
-  } else if (/^\d{4}-\d{2}$/.test(rawOrigin)) {
-    [oy, om] = rawOrigin.split('-').map(Number);
-    od = item.presentDate.startsWith(rawOrigin) && pd < 15 ? pd : 15;
-  } else if (/^\d{4}$/.test(rawOrigin)) {
-    oy = Number(rawOrigin);
-    if (py === oy && (pm < 7 || (pm === 7 && pd < 1))) {
-      om = pm;
-      od = pd;
-    } else {
-      om = 7;
-      od = 1;
-    }
-  } else {
-    return item.elapsedDays;
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(rawOrigin) || !/^\d{4}-\d{2}-\d{2}$/.test(presentDateStr)) {
+    return { presentDateStr, spanDays: item.elapsedDays };
   }
-  const diff = Math.round((presentUtc - Date.UTC(oy, om - 1, od)) / 86400000);
-  return Math.max(0, diff);
+  const precision = rawOrigin.length === 4 ? 'year' : rawOrigin.length === 7 ? 'month' : 'day';
+  let normalizedOrigin = rawOrigin + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
+  if (precision !== 'day' && presentDateStr.startsWith(rawOrigin) && normalizedOrigin > presentDateStr) {
+    normalizedOrigin = presentDateStr;
+  }
+  const diff = Math.round((utcMidnightMs(presentDateStr) - utcMidnightMs(normalizedOrigin)) / 86400000);
+  return { presentDateStr, spanDays: Math.max(0, diff) };
 }
 
 function formatDaysHuman(days, isApprox) {
@@ -308,6 +307,10 @@ function renderObservatory(profile, computation, items) {
 function buildWorkbenchHtml(item) {
   if (!activeWorkbench || activeWorkbench.itemId !== item.id) return '';
   const mode = activeWorkbench.mode;
+  const isSealed = Boolean(item.sealHash);
+  if (item.status === 'released' && !(isSealed && mode === 'verdict')) return '';
+  if (isSealed && mode === 'slot') return '';
+  if (!isSealed && mode === 'verdict') return '';
 
   if (mode === 'spark') {
     const todayVal = item.presentDate || appState.serverToday;
@@ -517,8 +520,7 @@ function buildDiptychHtml(item) {
   }
 
   const presentText = item.presentNote || item.firstStepAction || '今天终于迈出了推迟已久的第一步。';
-  const presentDateStr = item.presentDate || appState.serverToday;
-  const diptychDays = computeDiptychSpanDays(item);
+  const { presentDateStr, spanDays: diptychDays } = resolveDiptychDates(item);
 
   return `
     <div class="diptych-frame" data-diptych-id="${escapeHtml(item.id)}">
@@ -907,7 +909,7 @@ async function printDiptychPng(item) {
   ctx.lineWidth = 2;
   ctx.strokeRect(rightX, panelY, panelW, panelH);
 
-  const presentDateStr = item.presentDate || appState.serverToday;
+  const { presentDateStr, spanDays } = resolveDiptychDates(item);
   ctx.fillStyle = '#d4a953';
   ctx.font = '600 22px Consolas, monospace';
   ctx.fillText(`后来 · ${presentDateStr}`, rightX + 36, panelY + 52);
@@ -934,7 +936,6 @@ async function printDiptychPng(item) {
   ctx.fillText('跨 越 时 间 差', W / 2, bridgeY + 30);
   ctx.fillStyle = '#d4a953';
   ctx.font = '700 28px Consolas, monospace';
-  const spanDays = computeDiptychSpanDays(item);
   ctx.fillText(`${item.isApproximateElapsed ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`, W / 2, bridgeY + 66);
   ctx.textAlign = 'left';
 
@@ -1350,6 +1351,7 @@ function bindEvents() {
         method: 'POST',
         body: bundle,
       });
+      activeWorkbench = null;
       applyState(nextState);
       switchWorkspace('pane-ledger');
       showToast('备份校验通过，全部主权档案与原图已无损恢复。');

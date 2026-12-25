@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { RemainderStore } from '../src/db.ts';
+import { MAX_TOTAL_MEDIA_BYTES, RemainderStore } from '../src/db.ts';
 import { canonicalJson } from '../src/engine.ts';
 import { createRemainderServer, listenRemainderServer } from '../src/server.ts';
 import type { BackupBundle } from '../src/types.ts';
@@ -17,15 +17,21 @@ function rehashBundle(bundle: BackupBundle): BackupBundle {
   };
 }
 
-test('Windows launcher .cmd uses strict CRLF and resolves repo server from SystemRoot without stderr', () => {
+test('Windows launcher .cmd is pure ASCII without BOM, strict CRLF without lone CR/LF, and runs from SystemRoot', () => {
   const cmdName = readdirSync('.').find((f) => f.endsWith('.cmd'));
   assert.ok(cmdName, 'Expected launcher .cmd in repository root');
   const cmdPath = resolve(cmdName);
   const raw = readFileSync(cmdPath);
 
+  assert.ok(raw.length > 0);
+  // No UTF-8 BOM and pure 7-bit ASCII
   for (let i = 0; i < raw.length; i++) {
+    assert.ok(raw[i] <= 0x7f, `Non-ASCII byte 0x${raw[i].toString(16)} at offset ${i}`);
     if (raw[i] === 0x0a) {
-      assert.equal(raw[i - 1], 0x0d, `Found bare LF without CR at byte offset ${i} in ${cmdName}`);
+      assert.equal(raw[i - 1], 0x0d, `Found bare LF without CR at byte offset ${i}`);
+    }
+    if (raw[i] === 0x0d) {
+      assert.equal(raw[i + 1], 0x0a, `Found lone CR without LF at byte offset ${i}`);
     }
   }
 
@@ -53,7 +59,7 @@ test('Windows launcher .cmd uses strict CRLF and resolves repo server from Syste
   assert.equal(parsed.argv[1], '--open');
 });
 
-test('importBackup prevents sealed commitment erasure, sample reclassification, and verdict rollback', () => {
+test('importBackup prevents sealed erasure, sample downgrade, verdict rollback/replacement, and release rollback', () => {
   const tmpRoot = mkdtempSync(resolve('tests', 'reg-'));
   const store = new RemainderStore(join(tmpRoot, 'data'), () => new Date('2026-12-25T12:00:00Z'));
   try {
@@ -82,32 +88,96 @@ test('importBackup prevents sealed commitment erasure, sample reclassification, 
       outcome: 'honest_miss',
       reflection: '第一次检验未通过，记录真实原因',
     });
-    const fullSnapshot = store.exportBackup();
+    const postVerdictSnapshot = store.exportBackup();
 
-    // 1. Pre-creation empty backup cannot wipe an existing sealed commitment
+    // 1. Pre-creation empty backup rejected and state unchanged
     assert.throws(() => store.importBackup(emptySnapshot), { statusCode: 409, code: 'SEAL_IMMUTABLE' });
+    assert.equal(store.getState().items[0].verdicts.length, 1);
 
-    // 2. Snapshot prior to verdict cannot roll back recorded verdicts
+    // 2. Snapshot prior to verdict rejected
     assert.throws(() => store.importBackup(preVerdictSnapshot), { statusCode: 409, code: 'SEAL_IMMUTABLE' });
 
-    // 3. Reclassifying sealed commitment as isSample:true is blocked
-    const sampleForged = structuredClone(fullSnapshot);
+    // 3. Reclassifying sealed commitment as isSample:true rejected
+    const sampleForged = structuredClone(postVerdictSnapshot);
     sampleForged.items[0].isSample = true;
     assert.throws(() => store.importBackup(rehashBundle(sampleForged)), {
       statusCode: 409,
       code: 'SEAL_IMMUTABLE',
     });
 
-    // 4. Valid superset/identical backup succeeds cleanly
-    store.importBackup(fullSnapshot);
-    assert.equal(store.getState().items[0].verdicts.length, 1);
+    // 4. Sealed release cannot be rolled back to slotted by pre-release snapshot
+    store.release(id, { releaseNote: '已完成历史使命，正式放下' });
+    assert.throws(() => store.importBackup(postVerdictSnapshot), {
+      statusCode: 409,
+      code: 'SEAL_IMMUTABLE',
+    });
+    assert.equal(store.getState().items[0].status, 'released');
   } finally {
     store.close();
     rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
 
-test('server blocks cross-site Sec-Fetch-Site and non-JSON form CSRF even without Origin header', async (t) => {
+test('spark blocks released items, rejects presentDate before originDate or null, and locks initial presentDate across days', () => {
+  const tmpRoot = mkdtempSync(resolve('tests', 'dates-'));
+  let currentDay = new Date('2026-12-25T12:00:00Z');
+  const store = new RemainderStore(join(tmpRoot, 'data'), () => currentDay);
+  try {
+    store.deleteSamples();
+    store.createItem({
+      category: 'self',
+      title: '测试时间先后与跨天固定',
+      originDate: '2024-05-10',
+      originQuote: '五月十日的记录',
+    });
+    const id = store.getState().items[0].id;
+
+    // Reverse date (presentDate < originDate) rejected
+    assert.throws(
+      () =>
+        store.spark(id, {
+          firstStepAction: '今晚20点整理出第一份清单并发送确认',
+          presentDate: '2024-05-01',
+        }),
+      { statusCode: 422, code: 'INVALID_DATE' }
+    );
+
+    // First spark without explicit presentDate locks today ('2026-12-25')
+    store.spark(id, {
+      firstStepAction: '今晚20点整理出第一份清单并发送确认',
+    });
+    assert.equal(store.getState().items[0].presentDate, '2026-12-25');
+
+    // Clearing presentDate to null is rejected
+    assert.throws(
+      () =>
+        store.spark(id, {
+          firstStepAction: '今晚20点整理出第一份清单并发送确认',
+          presentDate: null,
+        }),
+      { statusCode: 422, code: 'INVALID_DATE' }
+    );
+
+    // Advancing clock to next day keeps presentDate locked at '2026-12-25'
+    currentDay = new Date('2026-12-26T12:00:00Z');
+    assert.equal(store.getState().items[0].presentDate, '2026-12-25');
+
+    // Once released, spark is rejected with 409 RELEASED
+    store.release(id, { releaseNote: '正式释怀归档' });
+    assert.throws(
+      () =>
+        store.spark(id, {
+          firstStepAction: '今晚20点重新尝试修改已释怀条目',
+        }),
+      { statusCode: 409, code: 'RELEASED' }
+    );
+  } finally {
+    store.close();
+    rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test('server strictly enforces application/json even when Origin and Sec-Fetch-Site are both absent', async (t) => {
   const tmpRoot = mkdtempSync(resolve('tests', 'csrf-'));
   const server = createRemainderServer({
     dataDir: join(tmpRoot, 'data'),
@@ -127,17 +197,92 @@ test('server blocks cross-site Sec-Fetch-Site and non-JSON form CSRF even withou
   });
   assert.equal(crossSiteRes.status, 403);
 
-  const formUrlEncodedRes = await fetch(`${base}/api/items`, {
+  // Missing BOTH Origin and Sec-Fetch-Site with text/plain valid JSON must be rejected with 415
+  const noHeadersTextPlainRes = await fetch(`${base}/api/items`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: 'title=csrf',
+    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+    body: JSON.stringify({
+      category: 'self',
+      title: '无头表单伪造请求',
+      originDate: '2020-01-01',
+      originQuote: '不应写入账本',
+    }),
   });
-  assert.equal(formUrlEncodedRes.status, 415);
+  assert.equal(noHeadersTextPlainRes.status, 415);
+});
 
-  const browserTextPlainRes = await fetch(`${base}/api/items`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'text/plain', 'Sec-Fetch-Site': 'same-origin' },
-    body: '{"category":"self","title":"csrf","originDate":"2020","originQuote":"quote"}',
+test('maximum allowed media library (12 x 8 MiB = 96 MiB) exports and restores over HTTP within backup limit', async (t) => {
+  assert.equal(MAX_TOTAL_MEDIA_BYTES, 96 * 1024 * 1024);
+  const srcRoot = mkdtempSync(resolve('tests', 'maxsrc-'));
+  const dstRoot = mkdtempSync(resolve('tests', 'maxdst-'));
+  const srcServer = createRemainderServer({
+    dataDir: join(srcRoot, 'data'),
+    publicDir: resolve('public'),
+    clock: () => new Date('2026-12-25T12:00:00Z'),
   });
-  assert.equal(browserTextPlainRes.status, 415);
+  const dstServer = createRemainderServer({
+    dataDir: join(dstRoot, 'data'),
+    publicDir: resolve('public'),
+    clock: () => new Date('2026-12-25T12:00:00Z'),
+  });
+  const srcPort = await listenRemainderServer(srcServer, 0);
+  const dstPort = await listenRemainderServer(dstServer, 0);
+  t.after(async () => {
+    await new Promise<void>((done) => srcServer.close(() => done()));
+    await new Promise<void>((done) => dstServer.close(() => done()));
+    rmSync(srcRoot, { recursive: true, force: true });
+    rmSync(dstRoot, { recursive: true, force: true });
+  });
+
+  const srcBase = `http://127.0.0.1:${srcPort}`;
+  const dstBase = `http://127.0.0.1:${dstPort}`;
+
+  await fetch(`${srcBase}/api/samples`, { method: 'DELETE' });
+  await fetch(`${dstBase}/api/samples`, { method: 'DELETE' });
+
+  const eightMiB = 8 * 1024 * 1024;
+  for (let i = 0; i < 12; i++) {
+    const buf = Buffer.alloc(eightMiB, i + 1);
+    const dataUrl = 'data:image/png;base64,' + buf.toString('base64');
+    const res = await fetch(`${srcBase}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        category: 'self',
+        title: `大图档案 #${i + 1}`,
+        originDate: '2020-01-01',
+        originQuote: '测试完整备份上限往返',
+        originMediaDataUrl: dataUrl,
+      }),
+    });
+    assert.equal(res.status, 200);
+  }
+
+  // 13th distinct image exceeding 96 MiB total quota is rejected with 413
+  const overflowBuf = Buffer.alloc(1024, 99);
+  const overflowRes = await fetch(`${srcBase}/api/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'self',
+      title: '超额图片',
+      originDate: '2020-01-01',
+      originQuote: '应被配额守卫拦截',
+      originMediaDataUrl: 'data:image/png;base64,' + overflowBuf.toString('base64'),
+    }),
+  });
+  assert.equal(overflowRes.status, 413);
+
+  // Export full ~128+ MiB JSON bundle and restore over HTTP into destination server
+  const backupText = await (await fetch(`${srcBase}/api/export/backup.json`)).text();
+  assert.ok(Buffer.byteLength(backupText) > 128 * 1024 * 1024);
+
+  const importRes = await fetch(`${dstBase}/api/import/backup`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: backupText,
+  });
+  assert.equal(importRes.status, 200);
+  const restoredState = await importRes.json();
+  assert.equal(restoredState.items.length, 12);
 });

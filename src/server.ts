@@ -42,13 +42,23 @@ function notFound(): never {
 async function readBody(req: IncomingMessage, limit: number): Promise<object> {
   const chunks: Buffer[] = [];
   let size = 0;
+  const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+  function requireJsonMime() {
+    if (!ct.startsWith('application/json')) {
+      req.resume();
+      throw new LedgerError(415, 'UNSUPPORTED_MEDIA_TYPE', '仅接受 application/json 请求。');
+    }
+  }
   function tooLarge(): never {
     req.resume();
     throw new LedgerError(413, 'PAYLOAD_TOO_LARGE', '请求体过大，请减小图片或备份大小。');
   }
-  if (Number(req.headers['content-length']) > limit) tooLarge();
+  const declaredLength = Number(req.headers['content-length']);
+  if (declaredLength > 0) requireJsonMime();
+  if (declaredLength > limit) tooLarge();
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
+    if (size > 0) requireJsonMime();
     if (size > limit) tooLarge();
     chunks.push(chunk);
   }
@@ -116,17 +126,7 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
     return staticFile(res, publicDir, path);
   }
   if (!['POST', 'DELETE', 'PUT'].includes(method ?? '')) notFound();
-  if ((method === 'POST' || method === 'PUT') && Number(req.headers['content-length'] ?? 1) > 0) {
-    const ct = String(req.headers['content-type'] ?? '').toLowerCase();
-    const isFormMime =
-      ct.startsWith('application/x-www-form-urlencoded') ||
-      ct.startsWith('multipart/form-data') ||
-      (typeof fetchSite === 'string' && ct && !ct.startsWith('application/json'));
-    if (isFormMime) {
-      throw new LedgerError(415, 'UNSUPPORTED_MEDIA_TYPE', '仅接受 application/json 请求。');
-    }
-  }
-  const body = await readBody(req, (path === '/api/import/backup' ? 128 : 15) * 1024 * 1024);
+  const body = await readBody(req, (path === '/api/import/backup' ? 256 : 15) * 1024 * 1024);
   const record = /^\/api\/(items|rules)\/([^/]+)$/.exec(path);
   const action = /^\/api\/items\/([^/]+)\/(spark|slot|release|seal|verdicts)$/.exec(path);
   if (method === 'PUT' && path === '/api/profile') store.updateProfile(body as Partial<QuotaProfile>);

@@ -18,6 +18,8 @@ const mediaTypes: Record<string, string> = {
 };
 const mediaPrefix = '/api/media/';
 const mediaName = /^([a-f0-9]{64})\.(png|jpg|webp|gif|svg)$/;
+const MAX_SINGLE_MEDIA_BYTES = 8 * 1024 * 1024;
+export const MAX_TOTAL_MEDIA_BYTES = 96 * 1024 * 1024;
 const categories = ['kinship', 'opus', 'self', 'bond'];
 const outcomes = ['fulfilled', 'pivoted', 'honest_miss'];
 
@@ -56,7 +58,7 @@ function decodeMedia(url: string) {
   const ext = match[1] === 'jpeg' ? 'jpg' : match[1] === 'svg+xml' ? 'svg' : match[1];
   const base64 = url.slice(match[0].length);
   const bytes = Buffer.from(base64, 'base64');
-  if (bytes.length > 8 * 1024 * 1024) throw new LedgerError(413, 'PAYLOAD_TOO_LARGE', '每张图片不能超过 8 MB。');
+  if (bytes.length > MAX_SINGLE_MEDIA_BYTES) throw new LedgerError(413, 'PAYLOAD_TOO_LARGE', '每张图片不能超过 8 MB。');
   if (!bytes.length || bytes.toString('base64') !== base64) invalid('图片的 Base64 编码无效。', 'INVALID_MEDIA');
   return { filename: sha256(bytes) + '.' + ext, bytes };
 }
@@ -187,7 +189,32 @@ export class RemainderStore {
     });
   }
 
-  private writeMedia({ filename, bytes }: ReturnType<typeof decodeMedia>): string {
+  private enforceMediaQuota(incomingFilename: string, incomingBytes: number, excludeUrls: Array<string | null> = []) {
+    const activeFiles = referencedMedia(this.items());
+    for (const ex of excludeUrls) {
+      if (ex && ex.startsWith(mediaPrefix)) {
+        const name = ex.slice(mediaPrefix.length);
+        // Only subtract if no other field still references it
+        let count = 0;
+        for (const it of this.items()) {
+          if (it.originMediaUrl === ex) count++;
+          if (it.presentMediaUrl === ex) count++;
+        }
+        if (count <= 1) activeFiles.delete(name);
+      }
+    }
+    if (activeFiles.has(incomingFilename)) return;
+    let total = incomingBytes;
+    for (const file of activeFiles) {
+      total += this.readMedia(file).bytes.length;
+    }
+    if (total > MAX_TOTAL_MEDIA_BYTES) {
+      throw new LedgerError(413, 'MEDIA_QUOTA_EXCEEDED', '本地媒体总容量超出 96 MB 备份上限，请压缩大图后再存入。');
+    }
+  }
+
+  private writeMedia({ filename, bytes }: ReturnType<typeof decodeMedia>, checkQuota = true, excludeUrls: Array<string | null> = []): string {
+    if (checkQuota) this.enforceMediaQuota(filename, bytes.length, excludeUrls);
     const path = join(this.mediaDir, filename);
     if (!existsSync(path) || !readFileSync(path).equals(bytes)) {
       const tmp = join(this.mediaDir, randomUUID() + '.tmp');
@@ -240,19 +267,27 @@ export class RemainderStore {
 
   spark(id: string, input: SparkItemInput) {
     this.change(id, input, (item, now) => {
+      if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再续写破冰行动。');
       if (input.firstStepAction !== undefined || !item.firstStepAction) {
         item.firstStepAction = concrete(input.firstStepAction, '第一步');
       }
       if (input.presentNote !== undefined) {
         item.presentNote = input.presentNote === null ? null : required(input.presentNote, '现实记录');
       }
+      if (input.presentDate === null) {
+        invalid('已记录的行动日期不可清空，请填写完整的年月日。', 'INVALID_DATE');
+      }
       if (input.presentDate !== undefined) {
-        item.presentDate = input.presentDate === null ? null : fullDate(input.presentDate, ymd(now));
-      } else if (!item.presentDate && (input.presentNote || input.presentMediaDataUrl)) {
+        item.presentDate = fullDate(input.presentDate, ymd(now));
+      } else if (!item.presentDate) {
         item.presentDate = ymd(now);
       }
+      parseOriginDateAndElapsed(item.originDate, item.presentDate);
       if (input.presentMediaDataUrl !== undefined) {
-        item.presentMediaUrl = input.presentMediaDataUrl === null ? null : this.writeMedia(decodeMedia(input.presentMediaDataUrl));
+        item.presentMediaUrl =
+          input.presentMediaDataUrl === null
+            ? null
+            : this.writeMedia(decodeMedia(input.presentMediaDataUrl), true, [item.presentMediaUrl]);
       }
       if (item.status === 'drifting') item.status = 'sparked';
     });
@@ -366,25 +401,36 @@ export class RemainderStore {
     checkSlots(items, profile);
     const files = referencedMedia(items);
     check(files.size === Object.keys(mediaBlobs).length, '媒体清单不匹配。');
+    let totalImportedMediaBytes = 0;
     const media = [...files].map(filename => {
       const blob = mediaBlobs[filename];
       check(isRecord(blob) && nonempty(blob.base64) && blob.mimeType === mediaTypes[filename.split('.')[1]]);
       const image = decodeMedia('data:' + blob.mimeType + ';base64,' + blob.base64);
       check(image.filename === filename, '图片指纹不匹配。');
+      totalImportedMediaBytes += image.bytes.length;
       return image;
     });
+    if (totalImportedMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
+      throw new LedgerError(413, 'MEDIA_QUOTA_EXCEEDED', '备份中的媒体总容量超出 96 MB 上限。');
+    }
     this.transaction(() => {
       const incoming = new Map(items.map(item => [item.id, item]));
       for (const existing of this.items()) {
         if (!existing.sealHash || existing.isSample) continue;
         const replacement = incoming.get(existing.id);
         if (!replacement || replacement.isSample || replacement.sealHash !== existing.sealHash) immutable();
+        if (existing.status === 'released' &&
+            (replacement.status !== 'released' ||
+             replacement.releaseNote !== existing.releaseNote ||
+             replacement.releasedAt !== existing.releasedAt)) {
+          immutable();
+        }
         if (replacement.verdicts.length < existing.verdicts.length) immutable();
         for (let idx = 0; idx < existing.verdicts.length; idx++) {
           if (replacement.verdicts[idx]?.entryHash !== existing.verdicts[idx].entryHash) immutable();
         }
       }
-      for (const image of media) this.writeMedia(image);
+      for (const image of media) this.writeMedia(image, false);
       this.db.exec('DELETE FROM items; DELETE FROM rules;');
       this.saveProfile(profile);
       for (const item of items) this.saveItem(item);
@@ -482,7 +528,10 @@ function validateStoredItem(item: StoredItem, today: string, ids: Set<string>) {
   check(parseOriginDateAndElapsed(item.originDate, today).precision === item.originDatePrecision);
   const commitment = [item.killList, item.fearTruth, item.falsifiableMilestone, item.reviewDueDate];
   check([...commitment, item.firstStepAction, item.presentNote, item.releaseNote].every(v => v === null || nonempty(v)));
-  if (item.presentDate !== null) fullDate(item.presentDate, today);
+  if (item.presentDate !== null) {
+    fullDate(item.presentDate, today);
+    parseOriginDateAndElapsed(item.originDate, item.presentDate);
+  }
   if (item.reviewDueDate !== null) fullDate(item.reviewDueDate);
   if (item.status === 'sparked') check(nonempty(item.firstStepAction));
   if (item.status !== 'slotted') check(item.slotIndex === null);
