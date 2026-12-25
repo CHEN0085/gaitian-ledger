@@ -407,14 +407,129 @@ test('offline capsule inlines milestone images and detects independent confidenc
   for (const label of ['剩下的额度 · 离线网页存档', '止损触发线', '立据把握度', '阶段进展时间轴', '已正式放下',
     '我的拖延自查表', '方向有变，清醒调整', '#0F1828', '#B4322A']) assert.ok(html.includes(label));
   const scripts = [...html.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
-  const state: LedgerStateResponse = JSON.parse(scripts[0][1]);
+  const state: LedgerStateResponse & { mediaAssets?: Record<string, string> } = JSON.parse(scripts[0][1]);
   const item = state.items[0];
-  assert.equal(item.originMediaUrl, original);
-  assert.equal(item.presentMediaUrl, original);
-  assert.equal(item.milestones[0].mediaUrl, progress);
+  assert.ok(item.originMediaUrl?.startsWith('asset:') && state.mediaAssets?.[item.originMediaUrl.slice(6)] === original);
+  assert.ok(item.presentMediaUrl?.startsWith('asset:') && state.mediaAssets?.[item.presentMediaUrl.slice(6)] === original);
+  assert.ok(item.milestones[0].mediaUrl?.startsWith('asset:') && state.mediaAssets?.[item.milestones[0].mediaUrl.slice(6)] === progress);
   const verify = (patch: Partial<RemainderItem>) => verifyCapsule(scripts[1][1], { ...item, ...patch }, state);
   assert.equal(await verify({}), '校验通过：1 道封印，1 条裁决。');
   for (const patch of [{ confidencePercent: null }, { confidencePercent: 1 }, { killCriteria: null }, { killCriteria: '换条标准' }]) {
     assert.match(await verify(patch), /^校验失败：/);
   }
+});
+
+test('review regressions: unsealed milestone restore guard, sample ownership promotion, near-16MiB v1 backup, and 48x deduplicated capsule', async t => {
+  // 1. Unsealed slotted item with milestones cannot have milestones rolled back by pre-milestone backup
+  const f1 = await fixture(t);
+  const unsealed = (await f1.call(createPath, { ...plan, sealNow: false })).items[0];
+  const beforeMs = await f1.backup();
+  await f1.call('/api/items/' + unsealed.id + '/milestones', { note: '第一段未封印进度' });
+  await f1.reject('/api/import/backup', beforeMs, 409, 'SEAL_IMMUTABLE');
+  assert.equal((await f1.state()).items[0].milestones.length, 1);
+
+  // 2. Editing or slotting a sample promotes it to personal record immune to DELETE /api/samples
+  const root2 = tempDir(t);
+  const s2 = new RemainderStore(join(root2, 'data'), clock);
+  try {
+    const [kin, , selfSample] = s2.getState().items;
+    const ruleIds = s2.getState().rules.map(r => r.id);
+    s2.updateDraft(kin.id, { title: '我改成自己的真实家庭约定' });
+    s2.slot(selfSample.id, { ...slot, acknowledgedRuleIds: ruleIds, slotIndex: 2 });
+    s2.deleteSamples();
+    const surviving = s2.getState().items.map(i => i.id);
+    assert.ok(surviving.includes(kin.id), 'Edited sample must survive DELETE /api/samples');
+    assert.ok(surviving.includes(selfSample.id), 'Slotted sample must survive DELETE /api/samples');
+    assert.equal(surviving.length, 2);
+  } finally { s2.close(); }
+
+  // 3. Near-16 MiB v1 backup without new default fields imports cleanly without LEDGER_QUOTA_EXCEEDED
+  const f3 = await fixture(t);
+  const v1Item = (await f3.call('/api/items', draft)).items[0];
+  const rawBackup = await f3.backup();
+  const stripped = {
+    ...rawBackup,
+    items: rawBackup.items.map(it => {
+      const copy: Record<string, unknown> = { ...it };
+      delete copy.emotionTag;
+      delete copy.confidencePercent;
+      delete copy.killCriteria;
+      delete copy.milestones;
+      return copy as BackupBundle['items'][number];
+    }),
+  };
+  const overhead = Buffer.byteLength(JSON.stringify({ profile: stripped.profile, items: stripped.items, rules: stripped.rules }), 'utf8');
+  const pad = MAX_LEDGER_JSON_BYTES - overhead - 1;
+  assert.ok(pad > 0);
+  stripped.items[0].originQuote += 'a'.repeat(pad);
+  assert.equal(
+    Buffer.byteLength(JSON.stringify({ profile: stripped.profile, items: stripped.items, rules: stripped.rules }), 'utf8'),
+    MAX_LEDGER_JSON_BYTES - 1
+  );
+  const f3Target = await fixture(t);
+  await f3Target.call('/api/import/backup', resign(stripped));
+  assert.equal((await f3Target.state()).items[0].id, v1Item.id);
+
+  // 4. 48 milestones sharing the same 8 MiB PNG export into offline capsule cleanly (deduplicated mediaAssets)
+  const f4 = await fixture(t);
+  const eightMiB = photo(Buffer.alloc(8 * 1024 * 1024, 7));
+  const bigItem = (await f4.call(createPath, { ...plan, originMediaDataUrl: eightMiB })).items[0];
+  for (let i = 0; i < 48; i++) {
+    await f4.call('/api/items/' + bigItem.id + '/milestones', { note: '阶段 ' + i, mediaDataUrl: eightMiB });
+  }
+  const capRes = await f4.get('/api/export/capsule.html');
+  assert.equal(capRes.status, 200);
+  const capHtml = await capRes.text();
+  assert.ok(capHtml.length < 15 * 1024 * 1024, 'Capsule must deduplicate shared 8 MiB image instead of repeating 48x');
+  const capScripts = [...capHtml.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)];
+  const capState = JSON.parse(capScripts[0][1]);
+  assert.equal(Object.keys(capState.mediaAssets).length, 1);
+  assert.equal(capState.items[0].milestones.length, 48);
+});
+
+test('frontend regressions: symmetric reverse node span, unsealed due reminder split, and decoupled confidence checkbox', async () => {
+  const vm = await import('node:vm');
+  const code = readFileSync(resolve('public/app.js'), 'utf8');
+  const els = new Map<string, Record<string, unknown>>();
+  const getEl = (id: string) => {
+    if (!els.has(id)) {
+      els.set(id, {
+        value: '', textContent: '', innerHTML: '',
+        style: {}, dataset: {},
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        addEventListener() {},
+      });
+    }
+    return els.get(id)!;
+  };
+  const ctx = {
+    document: { getElementById: getEl, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    console,
+    setInterval: () => 0,
+    clearInterval() {},
+    setTimeout: () => 0,
+    clearTimeout() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code.slice(0, code.lastIndexOf('boot();')), ctx);
+
+  // Reverse full dates and partial year on right side yield positive symmetric spans with isApprox
+  const spanFwd = vm.runInContext(`computePairSpan({ date: '2026-12-20', isApprox: false }, { date: '2026-12-25', isApprox: false })`, ctx);
+  const spanRev = vm.runInContext(`computePairSpan({ date: '2026-12-25', isApprox: false }, { date: '2026-12-20', isApprox: false })`, ctx);
+  assert.equal(spanFwd.spanDays, 5);
+  assert.equal(spanRev.spanDays, 5);
+  assert.equal(spanRev.isApprox, false);
+
+  const spanRightPartial = vm.runInContext(`computePairSpan({ date: '2026-12-25', isApprox: false }, { date: '2020', isApprox: true })`, ctx);
+  assert.equal(spanRightPartial.spanDays, 2368);
+  assert.equal(spanRightPartial.isApprox, true);
+
+  // Unsealed due item renders '去完善并锁定字据' (data-mode="slot") rather than dead verdict workbench
+  vm.runInContext(
+    `renderTopReminders([{ id: 'u1', title: '未锁占席', status: 'slotted', reviewDueDate: '2026-12-25', sealHash: null, originDate: '2024-01-01', originDatePrecision: 'day', presentDate: null, verdicts: [] }], '2026-12-25')`,
+    ctx
+  );
+  const dueHtml = String(getEl('due-reminder-banner').innerHTML);
+  assert.ok(dueHtml.includes('data-mode="slot"') && dueHtml.includes('去完善并锁定字据'));
 });

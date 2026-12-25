@@ -107,6 +107,7 @@ let previewState = {
   rightKey: null,
   ratio: 'landscape',
   privacyMask: false,
+  hideTitle: false,
 };
 
 // 5-Min Clearing Ritual State
@@ -136,18 +137,28 @@ function utcMidnightMs(ymdStr) {
   return dt.getTime();
 }
 
-function computeDaySpan(startDateStr, endYmdStr) {
-  const rawStart = String(startDateStr || '');
-  const endYmd = String(endYmdStr || '');
-  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(rawStart) || !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)) {
-    return 0;
+function normalizePartialDate(rawDateStr, clampToYmd) {
+  const raw = String(rawDateStr || '');
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(raw)) return null;
+  const precision = raw.length === 4 ? 'year' : raw.length === 7 ? 'month' : 'day';
+  let norm = raw + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
+  if (precision !== 'day' && clampToYmd && /^\d{4}-\d{2}-\d{2}$/.test(clampToYmd) && clampToYmd.startsWith(raw) && norm > clampToYmd) {
+    norm = clampToYmd;
   }
-  const precision = rawStart.length === 4 ? 'year' : rawStart.length === 7 ? 'month' : 'day';
-  let normStart = rawStart + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
-  if (precision !== 'day' && endYmd.startsWith(rawStart) && normStart > endYmd) {
-    normStart = endYmd;
+  return { norm, isApprox: precision !== 'day' };
+}
+
+function computePairSpan(nodeA, nodeB) {
+  const fallbackToday = appState?.serverToday || '2026-12-25';
+  const aFull = /^\d{4}-\d{2}-\d{2}$/.test(String(nodeA?.date || '')) ? nodeA.date : null;
+  const bFull = /^\d{4}-\d{2}-\d{2}$/.test(String(nodeB?.date || '')) ? nodeB.date : null;
+  const normA = normalizePartialDate(nodeA?.date, bFull || fallbackToday);
+  const normB = normalizePartialDate(nodeB?.date, aFull || fallbackToday);
+  if (!normA || !normB) {
+    return { spanDays: 0, isApprox: Boolean(nodeA?.isApprox || nodeB?.isApprox) };
   }
-  return Math.max(0, Math.round((utcMidnightMs(endYmd) - utcMidnightMs(normStart)) / 86400000));
+  const spanDays = Math.abs(Math.round((utcMidnightMs(normB.norm) - utcMidnightMs(normA.norm)) / 86400000));
+  return { spanDays, isApprox: Boolean(normA.isApprox || normB.isApprox || nodeA?.isApprox || nodeB?.isApprox) };
 }
 
 function formatDaysHuman(days, isApprox) {
@@ -303,7 +314,8 @@ function buildComparisonNodes(item) {
       mediaUrl: item.presentMediaUrl,
     });
   }
-  for (const m of item.milestones || []) {
+  const sortedMilestones = [...(item.milestones || [])].sort((a, b) => a.date.localeCompare(b.date));
+  for (const m of sortedMilestones) {
     nodes.push({
       key: `ms:${m.id}`,
       label: `进展 · ${m.date}`,
@@ -485,12 +497,15 @@ function renderTopReminders(items, serverToday) {
         : first.daysLeft === 0
           ? '今天就是验收日'
           : `还有 ${first.daysLeft} 天到期验收`;
+    const isFirstSealed = Boolean(first.item.sealHash);
     dueBanner.innerHTML = `
       <div>
         <strong style="color:var(--cinnabar-deep);">到期验收提醒（共 ${dueItems.length} 件）：</strong>
         「${escapeHtml(first.item.title)}」${statusText}（验收日 ${escapeHtml(first.item.reviewDueDate)}）。
       </div>
-      <button type="button" class="btn btn-cinnabar btn-jump-verdict" data-id="${escapeHtml(first.item.id)}">立即对照复盘</button>
+      <button type="button" class="btn btn-cinnabar btn-jump-due" data-id="${escapeHtml(first.item.id)}" data-mode="${isFirstSealed ? 'verdict' : 'slot'}">
+        ${isFirstSealed ? '立即对照复盘' : '去完善并锁定字据'}
+      </button>
     `;
     dueBanner.classList.remove('hidden');
   } else {
@@ -668,7 +683,10 @@ function renderSlotPickerDrawer() {
         <summary>可选增强：自估把握度与止损触发线（Annie Duke 止损法）</summary>
         <div class="form-grid" style="margin-top:0.75rem;margin-bottom:0;">
           <div class="field-group" style="margin-bottom:0;">
-            <label>此刻按期做成的把握度：<span class="mono-num conf-val-out">60%</span></label>
+            <label style="display:flex;align-items:center;gap:0.4rem;">
+              <input name="enableConfidence" type="checkbox" class="enable-conf-chk" />
+              <span>记录此刻把握度：<span class="mono-num conf-val-out">60%</span></span>
+            </label>
             <input name="confidencePercent" type="range" min="10" max="90" step="5" value="60" class="conf-slider-live" />
           </div>
           <div class="field-group" style="margin-bottom:0;">
@@ -947,7 +965,10 @@ function buildWorkbenchHtml(item) {
             <summary>可选增强：自估把握度与止损触发线（防沉没成本死扛）</summary>
             <div class="form-grid" style="margin-top:0.75rem;margin-bottom:0;">
               <div class="field-group" style="margin-bottom:0;">
-                <label>此刻按期做成的把握度：<span class="mono-num conf-val-out">${item.confidencePercent ?? 60}%</span></label>
+                <label style="display:flex;align-items:center;gap:0.4rem;">
+                  <input name="enableConfidence" type="checkbox" class="enable-conf-chk" ${item.confidencePercent != null ? 'checked' : ''} />
+                  <span>记录此刻把握度：<span class="mono-num conf-val-out">${item.confidencePercent ?? 60}%</span></span>
+                </label>
                 <input name="confidencePercent" type="range" min="10" max="90" step="5" value="${item.confidencePercent ?? 60}" class="conf-slider-live" />
               </div>
               <div class="field-group" style="margin-bottom:0;">
@@ -1051,8 +1072,7 @@ function buildDiptychHtml(item) {
 
   const pastBgStyle = left.mediaUrl ? `background-image: url('${escapeHtml(left.mediaUrl)}');` : '';
   const presentBgStyle = right.mediaUrl ? `background-image: url('${escapeHtml(right.mediaUrl)}');` : '';
-  const spanDays = computeDaySpan(left.date, right.date.length === 10 ? right.date : appState.serverToday);
-  const isApprox = Boolean(left.isApprox);
+  const { spanDays, isApprox } = computePairSpan(left, right);
 
   const nodePickersHtml =
     nodes.length > 2
@@ -1180,7 +1200,8 @@ function renderLedger(items) {
             <div class="milestone-timeline">
               <strong style="font-size:0.82rem;color:var(--ink-secondary);">阶段进展时间轴（${item.milestones.length} 个节点）：</strong>
               <div class="milestone-timeline-list">
-                ${item.milestones
+                ${[...item.milestones]
+                  .sort((a, b) => a.date.localeCompare(b.date))
                   .map(
                     (m) => `
                   <div class="milestone-node">
@@ -1495,8 +1516,8 @@ async function renderDiptychCanvas() {
   canvas.width = W;
   canvas.height = H;
 
-  const spanDays = computeDaySpan(left.date, right.date.length === 10 ? right.date : appState.serverToday);
-  const daysText = `${left.isApprox ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`;
+  const { spanDays, isApprox } = computePairSpan(left, right);
+  const daysText = `${isApprox ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`;
   const [pastImg, presentImg] = await Promise.all([loadImageElement(left.mediaUrl), loadImageElement(right.mediaUrl)]);
 
   ctx.fillStyle = '#0f1828';
@@ -1509,11 +1530,13 @@ async function renderDiptychCanvas() {
   ctx.font = '600 24px Consolas, monospace';
   ctx.fillText('REMAINDER // 跨时空前后对比纪念卡', 68, 92);
 
-  ctx.fillStyle = '#eef2f7';
-  ctx.font = isPortrait
-    ? '700 44px "Noto Serif SC", "Songti SC", Georgia, serif'
-    : '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
-  drawWrappedText(ctx, item.title, 68, 154, W - 136, 56, 2);
+  if (!previewState.hideTitle) {
+    ctx.fillStyle = '#eef2f7';
+    ctx.font = isPortrait
+      ? '700 44px "Noto Serif SC", "Songti SC", Georgia, serif'
+      : '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
+    drawWrappedText(ctx, item.title, 68, 154, W - 136, 56, 2);
+  }
 
   const drawPanel = (img, x, y, w, h, fillBg, borderCol, scrimCol, stamp, captionText) => {
     ctx.fillStyle = fillBg;
@@ -1801,8 +1824,11 @@ function bindEvents() {
       if (tip) tip.textContent = checkVaguePhrasesLocally(target.value);
     }
     if (target instanceof HTMLInputElement && target.classList.contains('conf-slider-live')) {
-      const out = target.closest('.field-group')?.querySelector('.conf-val-out');
+      const group = target.closest('.field-group');
+      const out = group?.querySelector('.conf-val-out');
       if (out) out.textContent = `${target.value}%`;
+      const chk = group?.querySelector('.enable-conf-chk');
+      if (chk instanceof HTMLInputElement) chk.checked = true;
     }
   });
 
@@ -1826,11 +1852,11 @@ function bindEvents() {
 
   // Due & Anniversary banner jumps
   document.getElementById('due-reminder-banner').addEventListener('click', (e) => {
-    const btn = e.target.closest('.btn-jump-verdict');
+    const btn = e.target.closest('.btn-jump-due');
     if (!btn) return;
     currentFilter = 'all';
     document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
-    activeWorkbench = { itemId: btn.dataset.id, mode: 'verdict' };
+    activeWorkbench = { itemId: btn.dataset.id, mode: btn.dataset.mode || 'verdict' };
     renderLedger(appState.items);
     document.getElementById(`item-card-${btn.dataset.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
@@ -1948,7 +1974,7 @@ function bindEvents() {
       const acknowledgedRuleIds = Array.from(ackBoxes).map((cb) => cb.value);
       const rawKillCriteria = form.elements.namedItem('killCriteria')?.value?.trim() || '';
       const rawConf = form.elements.namedItem('confidencePercent')?.value;
-      const detailsOpen = form.querySelector('.optional-details')?.open;
+      const confEnabled = Boolean(form.elements.namedItem('enableConfidence')?.checked);
 
       const nextState = await apiRequest('/api/items/create-and-slot', {
         method: 'POST',
@@ -1963,7 +1989,7 @@ function bindEvents() {
           fearTruth: form.elements.namedItem('fearTruth').value.trim(),
           falsifiableMilestone: form.elements.namedItem('falsifiableMilestone').value.trim(),
           reviewDueDate: form.elements.namedItem('reviewDueDate').value,
-          ...(detailsOpen && rawConf ? { confidencePercent: Number(rawConf) } : {}),
+          ...(confEnabled && rawConf ? { confidencePercent: Number(rawConf) } : {}),
           ...(rawKillCriteria ? { killCriteria: rawKillCriteria } : {}),
           acknowledgedRuleIds,
           sealNow: true,
@@ -2096,7 +2122,10 @@ function bindEvents() {
       const leftKey = frame.querySelector('.diptych-select-left')?.value;
       const rightKey = frame.querySelector('.diptych-select-right')?.value;
       diptychNodeSelection.set(itemId, { leftKey, rightKey });
-      renderLedger(appState.items);
+      const item = appState?.items.find((it) => it.id === itemId);
+      if (item && frame) {
+        frame.outerHTML = buildDiptychHtml(item);
+      }
     }
   });
 
@@ -2271,7 +2300,7 @@ function bindEvents() {
         const slotIndex = rawSlot ? Number(rawSlot) : undefined;
         const rawKillCriteria = form.elements.namedItem('killCriteria')?.value?.trim() || '';
         const rawConf = form.elements.namedItem('confidencePercent')?.value;
-        const detailsOpen = form.querySelector('.optional-details')?.open;
+        const confEnabled = Boolean(form.elements.namedItem('enableConfidence')?.checked);
 
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/slot`, {
           method: 'POST',
@@ -2282,7 +2311,7 @@ function bindEvents() {
             fearTruth: form.elements.namedItem('fearTruth').value.trim(),
             falsifiableMilestone: form.elements.namedItem('falsifiableMilestone').value.trim(),
             reviewDueDate: form.elements.namedItem('reviewDueDate').value,
-            ...(detailsOpen && rawConf ? { confidencePercent: Number(rawConf) } : {}),
+            ...(confEnabled && rawConf ? { confidencePercent: Number(rawConf) } : {}),
             ...(rawKillCriteria ? { killCriteria: rawKillCriteria } : {}),
             acknowledgedRuleIds,
             sealNow: true,
@@ -2369,6 +2398,10 @@ function bindEvents() {
   });
   document.getElementById('chk-privacy-mask').addEventListener('change', async (e) => {
     previewState.privacyMask = e.target.checked;
+    await renderDiptychCanvas();
+  });
+  document.getElementById('chk-hide-title')?.addEventListener('change', async (e) => {
+    previewState.hideTitle = e.target.checked;
     await renderDiptychCanvas();
   });
   document.getElementById('btn-download-png').addEventListener('click', async () => {

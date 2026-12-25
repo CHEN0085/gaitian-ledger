@@ -416,6 +416,8 @@
       const items = hideSamples ? fullState.items.filter((i) => !i.isSample) : fullState.items;
       const rules = hideSamples ? fullState.rules.filter((r) => !r.isSample) : fullState.rules;
       const q = fullState.computation;
+      const occupiedSlots = items.filter((i) => i.status === 'slotted').length;
+      const freeSlots = Math.max(0, q.totalOpusSlots - occupiedSlots);
 
       const actedCount = items.filter((i) => i.status === 'sparked' || i.status === 'slotted').length;
       const sealedCount = items.filter((i) => Boolean(i.sealHash)).length;
@@ -472,7 +474,7 @@
         <section class="book-page">
           <h2 class="chapter-heading">目录与名额总览</h2>
           <p style="font-size:0.94rem;color:var(--muted);margin-top:0;">
-            扣掉每日睡觉维持（${fullState.profile.sleepAndSurvivalHoursPerDay} 小时）、外部杂事（${fullState.profile.obligationHoursPerDay} 小时）与疲惫损耗（${fullState.profile.fragmentationTaxPercent}%），每天真正属于自己的深度时间约 ${q.sovereignHoursPerDay.toFixed(2)} 小时。未来 ${fullState.profile.horizonYears} 年共 ${q.totalOpusSlots} 个有限名额，当前已占 ${q.occupiedSlots} 个，余 ${q.freeSlots} 个。
+            扣掉每日睡觉维持（${fullState.profile.sleepAndSurvivalHoursPerDay} 小时）、外部杂事（${fullState.profile.obligationHoursPerDay} 小时）与疲惫损耗（${fullState.profile.fragmentationTaxPercent}%），每天真正属于自己的深度时间约 ${q.sovereignHoursPerDay.toFixed(2)} 小时。未来 ${fullState.profile.horizonYears} 年共 ${q.totalOpusSlots} 个有限名额，当前已占 ${occupiedSlots} 个，余 ${freeSlots} 个。
           </p>
           <ul class="toc-list">${tocRows}</ul>
         </section>
@@ -515,7 +517,8 @@
             ? `
               <h3 style="font-size:1.05rem;margin:1.3rem 0 0.6rem;color:var(--prussian);">阶段进展时间轴</h3>
               <div class="timeline-block">
-                ${item.milestones
+                ${[...item.milestones]
+                  .sort((a, b) => a.date.localeCompare(b.date))
                   .map(
                     (m) => `
                     <div class="timeline-node">

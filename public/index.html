@@ -428,10 +428,16 @@
           <button type="button" class="filter-pill is-active" data-print-ratio="landscape">桌面横版 (16:10)</button>
           <button type="button" class="filter-pill" data-print-ratio="portrait">手机竖版分享 (9:16)</button>
         </div>
-        <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.86rem;cursor:pointer;">
-          <input id="chk-privacy-mask" type="checkbox" />
-          <span>隐私脱敏（隐藏私密细节与指纹，适合发朋友圈）</span>
-        </label>
+        <div style="display:flex;flex-wrap:wrap;gap:0.85rem;align-items:center;">
+          <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.84rem;cursor:pointer;">
+            <input id="chk-privacy-mask" type="checkbox" />
+            <span>隐私脱敏（隐藏原话、行动感受与指纹；保留标题、日期与照片）</span>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.84rem;cursor:pointer;">
+            <input id="chk-hide-title" type="checkbox" />
+            <span>同时隐藏标题</span>
+          </label>
+        </div>
       </div>
 
       <div class="preview-canvas-stage">

@@ -9,12 +9,29 @@ function fingerprints(items: LedgerStateResponse['items']) {
 }
 
 export function buildPortableCapsuleHtml(state: LedgerStateResponse, inlineMedia: (filename: string) => string): string {
-  const payload = JSON.stringify(state, (key, value) => {
-    if ((key === 'originMediaUrl' || key === 'presentMediaUrl' || key === 'mediaUrl') && value !== null) {
-      return inlineMedia(value.slice('/api/media/'.length));
-    }
-    return value;
-  }).replaceAll('<', '\\u003c');
+  const mediaAssets: Record<string, string> = {};
+  const mappedState = {
+    ...state,
+    items: state.items.map(item => {
+      const toRef = (url: string | null): string | null => {
+        if (!url) return null;
+        if (!url.startsWith('/api/media/')) return url;
+        const filename = url.slice('/api/media/'.length);
+        if (!Object.hasOwn(mediaAssets, filename)) {
+          mediaAssets[filename] = inlineMedia(filename);
+        }
+        return 'asset:' + filename;
+      };
+      return {
+        ...item,
+        originMediaUrl: toRef(item.originMediaUrl),
+        presentMediaUrl: toRef(item.presentMediaUrl),
+        milestones: item.milestones.map(m => ({ ...m, mediaUrl: toRef(m.mediaUrl) })),
+      };
+    }),
+    mediaAssets,
+  };
+  const payload = JSON.stringify(mappedState).replaceAll('<', '\\u003c');
   return `<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -35,7 +52,7 @@ figure{margin:1em 0;max-width:760px}.pair{position:relative;aspect-ratio:8/5}.pa
 output,code{display:block;margin-top:1em}code{color:#B4322A}b{color:#495871}blockquote{border-left:2px solid #A67C2E;margin:1em 0;padding-left:1em}
 </style></head><body>
 <header><small id="date"></small><h1>剩下的额度 · 离线网页存档</h1><p id="quota"></p><div id="slots"></div>
-<button id="verify">校验全部 SHA-256 封印指纹</button><output id="result" aria-live="polite">可离线核对承诺和裁决链。请另存可信的原始指纹以核对来源。</output></header>
+<button id="verify">校验全部 SHA-256 封印指纹</button><output id="result" aria-live="polite">可离线校验所有已锁定字据的核心承诺字段与裁决链（阶段进展时间轴为可追加笔记，不纳入原字据指纹）。</output></header>
 <nav aria-label="筛选记录"></nav><main></main><footer><h2>我的拖延自查表</h2></footer>
 <script type="application/json" id="ledger">${payload}</script>
 <script>
@@ -48,6 +65,10 @@ const expectedFingerprints='${sha256(canonicalJson(fingerprints(state.items)))}'
 const $ = selector => document.querySelector(selector);
 const state = JSON.parse($('#ledger').textContent);
 const {items,rules,computation:q} = state;
+const mediaAssets = state.mediaAssets || {};
+function resolveMedia(url){
+  return url && typeof url === 'string' && url.startsWith('asset:') ? (mediaAssets[url.slice(6)] || null) : url;
+}
 function add(parent,tag,text){
   const node=document.createElement(tag);
   if(text!=null) node.textContent=text;
@@ -70,13 +91,14 @@ const labels=${JSON.stringify({ all: '全部', ...statusLabels })};
 const outcomes=${JSON.stringify(outcomeLabels)};
 const emotions=${JSON.stringify(emotionLabels)};
 function diptych(parent,i){
-  if(!i.originMediaUrl&&!i.presentMediaUrl)return;
+  const origSrc=resolveMedia(i.originMediaUrl), presSrc=resolveMedia(i.presentMediaUrl);
+  if(!origSrc&&!presSrc)return;
   const fig=add(parent,'figure'),pair=add(fig,'div');pair.className='pair';
   function photo(url,alt){const img=add(pair,'img');img.alt=alt;img.src=url;return img}
-  if(i.originMediaUrl)photo(i.originMediaUrl,'当年');
-  if(i.presentMediaUrl){
-    const after=photo(i.presentMediaUrl,'此刻');
-    if(i.originMediaUrl){
+  if(origSrc)photo(origSrc,'当年');
+  if(presSrc){
+    const after=photo(presSrc,'此刻');
+    if(origSrc){
       const slider=add(fig,'input');slider.type='range';slider.value='50';
       slider.setAttribute('aria-label','拖动比较当年和此刻');
       slider.oninput=()=>after.style.clipPath='inset(0 0 0 '+slider.value+'%)';slider.oninput();
@@ -102,7 +124,8 @@ function render(filter){
     if(i.milestones.length)add(a,'h3','阶段进展时间轴');
     for(const m of [...i.milestones].sort((x,y)=>x.date.localeCompare(y.date))){
       const p=add(a,'p');add(p,'b',m.date+'　');p.append(m.note);
-      if(m.mediaUrl){const img=add(a,'img');img.className='progress';img.alt=m.date+' 阶段进展';img.src=m.mediaUrl}
+      const mSrc=resolveMedia(m.mediaUrl);
+      if(mSrc){const img=add(a,'img');img.className='progress';img.alt=m.date+' 阶段进展';img.src=mSrc}
     }
     if(i.verdicts.length)add(a,'h3','裁决记录');
     for(const v of i.verdicts){add(a,'p',v.createdAt.slice(0,10)+' · '+outcomes[v.outcome]+'　'+v.reflection);add(a,'code',v.entryHash)}

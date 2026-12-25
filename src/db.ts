@@ -115,6 +115,18 @@ function seal(item: StoredItem, stamp: string) {
   item.sealHash = computeItemSealHash(item);
 }
 
+function budgetJsonBytes(profile: QuotaProfile, items: StoredItem[], rules: AntiDeceptionRule[]): number {
+  const compactItems = items.map(it => {
+    const copy: Record<string, unknown> = { ...it };
+    if (copy.emotionTag === null) delete copy.emotionTag;
+    if (copy.confidencePercent === null) delete copy.confidencePercent;
+    if (copy.killCriteria === null) delete copy.killCriteria;
+    if (Array.isArray(copy.milestones) && copy.milestones.length === 0) delete copy.milestones;
+    return copy;
+  });
+  return Buffer.byteLength(JSON.stringify({ profile, items: compactItems, rules }), 'utf8');
+}
+
 function immutable(): never {
   throw new LedgerError(409, 'SEAL_IMMUTABLE', '封印后的承诺不可改写。可以补充现实记录、追加裁决或释怀。');
 }
@@ -164,12 +176,7 @@ export class RemainderStore {
   }
 
   private assertLedgerJsonBudget() {
-    const serialized = JSON.stringify({
-      profile: this.profile(),
-      items: this.items(),
-      rules: this.rules(),
-    });
-    if (Buffer.byteLength(serialized, 'utf8') > MAX_LEDGER_JSON_BYTES) {
+    if (budgetJsonBytes(this.profile(), this.items(), this.rules()) > MAX_LEDGER_JSON_BYTES) {
       throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '账本文本总容量超出 16 MB 备份上限，请精简超长文本。');
     }
   }
@@ -320,6 +327,7 @@ export class RemainderStore {
         item.originMediaUrl = input.originMediaDataUrl === null ? null
           : this.writeMedia(decodeMedia(input.originMediaDataUrl), true, [item.originMediaUrl]);
       }
+      item.isSample = false;
     });
   }
 
@@ -373,6 +381,7 @@ export class RemainderStore {
             : this.writeMedia(decodeMedia(input.presentMediaDataUrl), true, [item.presentMediaUrl]);
       }
       if (item.status === 'drifting') item.status = 'sparked';
+      item.isSample = false;
     });
   }
 
@@ -407,6 +416,7 @@ export class RemainderStore {
     item.killCriteria = stopCondition(input.killCriteria);
     item.slotIndex = slot;
     item.status = 'slotted';
+    item.isSample = false;
     if (input.sealNow) seal(item, now.toISOString());
   }
 
@@ -420,6 +430,7 @@ export class RemainderStore {
       parseOriginDateAndElapsed(item.originDate, date);
       const mediaUrl = input.mediaDataUrl == null ? null : this.writeMedia(decodeMedia(input.mediaDataUrl));
       item.milestones.push({ id: randomUUID(), date, note, mediaUrl, createdAt: now.toISOString() });
+      item.isSample = false;
     });
   }
 
@@ -531,7 +542,7 @@ export class RemainderStore {
     if (totalImportedMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
       throw new LedgerError(413, 'MEDIA_QUOTA_EXCEEDED', '备份中的媒体总容量超出 96 MB 上限。');
     }
-    if (Buffer.byteLength(JSON.stringify({ profile, items, rules }), 'utf8') > MAX_LEDGER_JSON_BYTES) {
+    if (budgetJsonBytes(profile, items, rules) > MAX_LEDGER_JSON_BYTES) {
       throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '备份中的文本总容量超出 16 MB 上限。');
     }
     this.transaction(() => {
@@ -539,7 +550,7 @@ export class RemainderStore {
       for (const existing of this.items()) {
         if (existing.isSample) continue;
         const replacement = incoming.get(existing.id);
-        if (!existing.sealHash && existing.presentDate === null && existing.status !== 'released') continue;
+        if (!existing.sealHash && existing.presentDate === null && existing.status !== 'released' && existing.milestones.length === 0) continue;
         if (!replacement || replacement.isSample) immutable();
         if (existing.presentDate !== null && replacement.presentDate !== existing.presentDate) immutable();
         if (replacement.milestones.length < existing.milestones.length ||
