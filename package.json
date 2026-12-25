@@ -1,0 +1,19 @@
+{
+  "name": "unwasted-remainder",
+  "version": "1.0.0",
+  "private": true,
+  "description": "剩下的额度 · REMAINDER — 诞生于 waste 目录的私人时间机器、主权席位账本与五十年离线时间胶囊",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts"
+  },
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.2"
+  }
+}
