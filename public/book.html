@@ -364,7 +364,7 @@
       </label>
     </div>
     <div class="toolbar-actions">
-      <a href="/" class="tbtn">返回账本</a>
+      <a href="./" class="tbtn">返回账本</a>
       <button type="button" id="btn-print-pdf" class="tbtn tbtn-brass">打印 / 保存为实体书 PDF (Ctrl+P)</button>
     </div>
   </div>
@@ -373,6 +373,7 @@
     <div class="book-page">正在排版纪念册……</div>
   </main>
 
+  <script src="./local-store.js"></script>
   <script type="module">
     const STATUS = {
       drifting: '一直拖着',
@@ -398,6 +399,17 @@
       waiting_perfect_time: '总想等大块空闲再开始',
       low_energy: '单纯太累，提不起劲',
     };
+
+    function humanStatus(item) {
+      if (item.status === 'released') return '已撕掉放下';
+      if (item.presentNote || item.presentMediaUrl || (Array.isArray(item.milestones) && item.milestones.length > 0)) {
+        return '已做到';
+      }
+      if (item.status === 'sparked' || item.status === 'slotted' || item.firstStepAction) {
+        return '进行中 · 已定计划';
+      }
+      return STATUS[item.status] || '一直拖着';
+    }
 
     function esc(v) {
       return String(v ?? '')
@@ -464,7 +476,7 @@
               (item, idx) => `
               <li class="toc-item">
                 <span>${String(idx + 1).padStart(2, '0')}. ${esc(item.title)}</span>
-                <span class="toc-meta">${esc(STATUS[item.status] || item.status)}${item.slotIndex ? ' #' + String(item.slotIndex).padStart(2, '0') : ''} · ${esc(item.originDate)}</span>
+                <span class="toc-meta">${esc(humanStatus(item))} · ${esc(item.originDate)}</span>
               </li>`
             )
             .join('')
@@ -551,7 +563,7 @@
         pages.push(`
           <article class="book-page">
             <div class="story-meta">
-              <span>第 ${String(idx + 1).padStart(2, '0')} 篇 · ${esc(CATEGORY[item.category] || item.category)} · ${esc(STATUS[item.status] || item.status)}${item.slotIndex ? '（名额 #' + String(item.slotIndex).padStart(2, '0') + '）' : ''}</span>
+              <span>第 ${String(idx + 1).padStart(2, '0')} 篇 · ${esc(CATEGORY[item.category] || item.category)} · ${esc(humanStatus(item))}</span>
               <span>距 ${esc(item.originDate)} 已过去 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天</span>
             </div>
             <h2 class="story-title">${esc(item.title)}</h2>
@@ -598,15 +610,31 @@
     document.getElementById('btn-print-pdf').addEventListener('click', () => window.print());
     document.getElementById('chk-hide-samples').addEventListener('change', renderBook);
 
-    fetch('/api/state')
-      .then((r) => r.json())
-      .then((state) => {
-        fullState = state;
-        renderBook();
-      })
-      .catch(() => {
-        document.getElementById('book-root').innerHTML = '<div class="book-page">读取本地账本失败，请确认本地服务已运行。</div>';
-      });
+    async function loadBookState() {
+      const host = window.location.hostname;
+      const forceStatic = new URLSearchParams(window.location.search).get('mode') === 'static';
+      const isLocalServer = !forceStatic && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
+      if (isLocalServer) {
+        try {
+          const r = await fetch('/api/state');
+          if (r.ok) {
+            fullState = await r.json();
+            renderBook();
+            return;
+          }
+        } catch { /* fall back to browser local store */ }
+      }
+      if (window.GaitianLocalStore?.defaultStore) {
+        try {
+          fullState = await window.GaitianLocalStore.defaultStore.getState();
+          renderBook();
+          return;
+        } catch { /* show error below */ }
+      }
+      document.getElementById('book-root').innerHTML = '<div class="book-page">读取账本失败，请刷新重试。</div>';
+    }
+
+    loadBookState();
   </script>
 </body>
 </html>

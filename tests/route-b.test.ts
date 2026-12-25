@@ -707,3 +707,110 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   assert.ok(String(getEl('almanac-date-text').textContent).includes('2026 年 12 月 25 日 · 星期五'));
   assert.ok(String(getEl('positive-momentum-pill').textContent).includes('已亲手结清 1 笔'));
 });
+
+test('browser local-store engine (GitHub Pages / PWA mode) lifecycle & desktop SQLite backup interoperability', async (t) => {
+  const vm = await import('node:vm');
+  const code = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const ctx: Record<string, unknown> = {
+    console,
+    TextEncoder,
+    Buffer,
+    Uint8Array,
+    Uint32Array,
+    DataView,
+    ArrayBuffer,
+    crypto: globalThis.crypto,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    Set,
+    Map,
+    String,
+    Number,
+    Boolean,
+    Error,
+    RegExp,
+    Promise,
+  };
+  ctx.globalThis = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(code, ctx);
+
+  const api = (ctx.GaitianLocalStore as { createLocalStore: (opts: { clock: () => Date }) => Record<string, (...a: unknown[]) => Promise<unknown>> }).createLocalStore({
+    clock,
+  });
+
+  // Initial seed provides all 3 human stages cleanly
+  const seeded = (await api.getState()) as LedgerStateResponse;
+  assert.equal(seeded.serverToday, '2026-12-25');
+  assert.equal(seeded.items.length, 3);
+
+  // Full 3-stage lifecycle: create -> schedule plan (in_progress) -> complete with photo -> milestone -> release
+  const afterCreate = (await api.handleApi('/api/items', {
+    method: 'POST',
+    body: { category: 'bond', title: '约小陈周六吃火锅', originDate: '2023', originQuote: '上次毕业聚会说改天再约' },
+  })) as LedgerStateResponse;
+  const created = afterCreate.items.find((i) => i.title === '约小陈周六吃火锅')!;
+  assert.ok(created && created.status === 'drifting' && created.isSample === false);
+
+  const afterPlan = (await api.handleApi(`/api/items/${encodeURIComponent(created.id)}/spark`, {
+    method: 'POST',
+    body: { firstStepAction: '周五晚上发微信约好周六晚饭时间', presentNote: null },
+  })) as LedgerStateResponse;
+  const planned = afterPlan.items.find((i) => i.id === created.id)!;
+  assert.equal(planned.status, 'sparked');
+  assert.equal(planned.presentNote, null);
+  assert.equal(planned.presentDate, null);
+
+  const afterComplete = (await api.handleApi(`/api/items/${encodeURIComponent(created.id)}/spark`, {
+    method: 'POST',
+    body: { presentNote: '周六见到了，聊到打烊特别开心！', presentDate: '2026-12-25', presentMediaDataUrl: original },
+  })) as LedgerStateResponse;
+  const done = afterComplete.items.find((i) => i.id === created.id)!;
+  assert.equal(done.presentNote, '周六见到了，聊到打烊特别开心！');
+  assert.ok(done.presentMediaUrl?.startsWith('data:image/png;base64,'));
+
+  const afterMs = (await api.handleApi(`/api/items/${encodeURIComponent(created.id)}/milestones`, {
+    method: 'POST',
+    body: { date: '2026-12-25', note: '顺手约好了下次爬山', mediaDataUrl: progress },
+  })) as LedgerStateResponse;
+  assert.equal(afterMs.items.find((i) => i.id === created.id)!.milestones.length, 1);
+
+  const afterClear = (await api.handleApi('/api/samples', { method: 'DELETE' })) as LedgerStateResponse;
+  assert.equal(afterClear.items.length, 1);
+
+  // Bidirectional interoperability: Phone Browser Export -> Desktop SQLite Import -> Desktop Export -> Fresh Phone Browser Import!
+  const browserBundle = JSON.parse(JSON.stringify(await api.exportBackup())) as BackupBundle;
+  assert.equal(browserBundle.schemaVersion, 1);
+  assert.equal(Object.keys(browserBundle.mediaBlobs).length, 2);
+
+  const desktopDir = tempDir(t);
+  const desktopStore = new RemainderStore(desktopDir, clock);
+  let desktopBundle: BackupBundle;
+  try {
+    desktopStore.importBackup(browserBundle);
+    const desktopState = desktopStore.getState();
+    assert.equal(desktopState.items.length, 1);
+    assert.equal(desktopState.items[0].title, '约小陈周六吃火锅');
+    assert.equal(desktopState.items[0].milestones.length, 1);
+    desktopBundle = desktopStore.exportBackup();
+  } finally {
+    desktopStore.close();
+  }
+  const phone2 = (ctx.GaitianLocalStore as { createLocalStore: (opts: { clock: () => Date }) => Record<string, (...a: unknown[]) => Promise<unknown>> }).createLocalStore({
+    clock,
+  });
+  const importedOnPhone2 = (await phone2.importBackup(desktopBundle)) as LedgerStateResponse;
+  assert.equal(importedOnPhone2.items.length, 1);
+  assert.equal(importedOnPhone2.items[0].presentNote, '周六见到了，聊到打烊特别开心！');
+  assert.ok(importedOnPhone2.items[0].presentMediaUrl?.startsWith('data:image/png;base64,'));
+
+  // Offline HTML capsule & Markdown exports succeed cleanly in browser mode
+  const capsuleHtml = String(await phone2.exportCapsuleHtml());
+  assert.ok(capsuleHtml.includes('约小陈周六吃火锅') && capsuleHtml.includes('data:image/png;base64,'));
+  const mdText = String(await phone2.exportSingleMarkdown());
+  assert.ok(mdText.includes('约小陈周六吃火锅') && mdText.includes('已做到'));
+});

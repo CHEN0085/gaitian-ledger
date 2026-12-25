@@ -23,6 +23,7 @@ const types: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png',
   '.ico': 'image/x-icon', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif',
+  '.webmanifest': 'application/manifest+json; charset=utf-8',
 };
 
 function send(res: ServerResponse, body: string | Buffer, mime: string, filename?: string) {

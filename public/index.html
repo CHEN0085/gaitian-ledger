@@ -3,8 +3,15 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f6f2ea" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="改天" />
   <title>改天 · 清账本</title>
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <link rel="apple-touch-icon" href="./icon-192.png" />
+  <link rel="stylesheet" href="./styles.css" />
 </head>
 <body class="app-shell-body">
   <!-- 极轻微棉纸肌理层（零外链 SVG Noise） -->
@@ -67,9 +74,9 @@
 
       <!-- 侧边栏底部：本机隐私提示 + 音效/纸色一键切换 -->
       <div class="sidebar-footer">
-        <div class="local-privacy-pill" title="所有记录与照片只保存在你自己的电脑本地，不上传任何服务器">
+        <div class="local-privacy-pill" title="所有记录与照片只保存在你自己的设备本地，不上传任何服务器">
           <span class="privacy-dot" aria-hidden="true"></span>
-          <span>数据仅存本机，不上传云端</span>
+          <span id="privacy-sidebar-text">数据仅存本机，不上传云端</span>
         </div>
         <div class="sidebar-prefs-row">
           <button type="button" id="btn-sound-toggle" class="icon-pill-btn" aria-pressed="true" title="开关音效">
@@ -308,32 +315,32 @@
 
         <section class="clean-drawer-card">
           <h2>留念与备份</h2>
-          <p class="section-subnote">所有文字与照片都只存在你自己的电脑里，不上传云端，也不需要登录账号。</p>
+          <p id="settings-privacy-note" class="section-subnote">所有文字与照片都只存在你自己的设备本地，不上传云端，也不需要登录账号。</p>
 
           <div class="settings-export-list">
             <div class="pref-row">
               <div>
                 <strong>做成纪念册 / 保存 PDF</strong>
-                <p class="field-hint" style="margin:0;">排成书页版式，打开后按 Ctrl+P 就能存成精美 PDF 或印出来留念。</p>
+                <p class="field-hint" style="margin:0;">排成书页版式，打开后打印或存成精美 PDF 留念。</p>
               </div>
-              <a href="/book" target="_blank" rel="noopener" class="btn btn-primary">打开纪念册</a>
+              <a id="link-open-book" href="./book.html" target="_blank" rel="noopener" class="btn btn-primary">打开纪念册</a>
             </div>
 
             <div class="pref-row">
               <div>
                 <strong>存一份离线回忆网页</strong>
-                <p class="field-hint" style="margin:0;">打包成单个网页文件，存进网盘或 U 盘，以后没网也能直接双击打开。</p>
+                <p class="field-hint" style="margin:0;">打包成单个网页文件，存进网盘或发给自己，以后没网也能直接打开。</p>
               </div>
-              <a href="/api/export/capsule.html" class="btn" download>下载网页 (.HTML)</a>
+              <a id="link-export-capsule" href="/api/export/capsule.html" class="btn" download>下载网页 (.HTML)</a>
             </div>
 
             <div class="pref-row">
               <div>
-                <strong>换电脑无损备份 / 恢复</strong>
-                <p class="field-hint" style="margin:0;">包含全部文字与原图，换新电脑时一键还原回来。</p>
+                <strong>换设备无损备份 / 恢复</strong>
+                <p class="field-hint" style="margin:0;">包含全部文字与原图，手机与电脑之间可随时一键互导还原。</p>
               </div>
               <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
-                <a href="/api/export/backup.json" class="btn" download>导出备份</a>
+                <a id="link-export-backup" href="/api/export/backup.json" class="btn" download>导出备份</a>
                 <label class="btn btn-quiet" style="cursor:pointer;">
                   <span>恢复备份</span>
                   <input id="input-restore-backup" type="file" accept="application/json,.json" class="hidden" />
@@ -346,7 +353,7 @@
               <summary>给笔记爱好者的更多导出（Markdown 纯文本）</summary>
               <div class="clean-details-body" style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
                 <button type="button" id="btn-export-md-folder" class="btn btn-quiet">导出本地文件夹</button>
-                <a href="/api/export/ledger.md" class="btn btn-quiet" download>下载单个 .MD 文件</a>
+                <a id="link-export-ledger-md" href="/api/export/ledger.md" class="btn btn-quiet" download>下载单个 .MD 文件</a>
                 <p id="md-export-result" class="field-hint mono-num hidden" style="margin:0.35rem 0 0;width:100%;word-break:break-all;"></p>
               </div>
             </details>
@@ -577,7 +584,7 @@
 
       <div class="preview-footer">
         <button type="button" id="btn-copy-png" class="btn">复制图片</button>
-        <button type="button" id="btn-download-png" class="btn btn-primary">保存到电脑 (.PNG)</button>
+        <button type="button" id="btn-download-png" class="btn btn-primary">保存图片 (.PNG)</button>
       </div>
     </div>
   </div>
@@ -585,6 +592,7 @@
   <!-- 全局轻提示 -->
   <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>
 
-  <script type="module" src="/app.js"></script>
+  <script src="./local-store.js"></script>
+  <script type="module" src="./app.js"></script>
 </body>
 </html>

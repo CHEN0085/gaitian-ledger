@@ -168,11 +168,13 @@ const TAIL_PERSON_PRESETS = {
 const THEME_STORAGE_KEY = 'remainder_theme_v1';
 const SOUND_STORAGE_KEY = 'remainder_sound_v1';
 const THEME_LABELS = { cotton: '暖棉纸', ivory: '素宣白', night: '夜间书房' };
+const THEME_META_COLORS = { cotton: '#f6f2ea', ivory: '#faf9f6', night: '#171513' };
 const THEME_ORDER = ['cotton', 'ivory', 'night'];
 const VALID_ROUTES = ['pending', 'history', 'settings'];
 
 // Application State
 let appState = null;
+let storageMode = 'server'; // 'server' (local Node SQLite) | 'browser' (IndexedDB on static hosts / PWA)
 let currentRoute = 'pending';
 let currentTheme = 'cotton';
 let soundEnabled = true;
@@ -769,7 +771,49 @@ function readFileAsDataUrl(file) {
   });
 }
 
+function shouldUseBrowserStoreFirst() {
+  if (typeof window === 'undefined' || !window.location) return false;
+  if (window.location.protocol === 'file:') return true;
+  if (typeof URLSearchParams !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'static') {
+    return true;
+  }
+  const host = String(window.location.hostname || '').toLowerCase();
+  return host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]';
+}
+
+function applyStorageModeUi() {
+  const isBrowser = storageMode === 'browser';
+  const sidePrivacy = document.getElementById('privacy-sidebar-text');
+  if (sidePrivacy) sidePrivacy.textContent = isBrowser ? '数据仅存本机浏览器，不上传云端' : '数据仅存本机，不上传云端';
+  const settingsNote = document.getElementById('settings-privacy-note');
+  if (settingsNote && isBrowser) {
+    settingsNote.textContent =
+      '所有文字与照片都只保存在当前手机/电脑的浏览器本地（支持离线使用、可添加到手机主屏幕），绝不上传任何服务器；换设备时点下方「导出 / 恢复备份」即可无损迁移。';
+  }
+  document.getElementById('btn-export-md-folder')?.classList.toggle('hidden', isBrowser);
+  const bookLink = document.getElementById('link-open-book');
+  if (bookLink && isBrowser && typeof URLSearchParams !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'static') {
+    bookLink.setAttribute('href', './book.html?mode=static');
+  }
+}
+
+function downloadTextFile(content, filename, mimeType, toastMsg) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  if (toastMsg) showToast(toastMsg);
+}
+
 async function apiRequest(path, options = {}) {
+  if (storageMode === 'browser' && typeof window !== 'undefined' && window.GaitianLocalStore?.defaultStore) {
+    return window.GaitianLocalStore.defaultStore.handleApi(path, options);
+  }
   const headers = { ...(options.headers || {}) };
   if (options.body && typeof options.body !== 'string') headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {
@@ -881,6 +925,8 @@ function applyTheme(theme, persist = true) {
   const valid = Object.hasOwn(THEME_LABELS, theme) ? theme : 'cotton';
   currentTheme = valid;
   if (document.documentElement) document.documentElement.dataset.theme = valid;
+  const metaTheme = typeof document.querySelector === 'function' ? document.querySelector('meta[name="theme-color"]') : null;
+  if (metaTheme) metaTheme.setAttribute('content', THEME_META_COLORS[valid] || '#f6f2ea');
   const labelEl = document.getElementById('theme-cycle-label');
   if (labelEl) labelEl.textContent = THEME_LABELS[valid];
   document.querySelectorAll('.theme-opt-btn[data-set-theme]').forEach((btn) => {
@@ -3194,7 +3240,58 @@ function bindEvents() {
     }
   });
 
-  // Settings: Optional Markdown Folder Export & JSON Backup Restore
+  // Settings: Client-side Exports in Browser Static Mode + Optional Markdown Folder Export & JSON Backup Restore
+  document.getElementById('link-export-backup')?.addEventListener('click', async (e) => {
+    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
+    e.preventDefault();
+    try {
+      const bundle = await window.GaitianLocalStore.defaultStore.exportBackup();
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        JSON.stringify(bundle, null, 2),
+        `gaitian-backup-${today}.json`,
+        'application/json; charset=utf-8',
+        '无损备份 (.JSON) 已导出，可在手机或电脑随时还原。'
+      );
+    } catch (err) {
+      showToast(`导出备份失败：${err.message}`, true);
+    }
+  });
+
+  document.getElementById('link-export-capsule')?.addEventListener('click', async (e) => {
+    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
+    e.preventDefault();
+    try {
+      const html = await window.GaitianLocalStore.defaultStore.exportCapsuleHtml();
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        html,
+        `gaitian-capsule-${today}.html`,
+        'text/html; charset=utf-8',
+        '离线回忆网页 (.HTML) 已导出，断网也能随时打开翻看。'
+      );
+    } catch (err) {
+      showToast(`导出离线网页失败：${err.message}`, true);
+    }
+  });
+
+  document.getElementById('link-export-ledger-md')?.addEventListener('click', async (e) => {
+    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
+    e.preventDefault();
+    try {
+      const md = await window.GaitianLocalStore.defaultStore.exportSingleMarkdown();
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      downloadTextFile(
+        md,
+        `gaitian-ledger-${today}.md`,
+        'text/markdown; charset=utf-8',
+        'Markdown 文件 (.MD) 已导出。'
+      );
+    } catch (err) {
+      showToast(`导出 Markdown 失败：${err.message}`, true);
+    }
+  });
+
   document.getElementById('btn-export-md-folder')?.addEventListener('click', async () => {
     try {
       const res = await apiRequest('/api/export/markdown', { method: 'POST', body: {} });
@@ -3264,11 +3361,35 @@ async function boot() {
     const initRoute = window.location.hash.replace(/^#/, '');
     if (VALID_ROUTES.includes(initRoute)) navigateTo(initRoute, { updateHash: false });
   }
+  const hasBrowserStore = typeof window !== 'undefined' && Boolean(window.GaitianLocalStore?.defaultStore);
+  if (hasBrowserStore && shouldUseBrowserStoreFirst()) {
+    storageMode = 'browser';
+    applyStorageModeUi();
+    try {
+      const initial = await apiRequest('/api/state');
+      applyState(initial);
+    } catch (err) {
+      showToast(`初始化本地浏览器存储失败：${err.message}`, true);
+    }
+    if (window.location?.protocol === 'https:' && typeof navigator !== 'undefined' && navigator.serviceWorker) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    return;
+  }
   try {
     const initial = await apiRequest('/api/state');
+    storageMode = 'server';
+    applyStorageModeUi();
     applyState(initial);
   } catch (err) {
-    showToast(`连接本地服务失败：${err.message}`, true);
+    if (hasBrowserStore) {
+      storageMode = 'browser';
+      applyStorageModeUi();
+      const fallback = await window.GaitianLocalStore.defaultStore.getState();
+      applyState(fallback);
+    } else {
+      showToast(`连接本地服务失败：${err.message}`, true);
+    }
   }
 }
 
