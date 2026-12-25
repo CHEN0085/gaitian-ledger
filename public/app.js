@@ -88,18 +88,79 @@ let profileSaveTimer = null;
 let pendingRestoreBundle = null;
 const diptychNodeSelection = new Map(); // itemId -> { leftKey: string, rightKey: string }
 
-// Someday Receipt Machine State (Front Door)
+// Someday Receipt Machine State (Front Door — Prototype 1 Warm Flip-Card)
 let activeReceipt = null;
-let activeMachineMode = 'single'; // 'single' | 'audit'
 let activeScene = 'kinship';
 let activeExcuse = '';
 let promptPageIndex = 0;
-let activeFulfillMode = 'now'; // 'now' | 'done'
+let activeAmmoIdx = 0;
 let activeAuditBill = null;
 let lastTornSnapshot = null;
 let flipAnimToken = 0;
 let tearResultTimer = null;
 let audioCtxSingleton = null;
+
+// Prototype 1: 5 Relatable Zero-Typing Flip Cards
+const STORY_CARDS = [
+  {
+    id: 'sc-kin',
+    tag: '家人与父母',
+    category: 'kinship',
+    excuse: 'waiting_perfect_time',
+    question: '你有多久，没跟爸妈认真吃过一顿不看手机的饭了？',
+    okLabel: '最近刚陪过',
+    debtLabel: '拖了好久了…',
+    title: '陪爸妈认真吃一顿不看手机的饭',
+    quote: '总觉得等放假、等这阵忙完再好好陪他们，结果每次见面都在看手机或匆匆离开。',
+  },
+  {
+    id: 'sc-bond',
+    tag: '老友与联系',
+    category: 'bond',
+    excuse: 'awkwardness',
+    question: '微信里，是不是躺着一个说了「改天聚」却一两年没联系的老朋友？',
+    okLabel: '经常联系',
+    debtLabel: '确实躺着…',
+    title: '约那个一直没联系的老朋友吃顿饭',
+    quote: '上次分开时说回头有空一定聚，后来隔得太久，连发一句问候都觉得有点唐突。',
+  },
+  {
+    id: 'sc-opus',
+    tag: '一直想做的事',
+    category: 'opus',
+    excuse: 'perfectionism',
+    question: '有没有一个你一直等「准备充分」再开始、至今没动手的想法？',
+    okLabel: '已经在做了',
+    debtLabel: '一直拖着…',
+    title: '动手做那个一直说等准备好的作品',
+    quote: '总觉得资料还没看全、条件还不够好，其实一直在躲着交出粗糙第一版的那天。',
+  },
+  {
+    id: 'sc-self',
+    tag: '欠自己的生活',
+    category: 'self',
+    excuse: 'low_energy',
+    question: '有没有一本落灰的旧书/乐器，或一份拖着没去复查的体检单？',
+    okLabel: '都没有',
+    debtLabel: '被说中了…',
+    title: '把落灰的旧爱好或体检复查捡起来',
+    quote: '别人交代的事从不迟到，唯独答应自己的身体、休息和热爱一再往后推。',
+  },
+  {
+    id: 'sc-heart',
+    tag: '未说出口的话',
+    category: 'bond',
+    excuse: 'awkwardness',
+    question: '有没有一句想说出口的「谢谢」或「对不起」，一直拖到了今天？',
+    okLabel: '没有遗憾',
+    debtLabel: '还藏在心里…',
+    title: '认真说出那句一直没开口的话',
+    quote: '在对话框里打了一半又删掉，其实早点说出口，两个人都轻松。',
+  },
+];
+
+let storyCardIndex = 0;
+let storyCardDebts = []; // array of collected audit entries from flip cards
 
 // 24 Scene-Tailored Life Prompts (6 per scene)
 const SCENE_CONFIG = {
@@ -904,104 +965,122 @@ function computeTailEndStats(currentAge, expectAge, daysPerYear) {
   return { remainingYears, remainingDays, passedPercent };
 }
 
+function openCustomWriteMode(prefillScene = null) {
+  if (prefillScene && SCENE_CONFIG[prefillScene]) {
+    activeScene = prefillScene;
+    const sel = document.getElementById('machine-scene-select');
+    if (sel) sel.value = prefillScene;
+  }
+  document.getElementById('compose-cards-panel')?.classList.add('hidden');
+  document.getElementById('compose-custom-panel')?.classList.remove('hidden');
+  const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
+  const input = document.getElementById('machine-quote-input');
+  if (input) {
+    input.placeholder = cfg.placeholder;
+    input.focus();
+  }
+}
+
+function resetStoryCards() {
+  storyCardIndex = 0;
+  storyCardDebts = [];
+  document.getElementById('compose-custom-panel')?.classList.add('hidden');
+  document.getElementById('compose-cards-panel')?.classList.remove('hidden');
+  renderStoryCard();
+}
+
+function renderStoryCard() {
+  const stepEl = document.getElementById('card-step-text');
+  const earlyBtn = document.getElementById('btn-cards-early-print');
+  const tagEl = document.getElementById('story-card-tag');
+  const qEl = document.getElementById('story-card-question');
+  const choicesEl = document.getElementById('story-card-choices');
+  const durEl = document.getElementById('story-card-duration');
+  const allGoodEl = document.getElementById('story-card-allgood');
+  const okBtn = document.getElementById('btn-card-ok');
+  const debtBtn = document.getElementById('btn-card-debt');
+  const cardEl = document.getElementById('story-card');
+  if (!tagEl || !qEl) return;
+
+  if (earlyBtn) {
+    earlyBtn.classList.toggle('hidden', storyCardDebts.length === 0 || storyCardIndex >= STORY_CARDS.length);
+    earlyBtn.textContent = `直接打印已选的 (${storyCardDebts.length}) →`;
+  }
+
+  if (cardEl) {
+    cardEl.style.animation = 'none';
+    void cardEl.offsetWidth;
+    cardEl.style.animation = '';
+  }
+
+  if (storyCardIndex >= STORY_CARDS.length) {
+    if (storyCardDebts.length === 1) {
+      const only = storyCardDebts[0];
+      runFlipRevealAndPrint({
+        id: null,
+        isSaved: false,
+        isPresetDemo: false,
+        title: only.title,
+        originQuote: only.quote || only.title,
+        originDate: only.originDate,
+        category: only.category,
+        emotionTag: only.emotionTag,
+        elapsedDays: only.elapsedDays,
+        isApprox: true,
+        status: 'drifting',
+        presentDate: null,
+        presentNote: null,
+        firstStepAction: null,
+        sealHash: null,
+      });
+      return;
+    }
+    if (storyCardDebts.length >= 2) {
+      runAuditFlipAndPrint(storyCardDebts);
+      return;
+    }
+    if (stepEl) stepEl.textContent = '5 张已翻完';
+    tagEl.textContent = '一切安好';
+    qEl.textContent = '这 5 件事里，你一件都没有亏欠';
+    choicesEl?.classList.add('hidden');
+    durEl?.classList.add('hidden');
+    allGoodEl?.classList.remove('hidden');
+    return;
+  }
+
+  const card = STORY_CARDS[storyCardIndex];
+  if (stepEl) stepEl.textContent = `第 ${storyCardIndex + 1} / ${STORY_CARDS.length} 张`;
+  tagEl.textContent = card.tag;
+  qEl.textContent = card.question;
+  if (okBtn) okBtn.textContent = card.okLabel;
+  if (debtBtn) debtBtn.textContent = card.debtLabel;
+  choicesEl?.classList.remove('hidden');
+  durEl?.classList.add('hidden');
+  allGoodEl?.classList.add('hidden');
+}
+
+function finishStoryCardsNow() {
+  if (storyCardDebts.length === 1) {
+    storyCardIndex = STORY_CARDS.length;
+    renderStoryCard();
+  } else if (storyCardDebts.length >= 2) {
+    runAuditFlipAndPrint(storyCardDebts);
+  }
+}
+
 function renderScenePrompts() {
   const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
   const input = document.getElementById('machine-quote-input');
   if (input) input.placeholder = cfg.placeholder;
-
-  document.querySelectorAll('.scene-pill[data-scene]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.scene === activeScene);
-  });
-
-  const container = document.getElementById('scene-prompt-chips');
-  if (!container) return;
-  const start = (promptPageIndex * 3) % cfg.prompts.length;
-  const visible = [0, 1, 2].map((offset) => cfg.prompts[(start + offset) % cfg.prompts.length]);
-
-  container.innerHTML = visible
-    .map(
-      (p) => `
-      <button type="button" class="instant-chip" data-fill-title="${escapeHtml(p.title)}" data-fill-years="${p.yearsAgo}" data-fill-excuse="${escapeHtml(p.excuse)}" data-fill-quote="${escapeHtml(p.quote)}">
-        ${escapeHtml(getShortCleanTitle(p.title))} · ${p.yearsAgo}年前
-      </button>`
-    )
-    .join('');
 }
 
 function renderAuditChecklist() {
-  const grid = document.getElementById('audit-checklist-grid');
-  if (!grid) return;
-  const todayStr = appState?.serverToday || '2026-12-25';
-  const curYear = Number(todayStr.slice(0, 4));
-
-  grid.innerHTML = AUDIT_CHECKLIST_ITEMS.map((item) => {
-    const st = auditSelectionState.get(item.id) || { checked: false, yearsAgo: item.defaultYears };
-    const catLabel = SCENE_CONFIG[item.category]?.label || '生活';
-    return `
-      <div class="audit-check-card ${st.checked ? 'is-checked' : ''}" data-audit-card="${escapeHtml(item.id)}">
-        <label class="audit-check-top">
-          <input type="checkbox" class="audit-item-chk" data-audit-id="${escapeHtml(item.id)}" ${st.checked ? 'checked' : ''} />
-          <span class="audit-check-title">${escapeHtml(item.title)}</span>
-        </label>
-        <div class="audit-check-meta">
-          <span class="audit-cat-tag">${escapeHtml(catLabel)}</span>
-          <select class="audit-year-select mono-num" data-audit-year="${escapeHtml(item.id)}" aria-label="大约拖了几年">
-            ${[1, 2, 3, 5, 7]
-              .map((yr) => `<option value="${yr}" ${st.yearsAgo === yr ? 'selected' : ''}>约 ${yr} 年前（${curYear - yr}年）</option>`)
-              .join('')}
-          </select>
-        </div>
-      </div>
-    `;
-  }).join('');
-  updateAuditLiveSummary();
-}
-
-function collectCheckedAuditEntries() {
-  const todayStr = appState?.serverToday || '2026-12-25';
-  const curYear = Number(todayStr.slice(0, 4));
-  const entries = [];
-  for (const item of AUDIT_CHECKLIST_ITEMS) {
-    const st = auditSelectionState.get(item.id);
-    if (!st?.checked) continue;
-    const yr = Math.max(1990, curYear - st.yearsAgo);
-    const originDate = String(yr);
-    const parsed = parseMachineOriginDate(originDate, todayStr);
-    entries.push({
-      id: item.id,
-      title: item.title,
-      category: item.category,
-      emotionTag: item.excuse || null,
-      yearsAgo: st.yearsAgo,
-      originDate,
-      elapsedDays: parsed.ok ? parsed.elapsedDays : st.yearsAgo * 365,
-      isApprox: true,
-    });
-  }
-  return entries;
-}
-
-function updateAuditLiveSummary() {
-  const entries = collectCheckedAuditEntries();
-  const totalDays = entries.reduce((sum, e) => sum + e.elapsedDays, 0);
-  const cntEl = document.getElementById('audit-selected-count');
-  const daysEl = document.getElementById('audit-selected-days');
-  const printBtn = document.getElementById('btn-audit-print');
-  if (cntEl) cntEl.textContent = String(entries.length);
-  if (daysEl) daysEl.textContent = totalDays.toLocaleString('zh-CN');
-  if (printBtn) printBtn.disabled = entries.length === 0;
+  // Retained safely for backward-compat calls; front door now uses the 5-card zero-form flip flow.
 }
 
 function switchMachineMode(mode) {
-  activeMachineMode = mode;
-  document.querySelectorAll('.mode-switch-pill[data-machine-mode]').forEach((btn) => {
-    const isAct = btn.dataset.machineMode === mode;
-    btn.classList.toggle('is-active', isAct);
-    btn.setAttribute('aria-selected', isAct ? 'true' : 'false');
-  });
-  document.getElementById('compose-single-panel')?.classList.toggle('hidden', mode !== 'single');
-  document.getElementById('compose-audit-panel')?.classList.toggle('hidden', mode !== 'audit');
-  if (mode === 'audit') renderAuditChecklist();
+  if (mode === 'single') openCustomWriteMode();
+  else resetStoryCards();
 }
 
 function syncMachineYearOptions(serverToday) {
@@ -1035,7 +1114,7 @@ function openMachineView(resetToCompose = false) {
   document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'false');
   if (resetToCompose) {
     showMachineStage('stage-compose');
-    if (activeMachineMode === 'single') document.getElementById('machine-quote-input')?.focus();
+    resetStoryCards();
   }
   if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
 }
@@ -1103,58 +1182,26 @@ function renderFulfillAmmunition(receipt) {
   if (!box || !receipt) return;
   const ammo = buildFulfillAmmunition(receipt);
   const isSocial = ammo.type === 'social';
+  const idx = ((activeAmmoIdx % ammo.cards.length) + ammo.cards.length) % ammo.cards.length;
+  const card = ammo.cards[idx];
+
   box.innerHTML = `
-    <div class="ammo-title">
-      <span>${escapeHtml(ammo.heading)}</span>
-      ${
-        isSocial
-          ? `<button type="button" class="ammo-btn" data-ammo-invite="1">下载「今日兑现邀请函」(.PNG)</button>`
-          : ''
-      }
+    <div class="single-tip-top">
+      <span><span class="single-tip-tone">${escapeHtml(card.tone)}</span> · ${isSocial ? '可直接发微信' : '现成起步建议'} (${idx + 1}/${ammo.cards.length})</span>
+      <button type="button" class="text-link-quiet" data-next-ammo="1">换一条 ↻</button>
     </div>
-    <div class="ammo-list">
-      ${ammo.cards
-        .map(
-          (c, idx) => `
-        <div class="ammo-card">
-          <div class="ammo-card-top">
-            <span class="ammo-tone-tag">${escapeHtml(c.tone)}</span>
-            <div class="ammo-card-actions">
-              ${isSocial ? `<button type="button" class="ammo-btn" data-copy-ammo="${idx}">复制发微信</button>` : ''}
-              <button type="button" class="ammo-btn is-primary" data-apply-ammo="${idx}">设为今天第一步</button>
-            </div>
-          </div>
-          <p class="ammo-text">${escapeHtml(c.message)}</p>
-        </div>`
-        )
-        .join('')}
+    <p class="single-tip-text">${escapeHtml(card.message)}</p>
+    <div class="single-tip-actions">
+      ${isSocial ? `<button type="button" class="tip-mini-btn" data-copy-ammo="${idx}">复制发微信</button>` : ''}
+      <button type="button" class="tip-mini-btn" data-apply-ammo="${idx}">填入下方第一步</button>
+      ${isSocial ? `<button type="button" class="tip-mini-btn" data-ammo-invite="1">导出邀请函图</button>` : ''}
     </div>
   `;
   box.dataset.defaultStep = ammo.defaultConcreteStep;
 }
 
-function syncFulfillModeUI(mode) {
-  activeFulfillMode = mode;
-  document.querySelectorAll('.fulfill-mode-tab[data-fulfill-mode]').forEach((t) => {
-    const act = t.dataset.fulfillMode === mode;
-    t.classList.toggle('is-active', act);
-    t.setAttribute('aria-selected', act ? 'true' : 'false');
-  });
-  const extras = document.getElementById('rcpt-done-extras');
-  const timerBtn = document.getElementById('btn-fulfill-timer-submit');
-  const stampBtn = document.getElementById('btn-fulfill-stamp-submit');
-  const actionLabel = document.getElementById('rcpt-fulfill-action-label');
-  if (mode === 'now') {
-    extras?.classList.add('hidden');
-    timerBtn?.classList.remove('hidden');
-    if (stampBtn) stampBtn.textContent = '不用计时，直接盖绿章';
-    if (actionLabel) actionLabel.textContent = '接下来 5 分钟立刻去做的具体第一步（点上方建议即可一键填入）';
-  } else {
-    extras?.classList.remove('hidden');
-    timerBtn?.classList.add('hidden');
-    if (stampBtn) stampBtn.textContent = '盖上「已兑现」青玉印章';
-    if (actionLabel) actionLabel.textContent = '你刚才迈出的具体第一步';
-  }
+function syncFulfillModeUI() {
+  // Single clean card now uses collapsible optional extras; no complex mode tabs needed.
 }
 
 function renderReceiptCard(receipt) {
@@ -1235,8 +1282,10 @@ function renderReceiptCard(receipt) {
   const diagEl = document.getElementById('rcpt-diagnosis');
   if (diagEl) diagEl.textContent = profile.diagnosis;
   const rxEl = document.getElementById('rcpt-prescription');
-  if (rxEl) rxEl.textContent = profile.prescription;
-  document.getElementById('rcpt-rx-row')?.classList.toggle('hidden', isSettled);
+  if (rxEl) {
+    rxEl.textContent = isSettled ? '' : `今日建议：${profile.prescription}`;
+    rxEl.classList.toggle('hidden', isSettled);
+  }
 
   const settledBlock = document.getElementById('rcpt-settled-block');
   if (isSettled) {
@@ -1263,14 +1312,14 @@ function renderReceiptCard(receipt) {
 
   // Update actions below receipt
   const fulfillBtn = document.getElementById('btn-rcpt-fulfill');
-  if (fulfillBtn) fulfillBtn.textContent = isSettled ? '补充今天的兑现记录' : '我今天就把它兑现掉';
+  if (fulfillBtn) fulfillBtn.textContent = isSettled ? '补充今天的感受' : '今天就兑现它';
 
   const inviteBtn = document.getElementById('btn-rcpt-invite-png');
   if (inviteBtn) inviteBtn.classList.toggle('hidden', !profile.isSocial);
 
   const storeBtn = document.getElementById('btn-rcpt-store');
   if (storeBtn) {
-    storeBtn.textContent = receipt.id ? '已存在「我的抽屉」中 · 去查看' : '先存进抽屉以后兑现';
+    storeBtn.textContent = receipt.id ? '在抽屉中查看' : '存进抽屉';
   }
 
   const diptychBtn = document.getElementById('btn-rcpt-diptych');
@@ -1283,36 +1332,34 @@ function renderAuditReceipt(analysis) {
   activeAuditBill = analysis;
   const todayStr = appState?.serverToday || '2026-12-25';
   document.getElementById('audit-rcpt-serial').textContent = `NO. ${todayStr.replace(/-/g, '')}-ALL`;
-  document.getElementById('audit-rcpt-date-line').textContent = `核对日期 ${todayStr} · 共勾选 ${analysis.items.length} 笔未兑现「改天」`;
+  document.getElementById('audit-rcpt-date-line').textContent = `核对日期 ${todayStr} · 共 ${analysis.items.length} 笔（点任意一行可单独处理）`;
 
   document.getElementById('audit-rcpt-items').innerHTML = analysis.items
     .map(
       (it, idx) => `
-      <li class="audit-bill-row">
-        <div>
-          <span class="audit-bill-idx mono-num">${String(idx + 1).padStart(2, '0')}</span>
+      <li>
+        <button type="button" class="audit-bill-row-btn" data-audit-open-idx="${idx}">
           <span>${escapeHtml(it.title)}</span>
-        </div>
-        <span class="audit-bill-days mono-num">约 ${it.elapsedDays.toLocaleString('zh-CN')} 天</span>
+          <span class="audit-bill-days mono-num">约 ${it.elapsedDays.toLocaleString('zh-CN')} 天 →</span>
+        </button>
       </li>`
     )
     .join('');
 
   document.getElementById('audit-rcpt-total-days').textContent = `约 ${analysis.totalDays.toLocaleString('zh-CN')} 天`;
-  document.getElementById('audit-rcpt-total-years').textContent = `折合 ${analysis.totalSomedayYears} 个在后台悄悄流走的「改天年」`;
+  document.getElementById('audit-rcpt-total-years').textContent = `折合 ${analysis.totalSomedayYears} 个「改天年」`;
   document.getElementById('audit-persona-title').textContent = analysis.personaTitle;
   document.getElementById('audit-persona-desc').textContent = analysis.personaDesc;
   document.getElementById('audit-stamp-count').textContent = `共 ${analysis.items.length} 笔`;
 
   const topBtn = document.getElementById('btn-audit-act-top');
   if (topBtn && analysis.topItem) {
-    const shortTitle = getShortCleanTitle(analysis.topItem.title);
-    topBtn.textContent = `先兑现最扎心的一条：${shortTitle.length > 12 ? `${shortTitle.slice(0, 12)}…` : shortTitle}`;
+    topBtn.textContent = '先兑现最扎心的一条';
   }
   const storeAllBtn = document.getElementById('btn-audit-store-all');
   if (storeAllBtn) {
     storeAllBtn.disabled = false;
-    storeAllBtn.textContent = `一键全部收进我的抽屉 (${analysis.items.length} 条)`;
+    storeAllBtn.textContent = `收进我的抽屉 (${analysis.items.length})`;
   }
 }
 
@@ -1478,8 +1525,8 @@ function drawReceiptDashedLine(ctx, x1, x2, y) {
 
 function drawThermalPaperBase(ctx, W, H, paperH) {
   const bgGrad = ctx.createLinearGradient(0, 0, 0, H);
-  bgGrad.addColorStop(0, '#1a202c');
-  bgGrad.addColorStop(1, '#11151d');
+  bgGrad.addColorStop(0, '#2a241f');
+  bgGrad.addColorStop(1, '#1b1714');
   ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, W, H);
 
@@ -2000,40 +2047,8 @@ function exportReliefCardPng(snapshot, releaseNote) {
 }
 
 // ----------------------------------------------------------------------------
-// Deep Drawer Bridge Renderers (Overview Strip, The Tail End, Procrastination Profile)
+// Deep Drawer Bridge Renderers (The Tail End & Procrastination Profile)
 // ----------------------------------------------------------------------------
-
-function renderDrawerOverview(items, computation) {
-  const strip = document.getElementById('drawer-overview-strip');
-  if (!strip) return;
-  const drifting = items.filter((it) => it.status === 'drifting');
-  const driftingDays = drifting.reduce((s, it) => s + (it.elapsedDays || 0), 0);
-  const sparked = items.filter((it) => it.status === 'sparked');
-  const released = items.filter((it) => it.status === 'released');
-
-  strip.innerHTML = `
-    <button type="button" class="overview-stat-card" data-overview-jump="drifting">
-      <span class="overview-stat-label">未兑现欠条</span>
-      <span class="overview-stat-num mono-num">${drifting.length} 张</span>
-      <span class="overview-stat-sub">合计逾期 ${driftingDays.toLocaleString('zh-CN')} 天</span>
-    </button>
-    <button type="button" class="overview-stat-card" data-overview-jump="sparked">
-      <span class="overview-stat-label">已亲手兑现</span>
-      <span class="overview-stat-num mono-num">${sparked.length} 张</span>
-      <span class="overview-stat-sub">点击回看前后对比</span>
-    </button>
-    <button type="button" class="overview-stat-card" data-overview-jump="released">
-      <span class="overview-stat-label">已撕掉放下</span>
-      <span class="overview-stat-num mono-num">${released.length} 张</span>
-      <span class="overview-stat-sub">卸下的大脑后台负担</span>
-    </button>
-    <button type="button" class="overview-stat-card" data-overview-jump="slots">
-      <span class="overview-stat-label">未来大事名额</span>
-      <span class="overview-stat-num mono-num">${computation.occupiedSlots} / ${computation.totalOpusSlots}</span>
-      <span class="overview-stat-sub">还剩 ${computation.freeSlots} 个有限席位</span>
-    </button>
-  `;
-}
 
 function renderTailEndWidget() {
   const ageEl = document.getElementById('tail-age');
@@ -2079,9 +2094,9 @@ function renderProcrastinationProfile(items) {
 
   if (pool.length === 0) {
     card.innerHTML = `
-      <h3>你的个人拖延画像（待生成）</h3>
-      <p style="margin:0;font-size:0.88rem;color:var(--prussian-muted);">
-        下次在前台打欠条时，顺手点选「当初拿什么借口挡掉了」，这里会自动统计你最常掉进哪一种拖延陷阱，并给出对症打断建议。
+      <h2>你的个人拖延画像</h2>
+      <p class="section-subnote" style="margin-bottom:0;">
+        随着你在欠条本里记录自己的事，这里会自动总结你最常卡住的原因，并给出对症提醒。
       </p>
     `;
     return;
@@ -2095,9 +2110,9 @@ function renderProcrastinationProfile(items) {
   const topMeta = EMOTION_META[topKey];
 
   card.innerHTML = `
-    <h3>你的个人拖延画像${usingSamples ? '（基于当前示范样本）' : `（基于你自己的 ${pool.length} 条记录）`}</h3>
-    <p style="margin:0;font-size:0.9rem;color:#dce5f3;line-height:1.65;">
-      你目前最容易卡在 <strong style="color:var(--brass-bright);">「${escapeHtml(topMeta.label)}」</strong>（占 ${topPct}%）。${escapeHtml(EXCUSE_DIAGNOSIS[topKey] || '')}
+    <h2>你的拖延画像${usingSamples ? '（示例参考）' : `（基于 ${pool.length} 条记录）`}</h2>
+    <p class="section-subnote" style="margin-bottom:0.65rem;color:var(--ink-mid);">
+      最常卡在 <strong style="color:var(--cinnabar);">「${escapeHtml(topMeta.label)}」</strong>（占 ${topPct}%）——${escapeHtml(EXCUSE_DIAGNOSIS[topKey] || '')}
     </p>
     <div class="profile-bars">
       ${sorted
@@ -2107,7 +2122,7 @@ function renderProcrastinationProfile(items) {
             <div class="profile-bar-row">
               <span>${escapeHtml(EMOTION_META[k].label)}</span>
               <div class="profile-bar-track"><div class="profile-bar-fill" style="width:${pct}%"></div></div>
-              <span class="mono-num" style="text-align:right;color:var(--brass-bright);">${pct}%</span>
+              <span class="mono-num" style="text-align:right;color:var(--cinnabar);font-weight:600;">${pct}%</span>
             </div>`;
         })
         .join('')}
@@ -2154,7 +2169,7 @@ function renderObservatory(profile, computation, items) {
   document.getElementById('summary-frag').textContent = `${profile.fragmentationTaxPercent}%`;
   document.getElementById('summary-opus-cost').textContent = String(profile.blocksPerOpus);
 
-  document.querySelectorAll('.preset-btn[data-horizon]').forEach((btn) => {
+  document.querySelectorAll('[data-horizon]').forEach((btn) => {
     btn.classList.toggle('is-active', Number(btn.dataset.horizon) === Number(profile.horizonYears));
   });
 
@@ -2814,7 +2829,7 @@ function buildDiptychHtml(item) {
       <div class="diptych-frame">
         <div class="diptych-header">
           <span>当年的记录底片 · ${escapeHtml(item.originDate)}</span>
-          <span>点下方「今天就做第一步」并补上今天的进展后，可生成前后对比图</span>
+          <span>点下方「去兑现」并补上今天的进展后，可生成前后对比图</span>
         </div>
         <div class="diptych-stage" style="height:200px;">
           <div class="diptych-layer diptych-past" style="${pastBgStyle}">
@@ -2887,35 +2902,26 @@ function renderLedger(items) {
   const sampleItemCount = items.filter((it) => it.isSample).length;
   const sampleRuleCount = (appState?.rules || []).filter((r) => r.isSample).length;
   const hasSamples = sampleItemCount > 0 || sampleRuleCount > 0;
-  sampleBanner.classList.toggle('hidden', !hasSamples);
+  sampleBanner?.classList.toggle('hidden', !hasSamples);
   const sampleTextEl = document.getElementById('sample-banner-text');
   if (sampleTextEl && hasSamples) {
-    sampleTextEl.innerHTML =
+    sampleTextEl.textContent =
       sampleItemCount > 0
-        ? `<strong>下面有 ${sampleItemCount} 条帮你熟悉玩法的示例</strong>（修改或立字据后会自动转为你的个人记录，不会被清空）。准备好时可点右侧一键清空其余示例。`
-        : `<strong>「我的拖延自查表」中还有 ${sampleRuleCount} 条默认示例规则</strong>，你可以保留使用或点右侧清空。`;
-  }
-
-  const driftingItems = items.filter((it) => it.status === 'drifting');
-  const driftingTotalDays = driftingItems.reduce((sum, it) => sum + (it.elapsedDays || 0), 0);
-  const calloutEl = document.getElementById('drifting-total-callout');
-  if (driftingItems.length > 0 && driftingTotalDays > 0) {
-    calloutEl.textContent = `一直拖着的 ${driftingItems.length} 件事，合计已在后台悬置 ${driftingTotalDays.toLocaleString('zh-CN')} 天`;
-    calloutEl.classList.remove('hidden');
-  } else {
-    calloutEl.classList.add('hidden');
+        ? `当前含 ${sampleItemCount} 条示例记录（编辑或兑现后自动转为个人记录）。`
+        : `防拖延页含 ${sampleRuleCount} 条默认示例提醒。`;
   }
 
   const filtered = currentFilter === 'all' ? items : items.filter((it) => it.status === currentFilter);
-  document.getElementById('ledger-stats-summary').textContent = `共 ${items.length} 条记录 · 显示 ${filtered.length} 条`;
+  const statsEl = document.getElementById('ledger-stats-summary');
+  if (statsEl) statsEl.textContent = `共 ${filtered.length} 条`;
 
   const listEl = document.getElementById('ledger-list');
   if (filtered.length === 0) {
     listEl.innerHTML = `
       <div class="empty-ledger-box">
-        <p style="font-family:var(--font-serif);font-size:1.15rem;margin:0 0 0.5rem;">这里还是空的</p>
-        <p class="field-hint" style="margin:0 0 1rem;">把脑海里那件老说“改天再做”的事写下来，看看它其实已经悬着多少天了。</p>
-        <button type="button" class="btn btn-primary" id="btn-empty-salvage">+ 记第一件拖延的事</button>
+        <p style="font-family:var(--font-serif);font-size:1.1rem;margin:0 0 0.45rem;">这里还是空的</p>
+        <p class="field-hint" style="margin:0 0 1rem;">回欠条机翻几张卡，或直接记一件你一直拖着的事。</p>
+        <button type="button" class="btn btn-primary" id="btn-empty-salvage">+ 记第一件事</button>
       </div>
     `;
     document.getElementById('btn-empty-salvage')?.addEventListener('click', () => openSalvageDrawer());
@@ -2924,58 +2930,51 @@ function renderLedger(items) {
 
   listEl.innerHTML = filtered
     .map((item) => {
-      const tagClass = `tag-${item.status}`;
-      const slotBadge =
-        item.status === 'slotted' && item.slotIndex
-          ? `<span class="status-tag tag-slotted mono-num">占名额 #${String(item.slotIndex).padStart(2, '0')}</span>`
-          : '';
-      const emotionBadge =
-        item.emotionTag && EMOTION_META[item.emotionTag]
-          ? `<span class="emotion-badge">卡点：${escapeHtml(EMOTION_META[item.emotionTag].label)}</span>`
-          : '';
+      const isSealed = Boolean(item.sealHash);
+      const canEditDraft = item.status === 'drifting' && !isSealed && !item.presentDate;
+      const canAddMilestone = item.status === 'sparked' || item.status === 'slotted';
+      const canRunFocusTimer = item.status !== 'released' && Boolean(item.firstStepAction);
       const sampleBadge = item.isSample ? `<span class="sample-tag">示例</span>` : '';
 
+      const statusText =
+        item.status === 'drifting'
+          ? `未兑现 · 已逾期 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`
+          : item.status === 'sparked'
+            ? `已兑现${item.presentDate ? ` · ${item.presentDate}` : ''}`
+            : item.status === 'slotted'
+              ? `大事字据 #${String(item.slotIndex || 1).padStart(2, '0')}${item.reviewDueDate ? ` · ${item.reviewDueDate} 验收` : ''}`
+              : '已撕掉放下';
+
+      const excerptText =
+        item.status === 'released' && item.releaseNote
+          ? `放下理由：${item.releaseNote}`
+          : item.presentNote
+            ? `最近进展：${item.presentNote}`
+            : item.firstStepAction
+              ? `第一步：${item.firstStepAction}`
+              : item.originQuote;
+
       const covenantCells = [];
-      if (item.firstStepAction) {
-        covenantCells.push(`<div class="covenant-cell"><strong>第一步具体行动</strong><span>${escapeHtml(item.firstStepAction)}</span></div>`);
-      }
-      if (item.killList) {
-        covenantCells.push(`<div class="covenant-cell"><strong>为了做它，明确放弃/暂停</strong><span>${escapeHtml(item.killList)}</span></div>`);
-      }
-      if (item.fearTruth) {
-        covenantCells.push(`<div class="covenant-cell"><strong>心里真正害怕的事</strong><span>${escapeHtml(item.fearTruth)}</span></div>`);
-      }
-      if (item.falsifiableMilestone) {
-        covenantCells.push(
-          `<div class="covenant-cell"><strong>验收标准${item.reviewDueDate ? `（验收日 ${escapeHtml(item.reviewDueDate)}）` : ''}</strong><span>${escapeHtml(item.falsifiableMilestone)}</span></div>`
-        );
-      }
-      if (item.confidencePercent != null) {
-        covenantCells.push(`<div class="covenant-cell"><strong>立据时自估把握度</strong><span class="mono-num">${item.confidencePercent}%</span></div>`);
-      }
-      if (item.killCriteria) {
-        covenantCells.push(`<div class="covenant-cell"><strong>止损触发线</strong><span>${escapeHtml(item.killCriteria)}</span></div>`);
-      }
-      if (item.status === 'released' && item.releaseNote) {
-        covenantCells.push(
-          `<div class="covenant-cell"><strong>放下理由${item.releasedAt ? ` · ${escapeHtml(item.releasedAt.slice(0, 10))}` : ''}</strong><span>${escapeHtml(item.releaseNote)}</span></div>`
-        );
-      }
+      if (item.firstStepAction) covenantCells.push(`<div class="covenant-cell"><strong>第一步</strong><span>${escapeHtml(item.firstStepAction)}</span></div>`);
+      if (item.killList) covenantCells.push(`<div class="covenant-cell"><strong>暂停的次要事项</strong><span>${escapeHtml(item.killList)}</span></div>`);
+      if (item.fearTruth) covenantCells.push(`<div class="covenant-cell"><strong>真实顾虑</strong><span>${escapeHtml(item.fearTruth)}</span></div>`);
+      if (item.falsifiableMilestone) covenantCells.push(`<div class="covenant-cell"><strong>验收标准</strong><span>${escapeHtml(item.falsifiableMilestone)}</span></div>`);
+      if (item.confidencePercent != null) covenantCells.push(`<div class="covenant-cell"><strong>立据把握度</strong><span class="mono-num">${item.confidencePercent}%</span></div>`);
+      if (item.killCriteria) covenantCells.push(`<div class="covenant-cell"><strong>止损触发线</strong><span>${escapeHtml(item.killCriteria)}</span></div>`);
 
       const milestonesHtml =
         item.milestones && item.milestones.length > 0
-          ? `
-            <div class="milestone-timeline">
-              <strong style="font-size:0.82rem;color:var(--ink-secondary);">阶段进展时间轴（${item.milestones.length} 个节点）：</strong>
+          ? `<div>
+              <strong style="font-size:0.78rem;color:var(--stone);">阶段进展 (${item.milestones.length})</strong>
               <div class="milestone-timeline-list">
                 ${[...item.milestones]
                   .sort((a, b) => a.date.localeCompare(b.date))
                   .map(
                     (m) => `
-                  <div class="milestone-node">
+                  <div>
                     <div class="milestone-node-date">${escapeHtml(m.date)}</div>
-                    <div>${escapeHtml(m.note)}</div>
-                    ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="阶段进展配图" />` : ''}
+                    <div style="font-size:0.84rem;">${escapeHtml(m.note)}</div>
+                    ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="阶段配图" />` : ''}
                   </div>`
                   )
                   .join('')}
@@ -2983,127 +2982,91 @@ function renderLedger(items) {
             </div>`
           : '';
 
-      const sealBarHtml = item.sealHash
-        ? `
-          <div class="seal-stamp-bar">
-            <span class="seal-wax-mark">字据已锁定 · 原文不可偷改</span>
-            <span class="seal-hash-code">防篡改指纹 SHA-256: ${escapeHtml(item.sealHash)}</span>
-          </div>`
-        : '';
-
       const verdictsHtml =
         item.verdicts && item.verdicts.length > 0
-          ? `
-            <div class="verdict-history">
-              <strong style="font-size:0.8rem;color:var(--ink-secondary);">到期复盘记录（${item.verdicts.length} 条）：</strong>
+          ? `<div>
+              <strong style="font-size:0.78rem;color:var(--stone);">到期复盘 (${item.verdicts.length})</strong>
               ${item.verdicts
                 .map(
                   (v) => `
-                  <div class="verdict-row">
-                    <div>
-                      <strong>[${escapeHtml(VERDICT_LABELS[v.outcome] || v.outcome)}]</strong>
-                      <span class="mono-num field-hint"> · ${escapeHtml(v.createdAt.slice(0, 10))}</span>
-                    </div>
-                    <div style="margin:0.2rem 0;">${escapeHtml(v.reflection)}</div>
-                    <div class="seal-hash-code" style="font-size:0.7rem;">校验指纹: ${escapeHtml(v.entryHash.slice(0, 24))}…</div>
-                  </div>`
+                <div style="font-size:0.83rem;margin-top:0.35rem;">
+                  <strong>[${escapeHtml(VERDICT_LABELS[v.outcome] || v.outcome)}]</strong>
+                  <span class="mono-num field-hint"> ${escapeHtml(v.createdAt.slice(0, 10))}</span>
+                  <div>${escapeHtml(v.reflection)}</div>
+                </div>`
                 )
                 .join('')}
             </div>`
           : '';
 
-      const isSealed = Boolean(item.sealHash);
-      const canEditDraft = item.status === 'drifting' && !isSealed && !item.presentDate;
-      const canAddMilestone = item.status === 'sparked' || item.status === 'slotted';
-      const canRunFocusTimer = item.status !== 'released' && Boolean(item.firstStepAction);
-      const nextStepHint =
+      const sealHtml = item.sealHash
+        ? `<div class="seal-hash-code">防篡改字据指纹 SHA-256：${escapeHtml(item.sealHash)}</div>`
+        : '';
+
+      // Primary action (1 clear CTA per status)
+      const primaryBtn =
         item.status === 'drifting'
-          ? '给这件事选一条出路：'
+          ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">去兑现</button>`
           : item.status === 'sparked'
-            ? '继续推进，或升级成占名额的长期大事：'
-            : item.status === 'slotted'
-              ? '这件大事已占一个名额：'
-              : '';
+            ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">补充进展</button>`
+            : item.status === 'slotted' && isSealed
+              ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">到期复盘</button>`
+              : item.status === 'slotted'
+                ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">完善并锁字据</button>`
+                : '';
+
+      const secondaryBtn =
+        item.status !== 'released'
+          ? `<button type="button" class="btn btn-reprint-receipt" data-id="${escapeHtml(item.id)}">印出欠条</button>`
+          : !isSealed || item.isSample
+            ? `<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`
+            : '';
+
+      const moreButtons = [];
+      if (canRunFocusTimer) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-focus" data-id="${escapeHtml(item.id)}">破冰计时</button>`);
+      if (canAddMilestone) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">+ 追加进展</button>`);
+      if (!isSealed && item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">占名额立字据</button>`);
+      if (item.reviewDueDate || isSealed) moreButtons.push(`<a class="btn btn-quiet" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>日历提醒 (.ics)</a>`);
+      if (canEditDraft) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改</button>`);
+      if (item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">撕掉放下</button>`);
+      if ((!isSealed || item.isSample) && item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`);
+
+      const hasMoreContent =
+        moreButtons.length > 0 || covenantCells.length > 0 || milestonesHtml || verdictsHtml || sealHtml;
 
       return `
         <article id="item-card-${escapeHtml(item.id)}" class="ledger-sheet status-${escapeHtml(item.status)}">
           <div class="sheet-top-meta">
-            <div class="badge-group">
-              <span class="status-tag ${tagClass}">${escapeHtml(STATUS_LABELS[item.status] || item.status)}</span>
-              ${slotBadge}
-              <span class="category-label">${escapeHtml(CATEGORY_LABELS[item.category] || item.category)}</span>
-              ${emotionBadge}
+            <span class="status-line status-text-${escapeHtml(item.status)}">
+              <span class="status-dot is-${escapeHtml(item.status)}" aria-hidden="true"></span>
+              ${escapeHtml(statusText)}
+            </span>
+            <div style="display:flex;align-items:center;gap:0.45rem;">
               ${sampleBadge}
-            </div>
-            <div class="elapsed-banner">
-              <span class="field-hint">从 ${escapeHtml(item.originDate)} 到今天已过去</span>
-              <span class="elapsed-days-num">${escapeHtml(formatDaysHuman(item.elapsedDays, item.isApproximateElapsed))}</span>
+              <span class="field-hint mono-num">立于 ${escapeHtml(item.originDate)}</span>
             </div>
           </div>
 
           <h3 class="sheet-title">${escapeHtml(item.title)}</h3>
-
-          <blockquote class="origin-quote-box">
-            <span class="origin-quote-date">当年的记录 · ${escapeHtml(item.originDate)}</span>
-            ${escapeHtml(item.originQuote)}
-          </blockquote>
+          <p class="sheet-excerpt">${escapeHtml(excerptText)}</p>
 
           ${buildDiptychHtml(item)}
-          ${covenantCells.length > 0 ? `<div class="covenant-grid">${covenantCells.join('')}</div>` : ''}
-          ${milestonesHtml}
-          ${sealBarHtml}
-          ${verdictsHtml}
 
-          ${nextStepHint ? `<p class="sheet-next-hint">${nextStepHint}</p>` : ''}
-
-          <div class="sheet-actions" style="${nextStepHint ? 'margin-top:0.35rem;border-top:none;padding-top:0;' : ''}">
+          <div class="sheet-actions">
+            ${primaryBtn}
+            ${secondaryBtn}
             ${
-              item.status !== 'released'
-                ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">
-                    ${item.status === 'sparked' ? '补充首次进展与照片' : '今天就做第一步'}
-                  </button>`
-                : ''
-            }
-            ${
-              canRunFocusTimer
-                ? `<button type="button" class="btn btn-open-focus" data-id="${escapeHtml(item.id)}">15 分钟破冰计时</button>`
-                : ''
-            }
-            ${
-              canAddMilestone
-                ? `<button type="button" class="btn btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">+ 追加阶段进展</button>`
-                : ''
-            }
-            ${
-              !isSealed && item.status !== 'released'
-                ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">占一个名额 · 立字据</button>`
-                : isSealed
-                  ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">到期对照复盘</button>`
-                  : ''
-            }
-            ${
-              item.reviewDueDate || isSealed
-                ? `<a class="btn" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>导出日历提醒 (.ics)</a>`
-                : ''
-            }
-            ${
-              item.status !== 'released'
-                ? `<button type="button" class="btn btn-quiet btn-reprint-receipt" data-id="${escapeHtml(item.id)}">印出欠条</button>`
-                : ''
-            }
-            ${
-              canEditDraft
-                ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改草稿</button>`
-                : ''
-            }
-            ${
-              item.status !== 'released'
-                ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">正式放下，不再内耗</button>`
-                : ''
-            }
-            ${
-              !isSealed || item.isSample
-                ? `<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`
+              hasMoreContent
+                ? `<details class="card-more-menu">
+                    <summary>详情与更多 ▾</summary>
+                    <div class="card-more-panel">
+                      ${covenantCells.length > 0 ? `<div class="covenant-grid">${covenantCells.join('')}</div>` : ''}
+                      ${milestonesHtml}
+                      ${verdictsHtml}
+                      ${sealHtml}
+                      ${moreButtons.length > 0 ? `<div class="card-more-actions">${moreButtons.join('')}</div>` : ''}
+                    </div>
+                  </details>`
                 : ''
             }
           </div>
@@ -3514,8 +3477,6 @@ function applyState(nextState) {
   appState = nextState;
   syncMachineYearOptions(appState.serverToday);
   renderScenePrompts();
-  renderAuditChecklist();
-  renderDrawerOverview(appState.items, appState.computation);
   renderTailEndWidget();
   renderProcrastinationProfile(appState.items);
   renderObservatory(appState.profile, appState.computation, appState.items);
@@ -3623,101 +3584,81 @@ function bindEvents() {
   });
 
   // ==========================================================================
-  // Front Door: 《改天》实体欠条机 Events (Single Scene + 30-Sec Audit + Ammo Kit)
+  // Front Door: Prototype 1 Warm Paper 5-Card Flow + Minimal Custom Writer
   // ==========================================================================
 
   document.getElementById('btn-brand-home')?.addEventListener('click', () => openMachineView(true));
   document.getElementById('btn-toggle-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
   document.getElementById('btn-back-to-machine')?.addEventListener('click', () => openMachineView(false));
 
-  // Mode Switch (Single vs 30-Second Audit)
-  document.querySelectorAll('.mode-switch-pill[data-machine-mode]').forEach((btn) => {
-    btn.addEventListener('click', () => switchMachineMode(btn.dataset.machineMode));
+  // 5-Card Flip Interactions
+  document.getElementById('btn-card-ok')?.addEventListener('click', () => {
+    storyCardIndex++;
+    renderStoryCard();
   });
-
-  // Scene Selector Pills (kinship / bond / opus / self)
-  document.querySelectorAll('.scene-pill[data-scene]').forEach((btn) => {
+  document.getElementById('btn-card-debt')?.addEventListener('click', () => {
+    document.getElementById('story-card-choices')?.classList.add('hidden');
+    document.getElementById('story-card-duration')?.classList.remove('hidden');
+  });
+  document.getElementById('btn-card-back-choice')?.addEventListener('click', () => {
+    document.getElementById('story-card-duration')?.classList.add('hidden');
+    document.getElementById('story-card-choices')?.classList.remove('hidden');
+  });
+  document.querySelectorAll('.duration-pill[data-card-years]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      activeScene = btn.dataset.scene;
-      promptPageIndex = 0;
-      renderScenePrompts();
-    });
-  });
-
-  // Optional Excuse Chips
-  document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((chip) => {
-    chip.addEventListener('click', () => {
-      const next = activeExcuse === chip.dataset.machineExcuse ? '' : chip.dataset.machineExcuse;
-      activeExcuse = next;
-      document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((c) => {
-        c.classList.toggle('is-selected', c.dataset.machineExcuse === next);
+      const card = STORY_CARDS[storyCardIndex];
+      if (!card) return;
+      const yrs = Number(btn.dataset.cardYears) || 3;
+      const todayStr = appState?.serverToday || '2026-12-25';
+      const originYr = String(Math.max(1990, Number(todayStr.slice(0, 4)) - yrs));
+      const parsed = parseMachineOriginDate(originYr, todayStr);
+      storyCardDebts.push({
+        id: card.id,
+        title: card.title,
+        quote: card.quote,
+        category: card.category,
+        emotionTag: card.excuse,
+        yearsAgo: yrs,
+        originDate: originYr,
+        elapsedDays: parsed.ok ? parsed.elapsedDays : yrs * 365,
+        isApprox: true,
       });
+      storyCardIndex++;
+      renderStoryCard();
     });
   });
+  document.getElementById('btn-cards-early-print')?.addEventListener('click', () => finishStoryCardsNow());
+  document.getElementById('btn-allgood-restart')?.addEventListener('click', () => resetStoryCards());
+  document.getElementById('btn-allgood-write')?.addEventListener('click', () => openCustomWriteMode());
+  document.getElementById('btn-switch-custom-write')?.addEventListener('click', () => openCustomWriteMode());
+  document.getElementById('btn-back-to-cards')?.addEventListener('click', () => resetStoryCards());
 
-  // Shuffle 24 Inspirations
-  document.getElementById('btn-shuffle-prompts')?.addEventListener('click', () => {
-    promptPageIndex++;
+  // Minimal Custom Writer Interactions
+  const sceneSelect = document.getElementById('machine-scene-select');
+  sceneSelect?.addEventListener('change', () => {
+    activeScene = sceneSelect.value;
     renderScenePrompts();
   });
 
-  // Clicking a scene prompt fills the composer (editable + pulses print button)
-  document.getElementById('scene-prompt-chips')?.addEventListener('click', (e) => {
-    const chip = e.target.closest('[data-fill-title]');
-    if (!chip) return;
+  document.getElementById('btn-shuffle-prompts')?.addEventListener('click', () => {
+    const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
+    const p = cfg.prompts[promptPageIndex % cfg.prompts.length];
+    promptPageIndex++;
     const input = document.getElementById('machine-quote-input');
     const yearSel = document.getElementById('machine-year-select');
     const customIn = document.getElementById('machine-custom-date');
-    const printBtn = document.getElementById('btn-print-trigger');
     const todayYear = Number((appState?.serverToday || '2026-12-25').slice(0, 4));
-    const targetYr = String(Math.max(todayYear - 10, todayYear - Number(chip.dataset.fillYears || 3)));
-
+    const targetYr = String(Math.max(todayYear - 10, todayYear - p.yearsAgo));
     if (input) {
-      input.value = getShortCleanTitle(chip.dataset.fillTitle);
-      input.dataset.originQuoteHint = chip.dataset.fillQuote || '';
+      input.value = getShortCleanTitle(p.title);
+      input.dataset.originQuoteHint = p.quote;
+      activeExcuse = p.excuse || '';
       input.focus();
     }
     if (yearSel && Array.from(yearSel.options).some((o) => o.value === targetYr)) {
       yearSel.value = targetYr;
       customIn?.classList.add('hidden');
     }
-    if (chip.dataset.fillExcuse) {
-      activeExcuse = chip.dataset.fillExcuse;
-      document.querySelectorAll('.excuse-chip[data-machine-excuse]').forEach((c) => {
-        c.classList.toggle('is-selected', c.dataset.machineExcuse === activeExcuse);
-      });
-    }
-    if (printBtn) {
-      printBtn.classList.remove('is-pulsing');
-      void printBtn.offsetWidth;
-      printBtn.classList.add('is-pulsing');
-    }
-  });
-
-  // 1-Click Instant Demo Link for zero-typing tourists
-  document.getElementById('btn-instant-demo')?.addEventListener('click', () => {
-    const todayStr = appState?.serverToday || '2026-12-25';
-    const cfg = SCENE_CONFIG[activeScene] || SCENE_CONFIG.kinship;
-    const sample = cfg.prompts[0];
-    const originDate = activeScene === 'kinship' ? '2019-12-25' : String(Number(todayStr.slice(0, 4)) - sample.yearsAgo);
-    const parsed = parseMachineOriginDate(originDate, todayStr);
-    runFlipRevealAndPrint({
-      id: null,
-      isSaved: false,
-      isPresetDemo: true,
-      title: sample.title,
-      originQuote: sample.quote,
-      originDate,
-      category: activeScene,
-      emotionTag: sample.excuse,
-      elapsedDays: parsed.ok ? parsed.elapsedDays : sample.yearsAgo * 365,
-      isApprox: parsed.ok ? parsed.isApprox : true,
-      status: 'drifting',
-      presentDate: null,
-      presentNote: null,
-      firstStepAction: null,
-      sealHash: null,
-    });
   });
 
   const yearSelect = document.getElementById('machine-year-select');
@@ -3736,7 +3677,7 @@ function bindEvents() {
     const inputEl = document.getElementById('machine-quote-input');
     const quote = inputEl.value.trim();
     if (!quote) {
-      errEl.textContent = '先写一句你一直拖到今天的「改天」，或者点下面灵感填入一句试试。';
+      errEl.textContent = '先写一句你一直拖到今天的「改天」，或点下方随机填一句。';
       errEl.classList.remove('hidden');
       return;
     }
@@ -3752,6 +3693,7 @@ function bindEvents() {
     const hintQuote = inputEl.dataset.originQuoteHint || '';
     const useQuote = hintQuote && quote.length >= 6 ? hintQuote : quote;
     inputEl.dataset.originQuoteHint = '';
+    const chosenScene = sceneSelect?.value || guessCategoryFromText(quote);
 
     runFlipRevealAndPrint({
       id: null,
@@ -3760,7 +3702,7 @@ function bindEvents() {
       title: quote,
       originQuote: useQuote,
       originDate: parsed.dateStr,
-      category: activeScene || guessCategoryFromText(quote),
+      category: chosenScene,
       emotionTag: activeExcuse || null,
       elapsedDays: parsed.elapsedDays,
       isApprox: parsed.isApprox,
@@ -3772,49 +3714,33 @@ function bindEvents() {
     });
   });
 
-  // 30-Second Audit Checklist Interactions
-  const auditGrid = document.getElementById('audit-checklist-grid');
-  auditGrid?.addEventListener('change', (e) => {
-    const chk = e.target.closest('.audit-item-chk');
-    if (chk) {
-      const id = chk.dataset.auditId;
-      const cur = auditSelectionState.get(id) || { checked: false, yearsAgo: 2 };
-      cur.checked = chk.checked;
-      auditSelectionState.set(id, cur);
-      chk.closest('.audit-check-card')?.classList.toggle('is-checked', chk.checked);
-      updateAuditLiveSummary();
-      return;
-    }
-    const sel = e.target.closest('.audit-year-select');
-    if (sel) {
-      const id = sel.dataset.auditYear;
-      const cur = auditSelectionState.get(id) || { checked: true, yearsAgo: 2 };
-      cur.yearsAgo = Number(sel.value) || 2;
-      cur.checked = true;
-      auditSelectionState.set(id, cur);
-      const card = sel.closest('.audit-check-card');
-      card?.classList.add('is-checked');
-      const box = card?.querySelector('.audit-item-chk');
-      if (box) box.checked = true;
-      updateAuditLiveSummary();
-    }
+  // Total Bill Receipt Actions (Click any row to open that single receipt!)
+  document.getElementById('audit-rcpt-items')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-audit-open-idx]');
+    if (!btn || !activeAuditBill?.items) return;
+    const t = activeAuditBill.items[Number(btn.dataset.auditOpenIdx)];
+    if (!t) return;
+    activeReceipt = {
+      id: null,
+      isSaved: false,
+      isPresetDemo: false,
+      title: t.title,
+      originQuote: t.quote || t.title,
+      originDate: t.originDate,
+      category: t.category,
+      emotionTag: t.emotionTag || null,
+      elapsedDays: t.elapsedDays,
+      isApprox: true,
+      status: 'drifting',
+      presentDate: null,
+      presentNote: null,
+      firstStepAction: null,
+      sealHash: null,
+    };
+    showMachineStage('stage-receipt');
+    renderReceiptCard(activeReceipt);
   });
 
-  document.getElementById('btn-audit-quickfill')?.addEventListener('click', () => {
-    const picks = new Set(['aud-k1', 'aud-b1', 'aud-o1', 'aud-s1']);
-    AUDIT_CHECKLIST_ITEMS.forEach((it) => {
-      auditSelectionState.set(it.id, { checked: picks.has(it.id), yearsAgo: it.defaultYears });
-    });
-    renderAuditChecklist();
-  });
-
-  document.getElementById('btn-audit-print')?.addEventListener('click', () => {
-    const entries = collectCheckedAuditEntries();
-    if (entries.length === 0) return;
-    runAuditFlipAndPrint(entries);
-  });
-
-  // Total Bill Receipt Actions
   document.getElementById('btn-audit-save-png')?.addEventListener('click', () => {
     if (activeAuditBill) exportTotalBillPng(activeAuditBill);
   });
@@ -3827,10 +3753,10 @@ function bindEvents() {
       isSaved: false,
       isPresetDemo: false,
       title: t.title,
-      originQuote: t.title,
+      originQuote: t.quote || t.title,
       originDate: t.originDate,
       category: t.category,
-      emotionTag: t.emotionTag,
+      emotionTag: t.emotionTag || null,
       elapsedDays: t.elapsedDays,
       isApprox: true,
       status: 'drifting',
@@ -3841,7 +3767,6 @@ function bindEvents() {
     };
     showMachineStage('stage-receipt');
     renderReceiptCard(activeReceipt);
-    // Automatically open the zero-friction fulfill kit so user can act right away!
     document.getElementById('btn-rcpt-fulfill')?.click();
   });
 
@@ -3849,7 +3774,7 @@ function bindEvents() {
     if (!activeAuditBill?.items?.length) return;
     const btn = e.currentTarget;
     btn.disabled = true;
-    btn.textContent = '正在存入本地抽屉…';
+    btn.textContent = '正在存入…';
     try {
       let latestState = appState;
       const existingTitles = new Set((appState?.items || []).map((it) => it.title));
@@ -3862,7 +3787,7 @@ function bindEvents() {
             title: entry.title,
             category: entry.category,
             originDate: entry.originDate,
-            originQuote: entry.title,
+            originQuote: entry.quote || entry.title,
             ...(entry.emotionTag ? { emotionTag: entry.emotionTag } : {}),
           },
         });
@@ -3870,23 +3795,22 @@ function bindEvents() {
         added++;
       }
       if (latestState) applyState(latestState);
-      btn.textContent = added > 0 ? `已存入抽屉（新增 ${added} 条）` : '这些欠条都已在抽屉里啦';
-      showToast(added > 0 ? `已把 ${added} 笔「改天」安全存进你的本地抽屉。` : '所选条目均已存在你的抽屉中。');
+      btn.textContent = added > 0 ? `已存入抽屉 (+${added})` : '已在抽屉中';
+      showToast(added > 0 ? `已把 ${added} 笔「改天」存进你的抽屉。` : '这些欠条已在你的抽屉里了。');
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = '一键全部收进我的抽屉';
+      btn.textContent = '收进我的抽屉';
       showToast(err.message, true);
     }
   });
 
   document.getElementById('btn-audit-redo')?.addEventListener('click', () => {
-    switchMachineMode('audit');
     showMachineStage('stage-compose');
+    resetStoryCards();
   });
   document.getElementById('btn-audit-to-single')?.addEventListener('click', () => {
-    switchMachineMode('single');
     showMachineStage('stage-compose');
-    document.getElementById('machine-quote-input')?.focus();
+    openCustomWriteMode();
   });
 
   // Quiet bottom saved-peek clicks
@@ -3940,41 +3864,36 @@ function bindEvents() {
       applyState(nextState);
       if (created) {
         activeReceipt = buildReceiptFromItem(created);
-        document.getElementById('btn-rcpt-store').textContent = '已存在「我的抽屉」中 · 去查看';
+        document.getElementById('btn-rcpt-store').textContent = '在抽屉中查看';
       }
-      showToast('已收进你的本地抽屉，随时可回来兑现或归档。');
+      showToast('已收进你的本地抽屉。');
     } catch (err) {
       showToast(err.message, true);
     }
   });
 
   document.getElementById('btn-rcpt-new')?.addEventListener('click', () => {
-    document.getElementById('machine-quote-input').value = '';
-    switchMachineMode('single');
     showMachineStage('stage-compose');
-    document.getElementById('machine-quote-input')?.focus();
+    resetStoryCards();
   });
 
   document.getElementById('btn-after-tear-new')?.addEventListener('click', () => {
-    document.getElementById('machine-quote-input').value = '';
-    switchMachineMode('single');
     showMachineStage('stage-compose');
-    document.getElementById('machine-quote-input')?.focus();
+    resetStoryCards();
   });
-
-  document.getElementById('btn-after-tear-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
 
   document.getElementById('btn-rcpt-diptych')?.addEventListener('click', async () => {
     if (activeReceipt?.id) await openDiptychPreview(activeReceipt.id);
   });
 
-  // Fulfill Mode Tabs & Zero-Friction Ammunition Interactions
-  document.querySelectorAll('.fulfill-mode-tab[data-fulfill-mode]').forEach((tab) => {
-    tab.addEventListener('click', () => syncFulfillModeUI(tab.dataset.fulfillMode));
-  });
-
+  // Single-Tip Cycle + Copy / Apply / Invite inside Fulfill Card
   document.getElementById('rcpt-ammo-box')?.addEventListener('click', async (e) => {
     if (!activeReceipt) return;
+    if (e.target.closest('[data-next-ammo]')) {
+      activeAmmoIdx++;
+      renderFulfillAmmunition(activeReceipt);
+      return;
+    }
     if (e.target.closest('[data-ammo-invite]')) {
       exportInvitationCardPng(activeReceipt);
       return;
@@ -3986,14 +3905,12 @@ function bindEvents() {
       if (card) {
         try {
           if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(card.message);
-          showToast('已复制零尴尬话术！打开微信直接粘贴发出去吧。');
+          showToast('已复制话术！打开微信直接粘贴发出去吧。');
         } catch {
-          showToast('话术已选中，可手动复制发送。');
+          showToast('话术已就绪，可直接复制发送。');
         }
         const actionInput = document.getElementById('rcpt-fulfill-action');
-        if (actionInput && !actionInput.readOnly && !actionInput.value.trim()) {
-          actionInput.value = card.step;
-        }
+        if (actionInput && !actionInput.readOnly) actionInput.value = card.step;
       }
       return;
     }
@@ -4022,7 +3939,7 @@ function bindEvents() {
     }
   });
 
-  // Receipt Action: Fulfill panel toggle & submit
+  // Receipt Action: Fulfill panel toggle & submit (auto-prefills safe concrete step for 1-tap simplicity!)
   document.getElementById('btn-rcpt-fulfill')?.addEventListener('click', () => {
     if (!activeReceipt) return;
     document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
@@ -4030,9 +3947,9 @@ function bindEvents() {
     const willOpen = panel.classList.contains('hidden');
     panel.classList.toggle('hidden', !willOpen);
     if (willOpen) {
+      activeAmmoIdx = 0;
       renderFulfillAmmunition(activeReceipt);
-      const isAlreadySettled = Boolean(activeReceipt.status === 'sparked' || (activeReceipt.status === 'slotted' && activeReceipt.presentDate));
-      syncFulfillModeUI(isAlreadySettled ? 'done' : 'now');
+      const ammo = buildFulfillAmmunition(activeReceipt);
       const actionInput = document.getElementById('rcpt-fulfill-action');
       const noteInput = document.getElementById('rcpt-fulfill-note');
       const pastPhotoField = document.getElementById('rcpt-fulfill-past-photo')?.closest('.rcpt-field');
@@ -4040,11 +3957,13 @@ function bindEvents() {
       const canAttachOriginPhoto = !existingItem || (existingItem.status === 'drifting' && !existingItem.sealHash && !existingItem.presentDate);
       pastPhotoField?.classList.toggle('hidden', !canAttachOriginPhoto);
       actionInput.readOnly = Boolean(existingItem?.sealHash);
-      if (activeReceipt.firstStepAction && !actionInput.value) actionInput.value = activeReceipt.firstStepAction;
+      if (activeReceipt.firstStepAction) actionInput.value = activeReceipt.firstStepAction;
+      else if (!actionInput.value.trim()) actionInput.value = ammo.defaultConcreteStep;
       if (activeReceipt.presentNote && !noteInput.value) noteInput.value = activeReceipt.presentNote;
+      document.querySelector('#form-rcpt-fulfill .live-slogan-tip').textContent = '';
+      document.getElementById('btn-rcpt-rewrite')?.classList.add('hidden');
       document.getElementById('rcpt-fulfill-error')?.classList.add('hidden');
       panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-      (actionInput.readOnly ? noteInput : actionInput)?.focus();
     }
   });
   document.getElementById('btn-close-fulfill')?.addEventListener('click', () => {
@@ -4130,7 +4049,7 @@ function bindEvents() {
         if (launchTimer) {
           openFocusTimer(updatedItem, 5, true);
         } else {
-          showToast('已盖上「已兑现」青玉印章！现在可保存欠条或生成前后对比图。');
+          showToast('已盖上「已兑现」青玉印章！');
         }
       }
     } catch (err) {
@@ -4139,7 +4058,7 @@ function bindEvents() {
     }
   });
 
-  // Receipt Action: Tear panel toggle, 4 permission-to-quit cards & physical rip ceremony
+  // Receipt Action: Tear panel toggle & 4 clean pills
   document.getElementById('btn-rcpt-tear')?.addEventListener('click', () => {
     if (!activeReceipt) return;
     document.getElementById('rcpt-fulfill-panel')?.classList.add('hidden');
@@ -4154,11 +4073,11 @@ function bindEvents() {
   document.getElementById('btn-close-tear')?.addEventListener('click', () => {
     document.getElementById('rcpt-tear-panel')?.classList.add('hidden');
   });
-  document.querySelectorAll('.tear-preset-card[data-tear-reason]').forEach((card) => {
-    card.addEventListener('click', () => {
-      document.querySelectorAll('.tear-preset-card').forEach((c) => c.classList.toggle('is-selected', c === card));
+  document.querySelectorAll('.tear-pill[data-tear-reason]').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      document.querySelectorAll('.tear-pill').forEach((p) => p.classList.toggle('is-selected', p === pill));
       const input = document.getElementById('rcpt-tear-reason');
-      if (input) input.value = card.dataset.tearReason || '';
+      if (input) input.value = pill.dataset.tearReason || '';
     });
   });
 
@@ -4169,7 +4088,7 @@ function bindEvents() {
     errBox.classList.add('hidden');
     const releaseNote = document.getElementById('rcpt-tear-reason').value.trim();
     if (!releaseNote) {
-      errBox.textContent = '写一句简短的告别理由，再亲手把它撕掉吧。';
+      errBox.textContent = '写一句简短的告别理由，再亲手撕掉吧。';
       errBox.classList.remove('hidden');
       return;
     }
@@ -4211,21 +4130,6 @@ function bindEvents() {
     }
   });
 
-  // Drawer Overview Strip Quick Jumps
-  document.getElementById('drawer-overview-strip')?.addEventListener('click', (e) => {
-    const card = e.target.closest('[data-overview-jump]');
-    if (!card || !appState) return;
-    const target = card.dataset.overviewJump;
-    if (target === 'slots') {
-      switchWorkspace('pane-slots');
-      return;
-    }
-    switchWorkspace('pane-ledger');
-    currentFilter = target;
-    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === target));
-    renderLedger(appState.items);
-  });
-
   // The Tail End Interactive Calculator Events
   ['tail-age', 'tail-expect', 'tail-visits'].forEach((id) => {
     document.getElementById(id)?.addEventListener('input', () => renderTailEndWidget());
@@ -4240,10 +4144,9 @@ function bindEvents() {
     });
   });
   document.getElementById('btn-tail-to-receipt')?.addEventListener('click', () => {
-    activeScene = 'kinship';
-    switchMachineMode('single');
-    renderScenePrompts();
-    openMachineView(true);
+    openMachineView(false);
+    showMachineStage('stage-compose');
+    openCustomWriteMode('kinship');
   });
 
   // Due & Anniversary banner jumps
@@ -4294,7 +4197,7 @@ function bindEvents() {
   });
 
   // Horizon presets & sliders
-  document.querySelectorAll('.preset-btn[data-horizon]').forEach((btn) => {
+  document.querySelectorAll('[data-horizon]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!appState) return;
       document.getElementById('input-horizon').value = btn.dataset.horizon;
@@ -4787,8 +4690,9 @@ function bindEvents() {
     if (document.body.classList.contains('mode-machine') && activeReceipt?.id === id) {
       const panel = document.getElementById('rcpt-fulfill-panel');
       renderFulfillAmmunition(activeReceipt);
-      syncFulfillModeUI('done');
       panel?.classList.remove('hidden');
+      const details = document.getElementById('rcpt-extras-details');
+      if (details) details.open = true;
       const actionInput = document.getElementById('rcpt-fulfill-action');
       const noteInput = document.getElementById('rcpt-fulfill-note');
       if (actionInput && item.firstStepAction) actionInput.value = item.firstStepAction;
@@ -4958,6 +4862,7 @@ function bindEvents() {
 // ----------------------------------------------------------------------------
 
 async function boot() {
+  renderStoryCard();
   bindEvents();
   try {
     const initial = await apiRequest('/api/state');
