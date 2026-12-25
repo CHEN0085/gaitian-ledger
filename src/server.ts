@@ -82,9 +82,11 @@ function requestPath(req: IncomingMessage): string {
 
 async function route(req: IncomingMessage, res: ServerResponse, store: RemainderStore, publicDir: string) {
   const { origin, host: authority } = req.headers;
+  const fetchSite = req.headers['sec-fetch-site'];
   const allowed = [host, 'localhost'].map(name => name + ':' + req.socket.localPort);
   if (!allowed.includes(authority?.toLowerCase() ?? '') ||
-      (origin !== undefined && !allowed.some(name => origin === 'http://' + name))) {
+      (origin !== undefined && !allowed.some(name => origin === 'http://' + name)) ||
+      (typeof fetchSite === 'string' && !['same-origin', 'none'].includes(fetchSite))) {
     throw new LedgerError(403, 'FORBIDDEN_ORIGIN', '只允许本机账本页面访问。');
   }
   const path = requestPath(req);
@@ -114,6 +116,16 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
     return staticFile(res, publicDir, path);
   }
   if (!['POST', 'DELETE', 'PUT'].includes(method ?? '')) notFound();
+  if ((method === 'POST' || method === 'PUT') && Number(req.headers['content-length'] ?? 1) > 0) {
+    const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+    const isFormMime =
+      ct.startsWith('application/x-www-form-urlencoded') ||
+      ct.startsWith('multipart/form-data') ||
+      (typeof fetchSite === 'string' && ct && !ct.startsWith('application/json'));
+    if (isFormMime) {
+      throw new LedgerError(415, 'UNSUPPORTED_MEDIA_TYPE', '仅接受 application/json 请求。');
+    }
+  }
   const body = await readBody(req, (path === '/api/import/backup' ? 128 : 15) * 1024 * 1024);
   const record = /^\/api\/(items|rules)\/([^/]+)$/.exec(path);
   const action = /^\/api\/items\/([^/]+)\/(spark|slot|release|seal|verdicts)$/.exec(path);
@@ -186,7 +198,11 @@ if (import.meta.main || (process.argv[1] && resolve(process.argv[1]) === fileURL
   const server = createRemainderServer({ dataDir: join(root, 'data'), publicDir: join(root, 'public') });
   const port = await listenRemainderServer(server, Number(process.env.PORT || 4321));
   const url = 'http://' + host + ':' + port;
-  console.log('余生账本  ' + url);
+  console.log('========================================================');
+  console.log('  剩下的额度 · REMAINDER (本地零云端主权账本)');
+  console.log('  本机访问地址：' + url);
+  console.log('  数据存储目录：' + join(root, 'data'));
+  console.log('========================================================');
   if (process.argv.includes('--open')) {
     if (process.platform === 'win32') {
       execFile('cmd.exe', ['/c', 'start', '', url], () => {});

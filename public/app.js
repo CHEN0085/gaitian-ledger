@@ -41,6 +41,35 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function computeDiptychSpanDays(item) {
+  if (!item.presentDate || !/^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)) {
+    return item.elapsedDays;
+  }
+  const [py, pm, pd] = item.presentDate.split('-').map(Number);
+  const presentUtc = Date.UTC(py, pm - 1, pd);
+  const rawOrigin = String(item.originDate || '');
+  let oy = py, om = 1, od = 1;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawOrigin)) {
+    [oy, om, od] = rawOrigin.split('-').map(Number);
+  } else if (/^\d{4}-\d{2}$/.test(rawOrigin)) {
+    [oy, om] = rawOrigin.split('-').map(Number);
+    od = item.presentDate.startsWith(rawOrigin) && pd < 15 ? pd : 15;
+  } else if (/^\d{4}$/.test(rawOrigin)) {
+    oy = Number(rawOrigin);
+    if (py === oy && (pm < 7 || (pm === 7 && pd < 1))) {
+      om = pm;
+      od = pd;
+    } else {
+      om = 7;
+      od = 1;
+    }
+  } else {
+    return item.elapsedDays;
+  }
+  const diff = Math.round((presentUtc - Date.UTC(oy, om - 1, od)) / 86400000);
+  return Math.max(0, diff);
+}
+
 function formatDaysHuman(days, isApprox) {
   const prefix = isApprox ? '约 ' : '';
   if (days <= 0) return `${prefix}今天刚刚写下`;
@@ -229,8 +258,13 @@ function renderObservatory(profile, computation, items) {
   }
 
   const maxVisualSlabs = Math.min(computation.totalOpusSlots, 48);
+  const indicesToRender = [];
+  for (let idx = 1; idx <= maxVisualSlabs; idx++) indicesToRender.push(idx);
+  for (const occupiedIdx of [...slottedByIndex.keys()].sort((a, b) => a - b)) {
+    if (occupiedIdx > maxVisualSlabs) indicesToRender.push(occupiedIdx);
+  }
   const htmlParts = [];
-  for (let idx = 1; idx <= maxVisualSlabs; idx++) {
+  for (const idx of indicesToRender) {
     const occupant = slottedByIndex.get(idx);
     const numStr = String(idx).padStart(2, '0');
     if (occupant) {
@@ -255,10 +289,11 @@ function renderObservatory(profile, computation, items) {
       `);
     }
   }
-  if (computation.totalOpusSlots > maxVisualSlabs) {
+  const hiddenEmptyCount = computation.totalOpusSlots - indicesToRender.length;
+  if (hiddenEmptyCount > 0) {
     htmlParts.push(`
       <div class="monolith-slab" style="justify-content:center;align-items:center;text-align:center;">
-        <span class="mono-num">+${computation.totalOpusSlots - maxVisualSlabs} 席</span>
+        <span class="mono-num">+${hiddenEmptyCount} 席</span>
         <span style="font-size:0.75rem;">其余空置配额</span>
       </div>
     `);
@@ -483,11 +518,12 @@ function buildDiptychHtml(item) {
 
   const presentText = item.presentNote || item.firstStepAction || '今天终于迈出了推迟已久的第一步。';
   const presentDateStr = item.presentDate || appState.serverToday;
+  const diptychDays = computeDiptychSpanDays(item);
 
   return `
     <div class="diptych-frame" data-diptych-id="${escapeHtml(item.id)}">
       <div class="diptych-header">
-        <span>跨时空双面显影 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${item.elapsedDays.toLocaleString('zh-CN')}</strong> 天</span>
+        <span>跨时空双面显影 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${item.isApproximateElapsed ? '约 ' : ''}${diptychDays.toLocaleString('zh-CN')}</strong> 天</span>
         <button type="button" class="btn btn-brass btn-print-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
           冲印高清双面纪念卡 (.PNG)
         </button>
@@ -657,17 +693,23 @@ function renderLedger(items) {
           ${verdictsHtml}
 
           <div class="sheet-actions">
-            <button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">
-              ${item.status === 'sparked' ? '更新今日回响与照片' : '今天破冰 · 续写后来'}
-            </button>
             ${
-              !isSealed
+              item.status !== 'released'
+                ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">
+                    ${item.status === 'sparked' ? '更新今日回响与照片' : '今天破冰 · 续写后来'}
+                  </button>`
+                : ''
+            }
+            ${
+              !isSealed && item.status !== 'released'
                 ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">
                     ${item.status === 'slotted' ? '完善并落印主权席位' : '铸入主权席位'}
                   </button>`
-                : `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">
-                    签署现实裁决
-                  </button>`
+                : isSealed
+                  ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">
+                      签署现实裁决
+                    </button>`
+                  : ''
             }
             ${
               item.reviewDueDate || isSealed
@@ -892,7 +934,8 @@ async function printDiptychPng(item) {
   ctx.fillText('跨 越 时 间 差', W / 2, bridgeY + 30);
   ctx.fillStyle = '#d4a953';
   ctx.font = '700 28px Consolas, monospace';
-  ctx.fillText(`${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`, W / 2, bridgeY + 66);
+  const spanDays = computeDiptychSpanDays(item);
+  ctx.fillText(`${item.isApproximateElapsed ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`, W / 2, bridgeY + 66);
   ctx.textAlign = 'left';
 
   // Footer

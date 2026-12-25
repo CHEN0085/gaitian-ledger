@@ -376,8 +376,13 @@ export class RemainderStore {
     this.transaction(() => {
       const incoming = new Map(items.map(item => [item.id, item]));
       for (const existing of this.items()) {
+        if (!existing.sealHash || existing.isSample) continue;
         const replacement = incoming.get(existing.id);
-        if (existing.sealHash && replacement && replacement.sealHash !== existing.sealHash) immutable();
+        if (!replacement || replacement.isSample || replacement.sealHash !== existing.sealHash) immutable();
+        if (replacement.verdicts.length < existing.verdicts.length) immutable();
+        for (let idx = 0; idx < existing.verdicts.length; idx++) {
+          if (replacement.verdicts[idx]?.entryHash !== existing.verdicts[idx].entryHash) immutable();
+        }
       }
       for (const image of media) this.writeMedia(image);
       this.db.exec('DELETE FROM items; DELETE FROM rules;');
