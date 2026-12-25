@@ -8,8 +8,8 @@ import { buildPortableCapsuleHtml } from './capsule.ts';
 import { RemainderStore } from './db.ts';
 import { buildWakeupIcs, LedgerError } from './engine.ts';
 import type {
-  BackupBundle, CreateItemInput, CreateRuleInput, CreateVerdictInput, QuotaProfile,
-  ReleaseItemInput, SlotItemInput, SparkItemInput,
+  BackupBundle, CreateAndSlotInput, CreateItemInput, CreateMilestoneInput, CreateRuleInput, CreateVerdictInput,
+  QuotaProfile, ReleaseItemInput, SlotItemInput, SparkItemInput, UpdateDraftInput,
 } from './types.ts';
 
 interface ServerOptions {
@@ -90,7 +90,7 @@ function requestPath(req: IncomingMessage): string {
   return path;
 }
 
-async function route(req: IncomingMessage, res: ServerResponse, store: RemainderStore, publicDir: string) {
+async function route(req: IncomingMessage, res: ServerResponse, store: RemainderStore, publicDir: string, dataDir: string) {
   const { origin, host: authority } = req.headers;
   const fetchSite = req.headers['sec-fetch-site'];
   const allowed = [host, 'localhost'].map(name => name + ':' + req.socket.localPort);
@@ -102,6 +102,10 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
   const path = requestPath(req);
   const method = req.method;
   if (method === 'GET') {
+    if (path === '/book') return staticFile(res, publicDir, '/book.html');
+    if (path === '/api/export/ledger.md') {
+      return send(res, store.buildSingleMarkdown(), 'text/markdown; charset=utf-8', 'remainder-ledger.md');
+    }
     if (path === '/api/state') return json(res, store.getState());
     if (path === '/api/export/backup.json') return json(res, store.exportBackup(), 'remainder-backup.json');
     if (path === '/api/export/capsule.html') {
@@ -125,11 +129,14 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
     if (path.startsWith('/api/')) notFound();
     return staticFile(res, publicDir, path);
   }
-  if (!['POST', 'DELETE', 'PUT'].includes(method ?? '')) notFound();
+  if (!['POST', 'DELETE', 'PUT', 'PATCH'].includes(method ?? '')) notFound();
   const body = await readBody(req, (path === '/api/import/backup' ? 256 : 15) * 1024 * 1024);
   const record = /^\/api\/(items|rules)\/([^/]+)$/.exec(path);
-  const action = /^\/api\/items\/([^/]+)\/(spark|slot|release|seal|verdicts)$/.exec(path);
+  const action = /^\/api\/items\/([^/]+)\/(spark|slot|release|seal|verdicts|milestones)$/.exec(path);
   if (method === 'PUT' && path === '/api/profile') store.updateProfile(body as Partial<QuotaProfile>);
+  else if (method === 'PATCH' && record?.[1] === 'items') store.updateDraft(record[2], body as UpdateDraftInput);
+  else if (method === 'POST' && path === '/api/items/create-and-slot') store.createAndSlot(body as CreateAndSlotInput);
+  else if (method === 'POST' && path === '/api/export/markdown') return json(res, store.exportMarkdownFolder(join(dataDir, 'exports')));
   else if (method === 'POST' && path === '/api/items') store.createItem(body as CreateItemInput);
   else if (method === 'POST' && path === '/api/rules') store.createRule(body as CreateRuleInput);
   else if (method === 'POST' && path === '/api/import/backup') store.importBackup(body as BackupBundle);
@@ -143,6 +150,7 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
       case 'release': store.release(id, body as ReleaseItemInput); break;
       case 'seal': store.sealItem(id, body); break;
       case 'verdicts': store.verdict(id, body as CreateVerdictInput); break;
+      case 'milestones': store.addMilestone(id, body as CreateMilestoneInput); break;
     }
   } else notFound();
   json(res, store.getState());
@@ -154,7 +162,7 @@ export function createRemainderServer({ dataDir, publicDir, clock }: ServerOptio
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
-    route(req, res, store, publicDir).catch(error => {
+    route(req, res, store, publicDir, dataDir).catch(error => {
       const e = error instanceof LedgerError ? error : new LedgerError(500, 'INTERNAL_ERROR', '账本暂时无法完成请求。');
       res.statusCode = e.statusCode;
       json(res, { error: e.code, message: e.message, flaggedPhrases: e.flaggedPhrases });

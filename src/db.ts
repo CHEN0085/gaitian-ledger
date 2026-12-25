@@ -4,13 +4,16 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { DEFAULT_QUOTA_PROFILE } from './types.ts';
 import type {
-  AntiDeceptionRule, BackupBundle, CreateItemInput, CreateRuleInput, CreateVerdictInput,
-  LedgerStateResponse, QuotaProfile, ReleaseItemInput, SlotItemInput, SparkItemInput,
+  AntiDeceptionRule, BackupBundle, CreateAndSlotInput, CreateItemInput, CreateMilestoneInput, CreateRuleInput,
+  CreateVerdictInput, EmotionTag, LedgerStateResponse, MarkdownExportResult, QuotaProfile, ReleaseItemInput,
+  SlotItemInput, SparkItemInput, UpdateDraftInput,
 } from './types.ts';
 import {
   canonicalJson, computeItemSealHash, computeQuota, computeVerdictHash, LedgerError,
   parseOriginDateAndElapsed, sealPayload, sha256, validateConcreteText,
 } from './engine.ts';
+import { emotionLabels } from './labels.ts';
+import { singleMarkdown, writeMarkdownFolder } from './markdown.ts';
 
 type StoredItem = BackupBundle['items'][number];
 const mediaTypes: Record<string, string> = {
@@ -43,6 +46,22 @@ function concrete(value: string, label: string): string {
   return value.trim();
 }
 
+function emotion(value?: EmotionTag | null) {
+  if (value != null && (typeof value !== 'string' || !Object.hasOwn(emotionLabels, value))) invalid('请选择有效的拖延原因。');
+  return value ?? null;
+}
+
+function confidence(value?: number | null) {
+  if (value != null && (!Number.isInteger(value) || value < 0 || value > 100)) invalid('立据把握度须为 0 到 100 的整数。');
+  return value ?? null;
+}
+
+function stopCondition(value?: string | null) {
+  if (value == null) return null;
+  if (typeof value !== 'string') invalid('止损触发线须为文字。');
+  return value.trim() ? concrete(value, '止损触发线') : null;
+}
+
 function ymd(date: Date): string {
   return [date.getFullYear().toString().padStart(4, '0'), String(date.getMonth() + 1).padStart(2, '0'),
     String(date.getDate()).padStart(2, '0')].join('-');
@@ -71,6 +90,7 @@ function newItem(input: CreateItemInput, now: Date, originMediaUrl: string | nul
     id: randomUUID(), category: input.category, isSample: false, title: required(input.title, '标题'),
     originQuote: required(input.originQuote, '当年的话'), originDate: input.originDate,
     originDatePrecision: precision, originMediaUrl, status: 'drifting', slotIndex: null,
+    emotionTag: emotion(input.emotionTag), confidencePercent: null, killCriteria: null, milestones: [],
     firstStepAction: null, presentNote: null, presentDate: null, presentMediaUrl: null,
     killList: null, fearTruth: null, falsifiableMilestone: null, reviewDueDate: null,
     releaseNote: null, releasedAt: null, sealedAt: null, sealHash: null,
@@ -156,7 +176,8 @@ export class RemainderStore {
 
   private saveItem(item: StoredItem, checkBudget = true) {
     const doc = { ...item, originMediaUrl: item.originMediaUrl?.slice(mediaPrefix.length) ?? null,
-      presentMediaUrl: item.presentMediaUrl?.slice(mediaPrefix.length) ?? null };
+      presentMediaUrl: item.presentMediaUrl?.slice(mediaPrefix.length) ?? null,
+      milestones: item.milestones.map(m => ({ ...m, mediaUrl: m.mediaUrl?.slice(mediaPrefix.length) ?? null })) };
     this.db.prepare('INSERT INTO items VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
       .run(item.id, JSON.stringify(doc));
     if (checkBudget) this.assertLedgerJsonBudget();
@@ -167,6 +188,12 @@ export class RemainderStore {
       const item: StoredItem = JSON.parse(String(row.doc));
       if (item.originMediaUrl) item.originMediaUrl = mediaPrefix + item.originMediaUrl;
       if (item.presentMediaUrl) item.presentMediaUrl = mediaPrefix + item.presentMediaUrl;
+      item.emotionTag ??= null;
+      item.confidencePercent ??= null;
+      item.killCriteria ??= null;
+      item.milestones = Array.isArray(item.milestones) ? item.milestones.map(m => ({
+        ...m, mediaUrl: m.mediaUrl ? mediaPrefix + m.mediaUrl : null,
+      })) : [];
       return item;
     });
   }
@@ -205,16 +232,14 @@ export class RemainderStore {
   }
 
   private enforceMediaQuota(incomingFilename: string, incomingBytes: number, excludeUrls: Array<string | null> = []) {
-    const activeFiles = referencedMedia(this.items());
+    const items = this.items();
+    const activeFiles = referencedMedia(items);
     for (const ex of excludeUrls) {
       if (ex && ex.startsWith(mediaPrefix)) {
         const name = ex.slice(mediaPrefix.length);
         // Only subtract if no other field still references it
         let count = 0;
-        for (const it of this.items()) {
-          if (it.originMediaUrl === ex) count++;
-          if (it.presentMediaUrl === ex) count++;
-        }
+        for (const it of items) for (const url of mediaUrls(it)) if (url === ex) count++;
         if (count <= 1) activeFiles.delete(name);
       }
     }
@@ -254,10 +279,47 @@ export class RemainderStore {
   }
 
   createItem(input: CreateItemInput) {
-    this.transaction(() => {
-      const item = newItem(input, this.clock(), null);
-      if (input.originMediaDataUrl != null) item.originMediaUrl = this.writeMedia(decodeMedia(input.originMediaDataUrl));
-      this.saveItem(item);
+    this.transaction(() => this.create(input));
+  }
+
+  createAndSlot(input: CreateAndSlotInput) {
+    this.transaction(() => this.create(input, input));
+  }
+
+  private create(input: CreateItemInput, slot?: SlotItemInput) {
+    const now = this.clock();
+    const item = newItem(input, now, null);
+    if (slot) this.claimSlot(item, slot, now, this.items());
+    const image = input.originMediaDataUrl == null ? null : decodeMedia(input.originMediaDataUrl);
+    if (image) {
+      this.enforceMediaQuota(image.filename, image.bytes.length);
+      item.originMediaUrl = mediaPrefix + image.filename;
+    }
+    this.saveItem(item);
+    if (image) this.writeMedia(image, false);
+  }
+
+  updateDraft(id: string, input: UpdateDraftInput) {
+    this.change(id, {}, (item, now) => {
+      if (item.sealHash !== null) immutable();
+      if (item.status !== 'drifting' || item.presentDate !== null) {
+        throw new LedgerError(409, 'ITEM_LOCKED', '已迈出第一步、已占名额或已放下的记录不能修改原始底稿。');
+      }
+      if (input.category !== undefined) {
+        if (!categories.includes(input.category)) invalid('请选择有效的分类。');
+        item.category = input.category;
+      }
+      if (input.title !== undefined) item.title = required(input.title, '标题');
+      if (input.originDate !== undefined) {
+        item.originDatePrecision = parseOriginDateAndElapsed(input.originDate, ymd(now)).precision;
+        item.originDate = input.originDate;
+      }
+      if (input.originQuote !== undefined) item.originQuote = required(input.originQuote, '当年的话');
+      if (input.emotionTag !== undefined) item.emotionTag = emotion(input.emotionTag);
+      if (input.originMediaDataUrl !== undefined) {
+        item.originMediaUrl = input.originMediaDataUrl === null ? null
+          : this.writeMedia(decodeMedia(input.originMediaDataUrl), true, [item.originMediaUrl]);
+      }
     });
   }
 
@@ -283,6 +345,10 @@ export class RemainderStore {
   spark(id: string, input: SparkItemInput) {
     this.change(id, input, (item, now) => {
       if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再续写破冰行动。');
+      if (input.emotionTag !== undefined) {
+        const tag = emotion(input.emotionTag);
+        if (!item.sealHash) item.emotionTag = tag;
+      }
       if (input.firstStepAction !== undefined || !item.firstStepAction) {
         item.firstStepAction = concrete(input.firstStepAction ?? '', '第一步');
       }
@@ -311,32 +377,49 @@ export class RemainderStore {
   }
 
   slot(id: string, input: SlotItemInput) {
-    this.change(id, input, (item, now, items) => {
-      if (item.sealHash) immutable();
-      if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再占用席位。');
-      if (!Array.isArray(input.acknowledgedRuleIds)
-          || this.rules().some(rule => !input.acknowledgedRuleIds.includes(rule.id))) {
-        throw new LedgerError(422, 'RULES_NOT_ACKNOWLEDGED', '铸入席位前，请逐条确认当前的防自欺规则。');
-      }
-      if (input.sealNow !== undefined && typeof input.sealNow !== 'boolean') invalid('封印选项无效。');
-      const used = new Set(items.filter(i => i.id !== id && i.status === 'slotted').map(i => i.slotIndex));
-      const { totalOpusSlots, freeSlots } = computeQuota(this.profile(), used.size);
-      if (!freeSlots) throw new LedgerError(409, 'NO_FREE_SLOTS', '席位已满，请先释放一个席位。');
-      let slot = input.slotIndex;
-      if (slot === undefined) {
-        slot = 1;
-        while (used.has(slot)) slot++;
-      }
-      if (!Number.isSafeInteger(slot) || slot < 1 || slot > totalOpusSlots) invalid('席位编号超出范围。', 'INVALID_SLOT');
-      if (used.has(slot)) throw new LedgerError(409, 'SLOT_TAKEN', '这个席位已被占用。');
-      item.firstStepAction = concrete(input.firstStepAction, '第一步');
-      item.killList = concrete(input.killList, '放弃清单');
-      item.fearTruth = concrete(input.fearTruth, '真正的恐惧');
-      item.falsifiableMilestone = concrete(input.falsifiableMilestone, '证伪标准');
-      item.reviewDueDate = fullDate(input.reviewDueDate);
-      item.slotIndex = slot;
-      item.status = 'slotted';
-      if (input.sealNow) seal(item, now.toISOString());
+    this.change(id, input, (item, now, items) => this.claimSlot(item, input, now, items));
+  }
+
+  private claimSlot(item: StoredItem, input: SlotItemInput, now: Date, items: StoredItem[]) {
+    if (item.sealHash) immutable();
+    if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再占用席位。');
+    if (!Array.isArray(input.acknowledgedRuleIds)
+        || this.rules().some(rule => !input.acknowledgedRuleIds.includes(rule.id))) {
+      throw new LedgerError(422, 'RULES_NOT_ACKNOWLEDGED', '铸入席位前，请逐条确认当前的防自欺规则。');
+    }
+    if (input.sealNow !== undefined && typeof input.sealNow !== 'boolean') invalid('封印选项无效。');
+    const used = new Set(items.filter(i => i.id !== item.id && i.status === 'slotted').map(i => i.slotIndex));
+    const { totalOpusSlots, freeSlots } = computeQuota(this.profile(), used.size);
+    if (!freeSlots) throw new LedgerError(409, 'NO_FREE_SLOTS', '席位已满，请先释放一个席位。');
+    let slot = input.slotIndex;
+    if (slot === undefined) {
+      slot = 1;
+      while (used.has(slot)) slot++;
+    }
+    if (!Number.isSafeInteger(slot) || slot < 1 || slot > totalOpusSlots) invalid('席位编号超出范围。', 'INVALID_SLOT');
+    if (used.has(slot)) throw new LedgerError(409, 'SLOT_TAKEN', '这个席位已被占用。');
+    item.firstStepAction = concrete(input.firstStepAction, '第一步');
+    item.killList = concrete(input.killList, '放弃清单');
+    item.fearTruth = concrete(input.fearTruth, '真正的恐惧');
+    item.falsifiableMilestone = concrete(input.falsifiableMilestone, '证伪标准');
+    item.reviewDueDate = fullDate(input.reviewDueDate);
+    item.confidencePercent = confidence(input.confidencePercent);
+    item.killCriteria = stopCondition(input.killCriteria);
+    item.slotIndex = slot;
+    item.status = 'slotted';
+    if (input.sealNow) seal(item, now.toISOString());
+  }
+
+  addMilestone(id: string, input: CreateMilestoneInput) {
+    this.change(id, {}, (item, now) => {
+      if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已放下的记录不能再追加阶段进展。');
+      if (item.status === 'drifting') throw new LedgerError(409, 'NOT_STARTED', '请先迈出第一步或占入名额，再记录后续阶段进展。');
+      const note = required(input.note, '阶段进展说明');
+      const today = ymd(now);
+      const date = input.date === undefined ? today : fullDate(input.date, today);
+      parseOriginDateAndElapsed(item.originDate, date);
+      const mediaUrl = input.mediaDataUrl == null ? null : this.writeMedia(decodeMedia(input.mediaDataUrl));
+      item.milestones.push({ id: randomUUID(), date, note, mediaUrl, createdAt: now.toISOString() });
     });
   }
 
@@ -389,6 +472,16 @@ export class RemainderStore {
       "DELETE FROM rules WHERE json_extract(doc,'$.isSample') = 1;"));
   }
 
+  buildSingleMarkdown(): string {
+    return singleMarkdown(this.getState());
+  }
+
+  exportMarkdownFolder(exportBaseDir: string): MarkdownExportResult {
+    const state = this.getState();
+    return writeMarkdownFolder(exportBaseDir, this.clock(), state, referencedMedia(state.items),
+      filename => this.readMedia(filename).bytes);
+  }
+
   exportBackup(): BackupBundle {
     return this.transaction(() => {
       const items = this.items();
@@ -406,9 +499,15 @@ export class RemainderStore {
   importBackup(bundle: BackupBundle) {
     const { bundleHash, ...payload } = bundle;
     check(bundle.schemaVersion === 1 && bundleHash === sha256(canonicalJson(payload)), '备份版本或整体指纹不匹配。');
-    const { profile, rules, items, mediaBlobs } = bundle;
+    const { profile, rules, mediaBlobs } = bundle;
     check(isRecord(profile) && timestamp(profile.updatedAt) && timestamp(bundle.exportedAt)
-      && Array.isArray(items) && Array.isArray(rules) && isRecord(mediaBlobs));
+      && Array.isArray(bundle.items) && Array.isArray(rules) && isRecord(mediaBlobs));
+    // Older v1 bundles signed the exact object without these optional fields.
+    const items = bundle.items.map(item => {
+      check(isRecord(item));
+      return { ...item, emotionTag: item.emotionTag ?? null, confidencePercent: item.confidencePercent ?? null,
+        killCriteria: item.killCriteria ?? null, milestones: item.milestones === undefined ? [] : item.milestones };
+    });
     const today = ymd(this.clock());
     const ids = new Set<string>();
     for (const rule of rules) {
@@ -440,14 +539,11 @@ export class RemainderStore {
       for (const existing of this.items()) {
         if (existing.isSample) continue;
         const replacement = incoming.get(existing.id);
-        if (existing.presentDate !== null) {
-          if (!replacement || replacement.isSample || replacement.presentDate !== existing.presentDate) {
-            immutable();
-          }
-        }
-        const isProtected = Boolean(existing.sealHash) || existing.status === 'released';
-        if (!isProtected) continue;
+        if (!existing.sealHash && existing.presentDate === null && existing.status !== 'released') continue;
         if (!replacement || replacement.isSample) immutable();
+        if (existing.presentDate !== null && replacement.presentDate !== existing.presentDate) immutable();
+        if (replacement.milestones.length < existing.milestones.length ||
+            existing.milestones.some((m, k) => canonicalJson(m) !== canonicalJson(replacement.milestones[k]))) immutable();
         if (existing.sealHash && replacement.sealHash !== existing.sealHash) immutable();
         if (existing.status === 'released') {
           const stripMutable = (it: StoredItem) => ({ ...it, verdicts: undefined, updatedAt: undefined });
@@ -521,10 +617,14 @@ export class RemainderStore {
   }
 }
 
+function mediaUrls(item: StoredItem) {
+  return [item.originMediaUrl, item.presentMediaUrl, ...item.milestones.map(m => m.mediaUrl)];
+}
+
 function referencedMedia(items: StoredItem[]) {
   const files = new Set<string>();
   for (const item of items) {
-    for (const url of [item.originMediaUrl, item.presentMediaUrl]) {
+    for (const url of mediaUrls(item)) {
       if (url === null) continue;
       check(typeof url === 'string' && url.startsWith(mediaPrefix) && mediaName.test(url.slice(mediaPrefix.length)));
       files.add(url.slice(mediaPrefix.length));
@@ -556,6 +656,16 @@ function validateStoredItem(item: StoredItem, today: string, ids: Set<string>) {
     && ['drifting', 'sparked', 'slotted', 'released'].includes(item.status) && Array.isArray(item.verdicts));
   uniqueId(item.id, ids);
   check(parseOriginDateAndElapsed(item.originDate, today).precision === item.originDatePrecision);
+  emotion(item.emotionTag);
+  confidence(item.confidencePercent);
+  check(stopCondition(item.killCriteria) === item.killCriteria);
+  check(Array.isArray(item.milestones) && (item.status !== 'drifting' || !item.milestones.length));
+  for (const m of item.milestones) {
+    check(isRecord(m) && nonempty(m.note) && timestamp(m.createdAt));
+    uniqueId(m.id, ids);
+    fullDate(m.date, today);
+    parseOriginDateAndElapsed(item.originDate, m.date);
+  }
   const commitment = [item.killList, item.fearTruth, item.falsifiableMilestone, item.reviewDueDate];
   check([...commitment, item.firstStepAction, item.presentNote, item.releaseNote].every(v => v === null || nonempty(v)));
   if (item.presentDate !== null) {

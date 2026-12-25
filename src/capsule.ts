@@ -1,5 +1,6 @@
 ﻿import type { LedgerStateResponse } from './types.ts';
 import { canonicalJson, sealPayload, sha256, verdictPayload } from './engine.ts';
+import { emotionLabels, outcomeLabels, statusLabels } from './labels.ts';
 
 function fingerprints(items: LedgerStateResponse['items']) {
   return items.filter(i => i.sealHash !== null).map(i => ({
@@ -9,7 +10,7 @@ function fingerprints(items: LedgerStateResponse['items']) {
 
 export function buildPortableCapsuleHtml(state: LedgerStateResponse, inlineMedia: (filename: string) => string): string {
   const payload = JSON.stringify(state, (key, value) => {
-    if ((key === 'originMediaUrl' || key === 'presentMediaUrl') && value !== null) {
+    if ((key === 'originMediaUrl' || key === 'presentMediaUrl' || key === 'mediaUrl') && value !== null) {
       return inlineMedia(value.slice('/api/media/'.length));
     }
     return value;
@@ -18,19 +19,24 @@ export function buildPortableCapsuleHtml(state: LedgerStateResponse, inlineMedia
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>余生账本 · 离线时间胶囊</title>
+<title>剩下的额度 · 离线网页存档</title>
 <style>
-*{box-sizing:border-box}body{margin:auto;max-width:1080px;padding:5vw;color:#302d25;background:#f6f2e8;font:17px/1.75 Georgia,'Songti SC',serif}
-header,article,footer{padding:2em 0;border-top:1px solid #aaa28d}h1,h2,p{margin:0 0 .6em}h1{font-size:clamp(2em,6vw,4.6em);line-height:1.2}
-small,output,code{font:14px/1.6 monospace;color:#77583e}small{letter-spacing:.1em}p,code,h2{white-space:pre-wrap;overflow-wrap:anywhere}
-nav,#slots{display:flex;flex-wrap:wrap;gap:8px;margin:1.3em 0}button{font:inherit;padding:.35em .8em;background:none;color:inherit;border:1px solid #94866d;cursor:pointer}
-button[aria-pressed=true],button:hover,.taken{background:#304d43;color:#fff}#slots span{width:3.1em;height:4.5em;border:1px solid #94866d;padding:.35em;font-size:14px;text-align:center}
-figure{margin:1em 0;max-width:760px}.pair{position:relative;aspect-ratio:8/5;background:#e1dbce}.pair img{position:absolute;width:100%;height:100%;object-fit:contain;background:#e1dbce}
-input{width:100%;accent-color:#304d43}output{display:block;margin-top:1em}b{color:#77583e}blockquote{border-left:2px solid #94866d;margin:1em 0;padding-left:1em;white-space:pre-wrap;overflow-wrap:anywhere}
+*{box-sizing:border-box}body{margin:0;color:#0F1828;background:#EEF1F5;font:16px/1.8 system-ui,sans-serif;overflow-wrap:anywhere}
+nav,main,footer{width:min(92%,960px);margin:1.6rem auto}header{padding:clamp(24px,5vw,60px) max(4%,(100% - 960px)/2);background:#0F1828;color:#F9FAFC;border-bottom:3px solid #A67C2E}
+article,footer{padding:clamp(18px,4vw,42px);background:#F9FAFC;border:1px solid #d5dce6;margin-bottom:1.5rem}
+h1,h2,h3{font-family:Georgia,'Songti SC',serif;line-height:1.4}h1,h2,p{margin:0 0 .6em}h1{font-size:clamp(1.7rem,4vw,3.1rem)}
+small,output,code{font:14px/1.65 monospace;color:#526177}small{letter-spacing:.06em}p,h2,h3,blockquote{white-space:pre-wrap}
+header small,header output{color:#D4A953}nav,#slots{display:flex;flex-wrap:wrap;gap:8px}#slots{margin:1.3em 0}
+button{font:inherit;padding:.35em .8em;background:transparent;color:inherit;border:1px solid #A67C2E;cursor:pointer}
+button[aria-pressed=true],nav button:hover{background:#0F1828;color:#F9FAFC}#verify:hover,.taken{background:#D4A953;color:#0F1828}
+#slots span{min-width:2.6em;border:1px solid #A67C2E;padding:.35em;font:14px/1.8 monospace;text-align:center}
+figure{margin:1em 0;max-width:760px}.pair{position:relative;aspect-ratio:8/5}.pair img{position:absolute;width:100%;height:100%;object-fit:contain;background:#EEF1F5}
+.progress{display:block;max-width:100%;max-height:440px;margin:.7em 0 1.5em}input{width:100%;accent-color:#A67C2E}
+output,code{display:block;margin-top:1em}code{color:#B4322A}b{color:#495871}blockquote{border-left:2px solid #A67C2E;margin:1em 0;padding-left:1em}
 </style></head><body>
-<header><small id="date"></small><h1>余生账本</h1><p id="quota"></p><div id="slots"></div>
+<header><small id="date"></small><h1>剩下的额度 · 离线网页存档</h1><p id="quota"></p><div id="slots"></div>
 <button id="verify">校验全部 SHA-256 封印指纹</button><output id="result" aria-live="polite">可离线核对承诺和裁决链。请另存可信的原始指纹以核对来源。</output></header>
-<nav aria-label="筛选记录"></nav><main></main><footer><h2>防自欺规则</h2></footer>
+<nav aria-label="筛选记录"></nav><main></main><footer><h2>我的拖延自查表</h2></footer>
 <script type="application/json" id="ledger">${payload}</script>
 <script>
 'use strict';
@@ -48,8 +54,8 @@ function add(parent,tag,text){
   parent.append(node);
   return node;
 }
-$('#date').textContent='REMAINDER  /  离线存档  /  '+state.serverToday;
-$('#quota').textContent='未来 '+state.profile.horizonYears+' 年，每日自主时间 '+q.sovereignHoursPerDay.toFixed(2)+' 小时，共 '+q.totalSovereignBlocks+' 个时间块。已占 '+q.occupiedSlots+' 席，余 '+q.freeSlots+' 席。';
+$('#date').textContent='存档日期  /  '+state.serverToday;
+$('#quota').textContent='未来 '+state.profile.horizonYears+' 年，每天可自主安排 '+q.sovereignHoursPerDay.toFixed(2)+' 小时，共 '+q.totalSovereignBlocks+' 个时间块。大事名额已占 '+q.occupiedSlots+' 个，剩余 '+q.freeSlots+' 个。';
 const occupied=new Map(items.filter(i=>i.status==='slotted').map(i=>[i.slotIndex,i]));
 function slot(n){
   const block=add($('#slots'),'span',String(n).padStart(2,'0'));
@@ -57,11 +63,12 @@ function slot(n){
 }
 for(let n=1;n<=Math.min(q.totalOpusSlots,500);n++)slot(n);
 if(q.totalOpusSlots>500){
-  add($('#slots'),'small','… 另列出 500 号以后的已占席位');
+  add($('#slots'),'small','… 另列出 500 号以后的已占名额');
   for(const n of occupied.keys())if(n>500)slot(n);
 }
-const labels={all:'全部',slotted:'铸入席位',sparked:'跨时空显影',drifting:'悬置改天',released:'已释怀'};
-const outcomes={fulfilled:'兑现',pivoted:'转向',honest_miss:'未达成'};
+const labels=${JSON.stringify({ all: '全部', ...statusLabels })};
+const outcomes=${JSON.stringify(outcomeLabels)};
+const emotions=${JSON.stringify(emotionLabels)};
 function diptych(parent,i){
   if(!i.originMediaUrl&&!i.presentMediaUrl)return;
   const fig=add(parent,'figure'),pair=add(fig,'div');pair.className='pair';
@@ -85,10 +92,19 @@ function render(filter){
     const a=add(main,'article');
     add(a,'small',(i.isSample?'示例 · ':'')+labels[i.status]+(i.slotIndex?' #'+i.slotIndex:'')+'  /  '+i.originDate+'  /  '+(i.isApproximateElapsed?'约 ':'')+i.elapsedDays+' 天');
     add(a,'h2',i.title);add(a,'blockquote',i.originQuote);diptych(a,i);
-    for(const [label,value] of [['第一步',i.firstStepAction],['现实记录 '+(i.presentDate||''),i.presentNote],['放弃',i.killList],['恐惧',i.fearTruth],['证伪标准',i.falsifiableMilestone],['复盘日',i.reviewDueDate],['释怀',i.releaseNote]]){
+    for(const [label,value] of [['拖延原因',emotions[i.emotionTag]],['第一步行动',i.firstStepAction],
+      ['现在记录',[i.presentDate,i.presentNote].filter(Boolean).join(' · ')],['为了做它放弃',i.killList],
+      ['心里害怕的事',i.fearTruth],['验收标准',i.falsifiableMilestone],['止损触发线',i.killCriteria],
+      ['立据把握度',i.confidencePercent==null?null:i.confidencePercent+'%'],['验收日',i.reviewDueDate],['放下理由',i.releaseNote]]){
       if(value){const p=add(a,'p');add(p,'b',label+'　');p.append(value)}
     }
     if(i.sealHash)add(a,'code','SHA-256 '+i.sealHash);
+    if(i.milestones.length)add(a,'h3','阶段进展时间轴');
+    for(const m of [...i.milestones].sort((x,y)=>x.date.localeCompare(y.date))){
+      const p=add(a,'p');add(p,'b',m.date+'　');p.append(m.note);
+      if(m.mediaUrl){const img=add(a,'img');img.className='progress';img.alt=m.date+' 阶段进展';img.src=m.mediaUrl}
+    }
+    if(i.verdicts.length)add(a,'h3','裁决记录');
     for(const v of i.verdicts){add(a,'p',v.createdAt.slice(0,10)+' · '+outcomes[v.outcome]+'　'+v.reflection);add(a,'code',v.entryHash)}
   }
   if(!main.childElementCount)add(main,'p','此处还没有记录。');

@@ -94,14 +94,17 @@ export function canonicalJson(value: unknown): string {
 }
 
 type Commitment = Pick<RemainderItem, 'id' | 'title' | 'originDate' | 'originQuote' | 'firstStepAction'
-  | 'killList' | 'fearTruth' | 'falsifiableMilestone' | 'reviewDueDate' | 'sealedAt'>;
+  | 'killList' | 'fearTruth' | 'falsifiableMilestone' | 'reviewDueDate' | 'sealedAt'>
+  & Partial<Pick<RemainderItem, 'confidencePercent' | 'killCriteria'>>;
 type Verdict = Pick<VerdictEntry, 'itemId' | 'createdAt' | 'outcome' | 'reflection' | 'prevHash'>;
 
 export function sealPayload(item: Commitment) {
   const { id, title, originDate, originQuote, firstStepAction, killList, fearTruth,
     falsifiableMilestone, reviewDueDate, sealedAt } = item;
   return { id, title, originDate, originQuote, firstStepAction, killList, fearTruth,
-    falsifiableMilestone, reviewDueDate, sealedAt };
+    falsifiableMilestone, reviewDueDate, sealedAt,
+    ...(item.confidencePercent != null ? { confidencePercent: item.confidencePercent } : {}),
+    ...(item.killCriteria != null ? { killCriteria: item.killCriteria } : {}) };
 }
 
 export function verdictPayload(entry: Verdict) {
