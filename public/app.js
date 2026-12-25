@@ -687,7 +687,7 @@ function renderSlotPickerDrawer() {
               <input name="enableConfidence" type="checkbox" class="enable-conf-chk" />
               <span>记录此刻把握度：<span class="mono-num conf-val-out">60%</span></span>
             </label>
-            <input name="confidencePercent" type="range" min="10" max="90" step="5" value="60" class="conf-slider-live" />
+            <input name="confidencePercent" type="range" min="0" max="100" step="1" value="60" class="conf-slider-live" />
           </div>
           <div class="field-group" style="margin-bottom:0;">
             <label>止损触发线（留空则不设）</label>
@@ -969,7 +969,7 @@ function buildWorkbenchHtml(item) {
                   <input name="enableConfidence" type="checkbox" class="enable-conf-chk" ${item.confidencePercent != null ? 'checked' : ''} />
                   <span>记录此刻把握度：<span class="mono-num conf-val-out">${item.confidencePercent ?? 60}%</span></span>
                 </label>
-                <input name="confidencePercent" type="range" min="10" max="90" step="5" value="${item.confidencePercent ?? 60}" class="conf-slider-live" />
+                <input name="confidencePercent" type="range" min="0" max="100" step="1" value="${item.confidencePercent ?? 60}" class="conf-slider-live" />
               </div>
               <div class="field-group" style="margin-bottom:0;">
                 <label>止损触发线（留空则不设）</label>
@@ -1125,8 +1125,17 @@ function buildDiptychHtml(item) {
 
 function renderLedger(items) {
   const sampleBanner = document.getElementById('sample-banner');
-  const hasSamples = items.some((it) => it.isSample) || (appState?.rules || []).some((r) => r.isSample);
+  const sampleItemCount = items.filter((it) => it.isSample).length;
+  const sampleRuleCount = (appState?.rules || []).filter((r) => r.isSample).length;
+  const hasSamples = sampleItemCount > 0 || sampleRuleCount > 0;
   sampleBanner.classList.toggle('hidden', !hasSamples);
+  const sampleTextEl = document.getElementById('sample-banner-text');
+  if (sampleTextEl && hasSamples) {
+    sampleTextEl.innerHTML =
+      sampleItemCount > 0
+        ? `<strong>下面有 ${sampleItemCount} 条帮你熟悉玩法的示例</strong>（修改或立字据后会自动转为你的个人记录，不会被清空）。准备好时可点右侧一键清空其余示例。`
+        : `<strong>「我的拖延自查表」中还有 ${sampleRuleCount} 条默认示例规则</strong>，你可以保留使用或点右侧清空。`;
+  }
 
   const driftingItems = items.filter((it) => it.status === 'drifting');
   const driftingTotalDays = driftingItems.reduce((sum, it) => sum + (it.elapsedDays || 0), 0);

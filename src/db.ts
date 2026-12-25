@@ -149,7 +149,30 @@ export class RemainderStore {
         WHERE json_extract(doc, '$.status') = 'slotted';
       CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
     `);
-    this.transaction(() => this.seedIfEmpty());
+    this.transaction(() => {
+      this.seedIfEmpty();
+      this.migrateModifiedSamples();
+    });
+  }
+
+  private migrateModifiedSamples() {
+    const starterTitles = new Set([
+      '「妈，下次回家教我做那道红烧带鱼」',
+      '从 waste 目录打捞余生第一件真正的主权作品',
+      '那本买了四年一直没翻过第三十页的手稿与旧琴',
+    ]);
+    for (const item of this.items()) {
+      if (!item.isSample) continue;
+      const modified =
+        item.updatedAt !== item.createdAt ||
+        item.verdicts.length > 0 ||
+        item.milestones.length > 0 ||
+        !starterTitles.has(item.title);
+      if (modified) {
+        item.isSample = false;
+        this.saveItem(item, false);
+      }
+    }
   }
 
   close() { this.db.close(); }
@@ -435,7 +458,10 @@ export class RemainderStore {
   }
 
   sealItem(id: string, input: object) {
-    this.change(id, input, (item, now) => seal(item, now.toISOString()));
+    this.change(id, input, (item, now) => {
+      seal(item, now.toISOString());
+      item.isSample = false;
+    });
   }
 
   release(id: string, input: ReleaseItemInput) {
@@ -445,6 +471,7 @@ export class RemainderStore {
       item.releasedAt = now.toISOString();
       item.status = 'released';
       item.slotIndex = null;
+      item.isSample = false;
     });
   }
 
@@ -455,6 +482,7 @@ export class RemainderStore {
       const entry = { id: randomUUID(), itemId: id, createdAt: now.toISOString(), outcome: input.outcome,
         reflection: required(input.reflection, '复盘记录'), prevHash: item.verdicts.at(-1)?.entryHash ?? item.sealHash };
       item.verdicts.push({ ...entry, entryHash: computeVerdictHash(entry) });
+      item.isSample = false;
     });
   }
 

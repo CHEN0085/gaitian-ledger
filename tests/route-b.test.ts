@@ -428,19 +428,33 @@ test('review regressions: unsealed milestone restore guard, sample ownership pro
   await f1.reject('/api/import/backup', beforeMs, 409, 'SEAL_IMMUTABLE');
   assert.equal((await f1.state()).items[0].milestones.length, 1);
 
-  // 2. Editing or slotting a sample promotes it to personal record immune to DELETE /api/samples
+  // 2. Editing, slotting, releasing, adding verdicts, or reopening legacy modified samples promotes to personal record
   const root2 = tempDir(t);
-  const s2 = new RemainderStore(join(root2, 'data'), clock);
+  let s2 = new RemainderStore(join(root2, 'data'), clock);
   try {
-    const [kin, , selfSample] = s2.getState().items;
+    const [kin, opusSample, selfSample] = s2.getState().items;
     const ruleIds = s2.getState().rules.map(r => r.id);
     s2.updateDraft(kin.id, { title: '我改成自己的真实家庭约定' });
-    s2.slot(selfSample.id, { ...slot, acknowledgedRuleIds: ruleIds, slotIndex: 2 });
+    s2.verdict(opusSample.id, { outcome: 'fulfilled', reflection: '亲自复盘后转为个人记录' });
+    s2.release(selfSample.id, { releaseNote: '写下真实告别理由后转为个人记录' });
     s2.deleteSamples();
     const surviving = s2.getState().items.map(i => i.id);
     assert.ok(surviving.includes(kin.id), 'Edited sample must survive DELETE /api/samples');
-    assert.ok(surviving.includes(selfSample.id), 'Slotted sample must survive DELETE /api/samples');
-    assert.equal(surviving.length, 2);
+    assert.ok(surviving.includes(opusSample.id), 'Verdict-updated sample must survive DELETE /api/samples');
+    assert.ok(surviving.includes(selfSample.id), 'Released sample must survive DELETE /api/samples');
+    assert.equal(surviving.length, 3);
+
+    // Simulate a legacy DB row where a sample had updatedAt !== createdAt while isSample remained true
+    const rawDb = new DatabaseSync(join(root2, 'data', 'remainder.db'));
+    const legacyDoc = JSON.parse(String(rawDb.prepare('SELECT doc FROM items WHERE id = ?').get(kin.id)!.doc));
+    legacyDoc.isSample = true;
+    legacyDoc.updatedAt = '2026-12-26T00:00:00.000Z';
+    rawDb.prepare('UPDATE items SET doc = ? WHERE id = ?').run(JSON.stringify(legacyDoc), kin.id);
+    rawDb.close();
+    s2.close();
+    s2 = new RemainderStore(join(root2, 'data'), clock);
+    s2.deleteSamples();
+    assert.ok(s2.getState().items.some(i => i.id === kin.id), 'Legacy modified sample must auto-promote on open');
   } finally { s2.close(); }
 
   // 3. Near-16 MiB v1 backup without new default fields imports cleanly without LEDGER_QUOTA_EXCEEDED
@@ -532,4 +546,26 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   );
   const dueHtml = String(getEl('due-reminder-banner').innerHTML);
   assert.ok(dueHtml.includes('data-mode="slot"') && dueHtml.includes('去完善并锁定字据'));
+
+  // Slot workbench preserves extreme 0% and non-multiple-of-5 (73%) confidence values with min="0" max="100" step="1"
+  vm.runInContext(
+    `appState = { serverToday: '2026-12-25', computation: { totalOpusSlots: 17 }, rules: [] }; activeWorkbench = { itemId: 'c0', mode: 'slot' };`,
+    ctx
+  );
+  const wbZero = String(
+    vm.runInContext(
+      `buildWorkbenchHtml({ id: 'c0', status: 'slotted', sealHash: null, slotIndex: 2, confidencePercent: 0, reviewDueDate: '2027-01-08' })`,
+      ctx
+    )
+  );
+  assert.ok(wbZero.includes('min="0" max="100" step="1" value="0"'));
+  assert.ok(wbZero.includes('enable-conf-chk" checked'));
+  const wb73 = String(
+    vm.runInContext(
+      `buildWorkbenchHtml({ id: 'c0', status: 'slotted', sealHash: null, slotIndex: 2, confidencePercent: 73, reviewDueDate: '2027-01-08' })`,
+      ctx
+    )
+  );
+  assert.ok(wb73.includes('value="73"'));
+  assert.ok(!code.includes('detailsOpen && rawConf'), 'Confidence submission must be decoupled from <details>.open');
 });
