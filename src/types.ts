@@ -6,6 +6,13 @@ export type ItemStatus = 'drifting' | 'sparked' | 'slotted' | 'released';
 
 export type VerdictOutcome = 'fulfilled' | 'pivoted' | 'honest_miss';
 
+export type EmotionTag =
+  | 'perfectionism'
+  | 'overwhelm'
+  | 'awkwardness'
+  | 'waiting_perfect_time'
+  | 'low_energy';
+
 export interface QuotaProfile {
   horizonYears: number;
   sleepAndSurvivalHoursPerDay: number;
@@ -38,6 +45,14 @@ export interface VerdictEntry {
   entryHash: string;
 }
 
+export interface MilestoneEntry {
+  id: string;
+  date: string;
+  note: string;
+  mediaUrl: string | null;
+  createdAt: string;
+}
+
 export interface RemainderItem {
   id: string;
   isSample: boolean;
@@ -47,6 +62,7 @@ export interface RemainderItem {
   originDatePrecision: DatePrecision;
   originQuote: string;
   originMediaUrl: string | null;
+  emotionTag: EmotionTag | null;
   status: ItemStatus;
   slotIndex: number | null;
   firstStepAction: string | null;
@@ -57,6 +73,8 @@ export interface RemainderItem {
   fearTruth: string | null;
   falsifiableMilestone: string | null;
   reviewDueDate: string | null;
+  confidencePercent: number | null;
+  killCriteria: string | null;
   releaseNote: string | null;
   releasedAt: string | null;
   sealHash: string | null;
@@ -66,6 +84,7 @@ export interface RemainderItem {
   elapsedDays: number;
   isApproximateElapsed: boolean;
   verdicts: VerdictEntry[];
+  milestones: MilestoneEntry[];
 }
 
 export interface AntiDeceptionRule {
@@ -96,6 +115,16 @@ export interface CreateItemInput {
   title: string;
   originDate: string;
   originQuote: string;
+  emotionTag?: EmotionTag | null;
+  originMediaDataUrl?: string | null;
+}
+
+export interface UpdateDraftInput {
+  category?: ItemCategory;
+  title?: string;
+  originDate?: string;
+  originQuote?: string;
+  emotionTag?: EmotionTag | null;
   originMediaDataUrl?: string | null;
 }
 
@@ -104,6 +133,7 @@ export interface SparkItemInput {
   presentNote?: string | null;
   presentDate?: string;
   presentMediaDataUrl?: string | null;
+  emotionTag?: EmotionTag | null;
 }
 
 export interface SlotItemInput {
@@ -113,8 +143,18 @@ export interface SlotItemInput {
   fearTruth: string;
   falsifiableMilestone: string;
   reviewDueDate: string;
+  confidencePercent?: number | null;
+  killCriteria?: string | null;
   acknowledgedRuleIds: string[];
   sealNow?: boolean;
+}
+
+export interface CreateAndSlotInput extends CreateItemInput, SlotItemInput {}
+
+export interface CreateMilestoneInput {
+  date?: string;
+  note: string;
+  mediaDataUrl?: string | null;
 }
 
 export interface ReleaseItemInput {
@@ -130,6 +170,12 @@ export interface CreateRuleInput {
   excusePattern: string;
   redFlagSignal: string;
   hardInterceptor: string;
+}
+
+export interface MarkdownExportResult {
+  exportDir: string;
+  fileCount: number;
+  files: string[];
 }
 
 export interface BackupBundle {
