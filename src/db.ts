@@ -20,6 +20,7 @@ const mediaPrefix = '/api/media/';
 const mediaName = /^([a-f0-9]{64})\.(png|jpg|webp|gif|svg)$/;
 const MAX_SINGLE_MEDIA_BYTES = 8 * 1024 * 1024;
 export const MAX_TOTAL_MEDIA_BYTES = 96 * 1024 * 1024;
+export const MAX_LEDGER_JSON_BYTES = 16 * 1024 * 1024;
 const categories = ['kinship', 'opus', 'self', 'bond'];
 const outcomes = ['fulfilled', 'pivoted', 'honest_miss'];
 
@@ -141,11 +142,23 @@ export class RemainderStore {
     return JSON.parse(String(this.db.prepare("SELECT value FROM meta WHERE key='profile'").get()!.value));
   }
 
+  private assertLedgerJsonBudget() {
+    const serialized = JSON.stringify({
+      profile: this.profile(),
+      items: this.items(),
+      rules: this.rules(),
+    });
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_LEDGER_JSON_BYTES) {
+      throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '账本文本总容量超出 16 MB 备份上限，请精简超长文本。');
+    }
+  }
+
   private saveItem(item: StoredItem) {
     const doc = { ...item, originMediaUrl: item.originMediaUrl?.slice(mediaPrefix.length) ?? null,
       presentMediaUrl: item.presentMediaUrl?.slice(mediaPrefix.length) ?? null };
     this.db.prepare('INSERT INTO items VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
       .run(item.id, JSON.stringify(doc));
+    this.assertLedgerJsonBudget();
   }
 
   private items(): StoredItem[] {
@@ -163,6 +176,7 @@ export class RemainderStore {
 
   private saveRule(rule: AntiDeceptionRule) {
     this.db.prepare('INSERT INTO rules VALUES (?, ?)').run(rule.id, JSON.stringify(rule));
+    this.assertLedgerJsonBudget();
   }
 
   getState(): LedgerStateResponse {
@@ -269,16 +283,18 @@ export class RemainderStore {
     this.change(id, input, (item, now) => {
       if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再续写破冰行动。');
       if (input.firstStepAction !== undefined || !item.firstStepAction) {
-        item.firstStepAction = concrete(input.firstStepAction, '第一步');
+        item.firstStepAction = concrete(input.firstStepAction ?? '', '第一步');
       }
       if (input.presentNote !== undefined) {
         item.presentNote = input.presentNote === null ? null : required(input.presentNote, '现实记录');
       }
-      if (input.presentDate === null) {
-        invalid('已记录的行动日期不可清空，请填写完整的年月日。', 'INVALID_DATE');
-      }
-      if (input.presentDate !== undefined) {
-        item.presentDate = fullDate(input.presentDate, ymd(now));
+      if (Object.hasOwn(input, 'presentDate') && input.presentDate !== undefined) {
+        if (typeof input.presentDate !== 'string') invalid('请填写完整的年月日。', 'INVALID_DATE');
+        const nextDate = fullDate(input.presentDate, ymd(now));
+        if (item.presentDate && nextDate !== item.presentDate) {
+          throw new LedgerError(409, 'PRESENT_DATE_LOCKED', '首次破冰日期已固定为 ' + item.presentDate + '，不可改写。');
+        }
+        item.presentDate = nextDate;
       } else if (!item.presentDate) {
         item.presentDate = ymd(now);
       }
@@ -348,9 +364,11 @@ export class RemainderStore {
   }
 
   createRule(input: CreateRuleInput) {
-    this.saveRule({ id: randomUUID(), isSample: false, createdAt: this.clock().toISOString(),
-      excusePattern: required(input.excusePattern, '借口'), redFlagSignal: required(input.redFlagSignal, '危险信号'),
-      hardInterceptor: concrete(input.hardInterceptor, '拦截动作') });
+    this.transaction(() => {
+      this.saveRule({ id: randomUUID(), isSample: false, createdAt: this.clock().toISOString(),
+        excusePattern: required(input.excusePattern, '借口'), redFlagSignal: required(input.redFlagSignal, '危险信号'),
+        hardInterceptor: concrete(input.hardInterceptor, '拦截动作') });
+    });
   }
 
   deleteRecord(table: 'items' | 'rules', id: string) {
@@ -413,17 +431,31 @@ export class RemainderStore {
     if (totalImportedMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
       throw new LedgerError(413, 'MEDIA_QUOTA_EXCEEDED', '备份中的媒体总容量超出 96 MB 上限。');
     }
+    if (Buffer.byteLength(JSON.stringify({ profile, items, rules }), 'utf8') > MAX_LEDGER_JSON_BYTES) {
+      throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '备份中的文本总容量超出 16 MB 上限。');
+    }
     this.transaction(() => {
       const incoming = new Map(items.map(item => [item.id, item]));
       for (const existing of this.items()) {
-        if (!existing.sealHash || existing.isSample) continue;
+        if (existing.isSample) continue;
+        const isProtected = Boolean(existing.sealHash) || existing.status === 'released';
+        if (!isProtected) continue;
         const replacement = incoming.get(existing.id);
-        if (!replacement || replacement.isSample || replacement.sealHash !== existing.sealHash) immutable();
-        if (existing.status === 'released' &&
-            (replacement.status !== 'released' ||
-             replacement.releaseNote !== existing.releaseNote ||
-             replacement.releasedAt !== existing.releasedAt)) {
-          immutable();
+        if (!replacement || replacement.isSample) immutable();
+        if (existing.sealHash && replacement.sealHash !== existing.sealHash) immutable();
+        if (existing.status === 'released') {
+          if (
+            replacement.status !== 'released' ||
+            replacement.releaseNote !== existing.releaseNote ||
+            replacement.releasedAt !== existing.releasedAt ||
+            replacement.firstStepAction !== existing.firstStepAction ||
+            replacement.presentNote !== existing.presentNote ||
+            replacement.presentDate !== existing.presentDate ||
+            replacement.presentMediaUrl !== existing.presentMediaUrl ||
+            replacement.originMediaUrl !== existing.originMediaUrl
+          ) {
+            immutable();
+          }
         }
         if (replacement.verdicts.length < existing.verdicts.length) immutable();
         for (let idx = 0; idx < existing.verdicts.length; idx++) {

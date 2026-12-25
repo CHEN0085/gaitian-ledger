@@ -105,13 +105,36 @@ test('importBackup prevents sealed erasure, sample downgrade, verdict rollback/r
       code: 'SEAL_IMMUTABLE',
     });
 
-    // 4. Sealed release cannot be rolled back to slotted by pre-release snapshot
+    // 4. Sealed release cannot be rolled back to slotted or have presentNote altered by backup
     store.release(id, { releaseNote: '已完成历史使命，正式放下' });
     assert.throws(() => store.importBackup(postVerdictSnapshot), {
       statusCode: 409,
       code: 'SEAL_IMMUTABLE',
     });
+    const releasedSnap = store.exportBackup();
+    const alteredReleased = structuredClone(releasedSnap);
+    alteredReleased.items[0].presentNote = '篡改已释怀条目的回响';
+    assert.throws(() => store.importBackup(rehashBundle(alteredReleased)), {
+      statusCode: 409,
+      code: 'SEAL_IMMUTABLE',
+    });
     assert.equal(store.getState().items[0].status, 'released');
+
+    // 5. Unsealed released item also cannot be rolled back to sparked via earlier backup
+    store.createItem({
+      category: 'self',
+      title: '未封印但已庄重释怀的旧愿',
+      originDate: '2021-01-01',
+      originQuote: '当年的一句念头',
+    });
+    const unsealedId = store.getState().items[1].id;
+    store.spark(unsealedId, { firstStepAction: '今晚20点写下第一页大纲并保存本地' });
+    const sparkedBeforeRelease = store.exportBackup();
+    store.release(unsealedId, { releaseNote: '已经放下，不再回头修改' });
+    assert.throws(() => store.importBackup(sparkedBeforeRelease), {
+      statusCode: 409,
+      code: 'SEAL_IMMUTABLE',
+    });
   } finally {
     store.close();
     rmSync(tmpRoot, { recursive: true, force: true });
@@ -153,13 +176,24 @@ test('spark blocks released items, rejects presentDate before originDate or null
       () =>
         store.spark(id, {
           firstStepAction: '今晚20点整理出第一份清单并发送确认',
-          presentDate: null,
+          presentDate: null as unknown as string,
         }),
       { statusCode: 422, code: 'INVALID_DATE' }
     );
 
-    // Advancing clock to next day keeps presentDate locked at '2026-12-25'
+    // Advancing clock to next day keeps presentDate locked and rejects overwriting with next day's date
     currentDay = new Date('2026-12-26T12:00:00Z');
+    assert.equal(store.getState().items[0].presentDate, '2026-12-25');
+    assert.throws(
+      () =>
+        store.spark(id, {
+          presentNote: '第二天补充现实回响但试图改写首次破冰日',
+          presentDate: '2026-12-26',
+        }),
+      { statusCode: 409, code: 'PRESENT_DATE_LOCKED' }
+    );
+    // Omitting presentDate on subsequent note update succeeds and preserves '2026-12-25'
+    store.spark(id, { presentNote: '第二天补充现实回响，保留首次破冰日' });
     assert.equal(store.getState().items[0].presentDate, '2026-12-25');
 
     // Once released, spark is rejected with 409 RELEASED
@@ -197,18 +231,44 @@ test('server strictly enforces application/json even when Origin and Sec-Fetch-S
   });
   assert.equal(crossSiteRes.status, 403);
 
-  // Missing BOTH Origin and Sec-Fetch-Site with text/plain valid JSON must be rejected with 415
-  const noHeadersTextPlainRes = await fetch(`${base}/api/items`, {
+  // Missing BOTH Origin and Sec-Fetch-Site with non-exact MIME (text/plain, application/jsonp, application/json-patch+json) rejected with 415
+  for (const badMime of ['text/plain;charset=UTF-8', 'application/jsonp', 'application/json-patch+json']) {
+    const res = await fetch(`${base}/api/items`, {
+      method: 'POST',
+      headers: { 'Content-Type': badMime },
+      body: JSON.stringify({
+        category: 'self',
+        title: '非精确MIME请求',
+        originDate: '2020-01-01',
+        originQuote: '不应写入账本',
+      }),
+    });
+    assert.equal(res.status, 415, `Expected 415 for ${badMime}`);
+  }
+
+  // Oversized text exceeding 16 MiB ledger text budget is rejected with 413 so exported backups always fit < 256 MiB
+  const hugeQuoteRes = await fetch(`${base}/api/items`, {
     method: 'POST',
-    headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       category: 'self',
-      title: '无头表单伪造请求',
+      title: '超大文本A',
       originDate: '2020-01-01',
-      originQuote: '不应写入账本',
+      originQuote: '甲'.repeat(3 * 1024 * 1024), // 9 MiB UTF-8
     }),
   });
-  assert.equal(noHeadersTextPlainRes.status, 415);
+  assert.equal(hugeQuoteRes.status, 200);
+  const overflowTextRes = await fetch(`${base}/api/items`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      category: 'self',
+      title: '超大文本B',
+      originDate: '2020-01-01',
+      originQuote: '乙'.repeat(3 * 1024 * 1024), // pushes total UTF-8 > 16 MiB
+    }),
+  });
+  assert.equal(overflowTextRes.status, 413);
 });
 
 test('maximum allowed media library (12 x 8 MiB = 96 MiB) exports and restores over HTTP within backup limit', async (t) => {

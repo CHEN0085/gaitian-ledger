@@ -315,13 +315,14 @@ function buildWorkbenchHtml(item) {
   if (mode === 'spark') {
     const todayVal = item.presentDate || appState.serverToday;
     const lockedFirstStep = Boolean(item.sealHash);
+    const lockedPresentDate = Boolean(item.presentDate);
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
         <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">今天破冰 · 让过去重新进入现实</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
           不许写“以后多联系、改天再努力”这类模糊口号（会被系统直接退回）。只写一个<strong>今天关机前 15 分钟内就能完成</strong>的真实动作；完成后补上今天的回响或照片，即可冲印跨时空双面作品。
         </p>
-        <form class="form-workbench-spark" data-item-id="${escapeHtml(item.id)}" data-sealed="${lockedFirstStep ? '1' : '0'}">
+        <form class="form-workbench-spark" data-item-id="${escapeHtml(item.id)}" data-sealed="${lockedFirstStep ? '1' : '0'}" data-date-locked="${lockedPresentDate ? '1' : '0'}">
           <div class="field-group">
             <label>今天就能完成的最小现实动作${lockedFirstStep ? '（已随 SHA-256 封印锁定）' : '（受防自欺守卫校验）'}</label>
             <input name="firstStepAction" type="text" ${lockedFirstStep ? 'readonly style="background:#eef1f5;color:#4a5970;"' : 'required'} value="${escapeHtml(item.firstStepAction || '')}" placeholder="例如：今晚 20:30 打视频电话问清第一道工序并记在备忘录" />
@@ -333,8 +334,8 @@ function buildWorkbenchHtml(item) {
             </div>
             <div>
               <div class="field-group">
-                <label>行动日期</label>
-                <input name="presentDate" type="date" value="${escapeHtml(todayVal)}" />
+                <label>${lockedPresentDate ? '首次破冰日期（已固定）' : '行动日期'}</label>
+                <input name="presentDate" type="date" ${lockedPresentDate ? 'readonly style="background:#eef1f5;color:#4a5970;"' : ''} value="${escapeHtml(todayVal)}" />
               </div>
               <div class="field-group">
                 <label>上传今天的新照片或截图（可选，合成双面显影卡）</label>
@@ -1224,10 +1225,12 @@ function bindEvents() {
         const file = photoInput?.files?.[0] || null;
         const presentMediaDataUrl = await readFileAsDataUrl(file);
         const isSealed = form.dataset.sealed === '1';
+        const isDateLocked = form.dataset.dateLocked === '1';
+        const rawDate = form.elements.namedItem('presentDate').value;
         const sparkBody = {
           ...(isSealed ? {} : { firstStepAction: form.elements.namedItem('firstStepAction').value.trim() }),
           presentNote: form.elements.namedItem('presentNote').value.trim() || null,
-          presentDate: form.elements.namedItem('presentDate').value || null,
+          ...(!isDateLocked && rawDate ? { presentDate: rawDate } : {}),
           ...(presentMediaDataUrl ? { presentMediaDataUrl } : {}),
         };
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {

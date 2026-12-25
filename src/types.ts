@@ -100,9 +100,9 @@ export interface CreateItemInput {
 }
 
 export interface SparkItemInput {
-  firstStepAction: string;
+  firstStepAction?: string;
   presentNote?: string | null;
-  presentDate?: string | null;
+  presentDate?: string;
   presentMediaDataUrl?: string | null;
 }
 

@@ -42,9 +42,9 @@ function notFound(): never {
 async function readBody(req: IncomingMessage, limit: number): Promise<object> {
   const chunks: Buffer[] = [];
   let size = 0;
-  const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+  const mimeType = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
   function requireJsonMime() {
-    if (!ct.startsWith('application/json')) {
+    if (mimeType !== 'application/json') {
       req.resume();
       throw new LedgerError(415, 'UNSUPPORTED_MEDIA_TYPE', '仅接受 application/json 请求。');
     }
