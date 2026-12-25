@@ -188,6 +188,7 @@ test('sealed commitments allow evidence, chained verdicts and release without re
     assert.equal(error.error, 'SEAL_IMMUTABLE');
   }
   await f.call(path + 'slot', slot, 'POST', 409);
+  await f.call('items/' + item.id, undefined, 'DELETE', 409);
   await f.call(path + 'spark', { presentNote: '朋友已确认', presentDate: today, presentMediaDataUrl: png });
   assert.equal((await current()).status, 'slotted');
   assert.ok((await current()).presentMediaUrl);

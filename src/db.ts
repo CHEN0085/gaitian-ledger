@@ -319,8 +319,15 @@ export class RemainderStore {
   }
 
   deleteRecord(table: 'items' | 'rules', id: string) {
-    const sql = table === 'items' ? 'DELETE FROM items WHERE id = ?' : 'DELETE FROM rules WHERE id = ?';
-    if (!this.db.prepare(sql).run(id).changes) throw new LedgerError(404, 'NOT_FOUND', '没有这条记录。');
+    this.transaction(() => {
+      if (table === 'items') {
+        const existing = this.items().find(i => i.id === id);
+        if (!existing) throw new LedgerError(404, 'NOT_FOUND', '没有这条记录。');
+        if (existing.sealHash && !existing.isSample) immutable();
+      }
+      const sql = table === 'items' ? 'DELETE FROM items WHERE id = ?' : 'DELETE FROM rules WHERE id = ?';
+      if (!this.db.prepare(sql).run(id).changes) throw new LedgerError(404, 'NOT_FOUND', '没有这条记录。');
+    });
   }
 
   deleteSamples() {

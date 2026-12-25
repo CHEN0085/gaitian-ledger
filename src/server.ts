@@ -1,4 +1,5 @@
 ﻿import { createServer } from 'node:http';
+import { execFile } from 'node:child_process';
 import type { IncomingMessage, ServerResponse, Server } from 'node:http';
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -187,6 +188,9 @@ if (import.meta.main || (process.argv[1] && resolve(process.argv[1]) === fileURL
   const url = 'http://' + host + ':' + port;
   console.log('余生账本  ' + url);
   if (process.argv.includes('--open')) {
-    console.log('请在默认浏览器中打开上方本机地址。');
+    if (process.platform === 'win32') {
+      execFile('cmd.exe', ['/c', 'start', '', url], () => {});
+    }
+    console.log('正在默认浏览器中打开本机账本地址：' + url);
   }
 }
