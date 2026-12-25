@@ -1,417 +1,514 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="cotton">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>改天 · 人生小票 | REMAINDER</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>改天 · 人生小票与时光账本 | REMAINDER</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="mode-machine">
-  <!-- 全站极简顶栏（无暗黑割裂感） -->
-  <header class="machine-topbar">
-    <button type="button" id="btn-brand-home" class="brand-mark" title="回到首页">
-      <span class="brand-title">改天</span>
-      <span class="brand-sub">人生小票 · 本地零云端</span>
-    </button>
+<body class="app-shell-body">
+  <!-- 极轻微棉纸肌理层（零外链 SVG Noise） -->
+  <div class="paper-grain-overlay" aria-hidden="true"></div>
 
-    <div class="topbar-right">
-      <button type="button" id="btn-toggle-drawer" class="drawer-pill-btn" aria-expanded="false">
-        <span id="drawer-due-dot" class="due-dot hidden" aria-hidden="true"></span>
-        <span id="drawer-btn-label">我的抽屉</span>
-        <span id="drawer-count-badge" class="drawer-count mono-num">0</span>
+  <!-- ========================================================================
+       全局成熟应用骨架：桌面端固定左侧导航栏 + 移动端顶部轻栏与固定底部 Tab 栏
+       ======================================================================== -->
+  <div class="app-layout">
+    <!-- 桌面端左侧导航栏（Things 3 / Craft / flomo 标准范式） -->
+    <aside class="app-sidebar" aria-label="主导航">
+      <div class="sidebar-top">
+        <button type="button" id="btn-brand-home" class="brand-lockup" title="回到今日">
+          <span class="brand-emblem" aria-hidden="true">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
+              <rect x="4" y="3" width="16" height="18" rx="2.5" stroke="currentColor" stroke-width="1.75"/>
+              <path d="M8 8h8M8 12h5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
+              <circle cx="15.5" cy="15.5" r="2.2" fill="#b4322a"/>
+            </svg>
+          </span>
+          <span class="brand-text-group">
+            <strong class="brand-name">改天</strong>
+            <small class="brand-tagline">REMAINDER</small>
+          </span>
+        </button>
+
+        <button type="button" id="btn-quick-new" class="sidebar-cta-btn" title="印一张新欠条 (快捷键 N)">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+            <path d="M12 5v14M5 12h14"/>
+          </svg>
+          <span>印一张新欠条</span>
+          <kbd class="kbd-hint">N</kbd>
+        </button>
+
+        <nav class="sidebar-nav" role="tablist" aria-label="主要功能区">
+          <button type="button" role="tab" aria-selected="true" class="nav-item is-active" data-route="today">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/><circle cx="12" cy="15" r="1.5" fill="currentColor" stroke="none"/>
+            </svg>
+            <span class="nav-label">今日欠条</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="ledger">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/>
+            </svg>
+            <span class="nav-label">时光账本</span>
+            <span id="drawer-due-dot" class="due-dot hidden" aria-hidden="true"></span>
+            <span id="drawer-count-badge" class="nav-badge mono-num">0</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="life">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>
+            </svg>
+            <span class="nav-label">生命刻度</span>
+            <span id="nav-slot-count" class="nav-badge mono-num">1/17</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="archive">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>
+            </svg>
+            <span class="nav-label">典藏与设置</span>
+          </button>
+        </nav>
+      </div>
+
+      <!-- 侧边栏底部：本机隐私徽章 + 音效/纸色快捷切换 -->
+      <div class="sidebar-footer">
+        <div class="local-privacy-pill" title="所有文字与图片仅保存在您的电脑本地 SQLite，不上传任何服务器">
+          <span class="privacy-dot" aria-hidden="true"></span>
+          <span>本地零云端存储</span>
+        </div>
+        <div class="sidebar-prefs-row">
+          <button type="button" id="btn-sound-toggle" class="icon-pill-btn" aria-pressed="true" title="开关拟真音效">
+            <svg id="icon-sound-on" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+            </svg>
+            <svg id="icon-sound-off" class="hidden" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/>
+            </svg>
+            <span id="sound-toggle-label">音效开</span>
+          </button>
+          <button type="button" id="btn-theme-cycle" class="icon-pill-btn" title="切换阅读纸色（暖棉纸 / 素宣白 / 夜间书房）">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <span id="theme-cycle-label">暖棉纸</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 移动端专属轻量顶栏（桌面端自动隐藏） -->
+    <header class="mobile-topbar">
+      <button type="button" id="btn-mobile-brand" class="brand-lockup-sm">
+        <span class="brand-emblem-sm" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+            <rect x="4" y="3" width="16" height="18" rx="2.5" stroke="currentColor" stroke-width="1.8"/>
+            <path d="M8 8h8M8 12h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+            <circle cx="15.5" cy="15.5" r="2.2" fill="#b4322a"/>
+          </svg>
+        </span>
+        <strong class="brand-name">改天</strong>
       </button>
-    </div>
-  </header>
-
-  <!-- ========================================================================
-       前台主舞台：样稿 1 温润棉纸 · 一屏只做一件事
-       ======================================================================== -->
-  <main id="machine-stage" class="machine-stage">
-    <!-- 阶段 A：单张温润翻卡（零表单、零打字） -->
-    <section id="stage-compose" class="compose-view">
-      <!-- 模式 1：5 张极简翻卡小游戏（默认首屏） -->
-      <div id="compose-cards-panel" class="flipcard-shell">
-        <div class="flipcard-progress mono-num">
-          <span id="card-step-text">第 1 / 5 张</span>
-          <button type="button" id="btn-cards-early-print" class="text-link-quiet hidden">直接打印已选的 →</button>
-        </div>
-
-        <article id="story-card" class="story-card">
-          <span id="story-card-tag" class="story-card-tag">家人与父母</span>
-          <h1 id="story-card-question" class="story-card-question">
-            你有多久，没跟爸妈认真吃过一顿不看手机的饭了？
-          </h1>
-
-          <!-- 默认 2 个大按钮 -->
-          <div id="story-card-choices" class="story-card-choices">
-            <button type="button" id="btn-card-ok" class="btn-card-soft">最近刚陪过</button>
-            <button type="button" id="btn-card-debt" class="btn-card-ink">拖了好久了…</button>
-          </div>
-
-          <!-- 点击「拖了好久了」后，原地柔和展开 3 个一键时长选择（零打字！） -->
-          <div id="story-card-duration" class="story-card-duration hidden">
-            <p class="story-duration-prompt">大概拖了多久？点一下直接记下</p>
-            <div class="story-duration-pills">
-              <button type="button" class="duration-pill" data-card-years="1">约 1 年前</button>
-              <button type="button" class="duration-pill" data-card-years="3">约 3 年前</button>
-              <button type="button" class="duration-pill" data-card-years="6">5 年以上</button>
-            </div>
-            <button type="button" id="btn-card-back-choice" class="text-link-quiet" style="margin-top:0.65rem;">← 选错了，返回</button>
-          </div>
-
-          <!-- 全部选「最近刚做过」时的温暖收尾 -->
-          <div id="story-card-allgood" class="story-card-allgood hidden">
-            <p class="story-allgood-text">真难得，这几件最容易被拖延的事你都照顾得很好。</p>
-            <div class="story-card-choices">
-              <button type="button" id="btn-allgood-restart" class="btn-card-soft">再翻一遍</button>
-              <button type="button" id="btn-allgood-write" class="btn-card-ink">自己写一句想记住的事</button>
-            </div>
-          </div>
-        </article>
-
-        <!-- 底部仅留 1 行极轻切换链接 -->
-        <div class="compose-foot-link">
-          <button type="button" id="btn-switch-custom-write" class="text-link-quiet">或者，自己手写一句「改天」 →</button>
-        </div>
-      </div>
-
-      <!-- 模式 2：极简手写单卡（只在用户主动点「自己手写一句」时出现） -->
-      <div id="compose-custom-panel" class="flipcard-shell hidden">
-        <div class="flipcard-progress">
-          <button type="button" id="btn-back-to-cards" class="text-link-quiet">← 回到翻卡试试</button>
-          <span class="mono-num" style="color:var(--stone);">自由手写</span>
-        </div>
-
-        <article class="story-card story-card-form">
-          <h1 class="story-card-question" style="font-size:1.35rem;margin-bottom:0.4rem;">写一句你一直拖到今天的「改天」</h1>
-          <p class="story-form-sub">不用写长，像平时随口答应的那样写一句就行。</p>
-
-          <form id="form-receipt-input" class="minimal-write-form">
-            <input
-              id="machine-quote-input"
-              type="text"
-              required
-              maxlength="100"
-              autocomplete="off"
-              placeholder="例如：妈，下次回家教我做那道红烧带鱼"
-              aria-label="写一句一直拖到今天的改天"
-            />
-
-            <div class="minimal-meta-row">
-              <select id="machine-scene-select" aria-label="属于哪类事">
-                <option value="kinship">家人与父母</option>
-                <option value="bond">老友与联系</option>
-                <option value="opus">想做的作品/事</option>
-                <option value="self">欠自己的身体与爱好</option>
-              </select>
-              <select id="machine-year-select" aria-label="大约什么时候说的">
-                <option value="2026-01">今年年初</option>
-                <option value="2025">2025 年</option>
-                <option value="2024">2024 年</option>
-                <option value="2023">2023 年</option>
-                <option value="2022">2022 年</option>
-                <option value="2021">2021 年</option>
-                <option value="2020">2020 年</option>
-                <option value="2019" selected>2019 年</option>
-                <option value="2018">2018 年</option>
-                <option value="2016">2016 年</option>
-                <option value="custom">具体日期…</option>
-              </select>
-            </div>
-
-            <input
-              id="machine-custom-date"
-              type="text"
-              class="hidden"
-              placeholder="输入具体日期，如 2019-12-25 或 2021-06"
-              aria-label="输入具体日期或年月"
-            />
-
-            <div id="machine-input-error" class="inline-alert-soft hidden" role="alert"></div>
-
-            <button type="submit" id="btn-print-trigger" class="btn-card-ink" style="width:100%;">打印这张欠条</button>
-          </form>
-
-          <div class="minimal-inspo-row">
-            <button type="button" id="btn-shuffle-prompts" class="text-link-quiet">不知道写啥？点我随机填一句 ↻</button>
-          </div>
-        </article>
-      </div>
-
-      <!-- 若本地抽屉里已有真实个人欠条，底部给一条极轻快览 -->
-      <div id="machine-saved-peek" class="saved-peek hidden"></div>
-    </section>
-
-    <!-- 阶段 B：2 秒翻牌滚年过场（暖纸色调） -->
-    <section id="stage-flipping" class="flipping-view hidden" aria-live="polite">
-      <div id="flip-eyebrow-text" class="flip-eyebrow">正在核对那句「改天」至今走过的时间</div>
-      <div class="flip-board">
-        <span id="flip-year-display" class="flip-year mono-num">2019</span>
-      </div>
-      <div class="flip-days-line">
-        已静默走过 <strong id="flip-days-display" class="mono-num">0</strong> 天
-      </div>
-    </section>
-
-    <!-- 阶段 C1：单条明细热敏欠条 + 极简 3 按钮 -->
-    <section id="stage-receipt" class="receipt-view hidden">
-      <div class="printer-slot-mouth" aria-hidden="true">
-        <div class="printer-slot-slit"></div>
-      </div>
-
-      <div id="receipt-paper-shell" class="receipt-paper-shell">
-        <article id="receipt-paper" class="receipt-paper">
-          <div class="receipt-teeth-top" aria-hidden="true"></div>
-          <div class="receipt-body">
-            <div class="receipt-meta-row mono-num">
-              <span id="rcpt-store-name">【亲情时间补票处】</span>
-              <span id="rcpt-serial">NO. 20261225</span>
-            </div>
-
-            <div class="receipt-dashed"></div>
-
-            <h2 id="rcpt-title" class="receipt-title"></h2>
-            <p id="rcpt-quote" class="receipt-subquote"></p>
-
-            <div class="receipt-dates-grid mono-num">
-              <div><span>立约时间</span><strong id="rcpt-origin-date"></strong></div>
-              <div><span>核对日期</span><strong id="rcpt-today-date"></strong></div>
-            </div>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="receipt-overdue-box">
-              <span id="rcpt-overdue-label" class="receipt-overdue-label">已 逾 期</span>
-              <div id="rcpt-overdue-days" class="receipt-overdue-days mono-num"></div>
-            </div>
-
-            <ul id="rcpt-equivalents" class="receipt-breakdown-list"></ul>
-
-            <div id="rcpt-tail-note" class="receipt-tail-note hidden"></div>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="receipt-insight-block">
-              <p id="rcpt-diagnosis" class="rcpt-insight-text"></p>
-              <p id="rcpt-prescription" class="rcpt-rx-line"></p>
-            </div>
-
-            <div id="rcpt-settled-block" class="receipt-settled-block hidden">
-              <div class="receipt-dashed"></div>
-              <div class="rcpt-settled-label mono-num" id="rcpt-settled-date"></div>
-              <p id="rcpt-settled-note" class="rcpt-settled-note"></p>
-            </div>
-
-            <div id="rcpt-stamp" class="receipt-stamp is-overdue" aria-label="欠条状态印章">
-              <span>未 兑 现</span>
-              <small>改 天 再 说</small>
-            </div>
-
-            <div class="receipt-dashed"></div>
-            <div class="receipt-barcode-footer mono-num">
-              <div class="receipt-barcode" aria-hidden="true"></div>
-              <span id="rcpt-footer-code">本欠条免收违约金 · 今天迈出 5 分钟即可当场核销</span>
-            </div>
-          </div>
-          <div class="receipt-teeth-bottom" aria-hidden="true"></div>
-        </article>
-
-        <!-- 物理撕毁两半替身 -->
-        <div id="receipt-torn-halves" class="receipt-torn-halves hidden" aria-hidden="true">
-          <div class="torn-half torn-left" id="torn-half-left"></div>
-          <div class="torn-half torn-right" id="torn-half-right"></div>
-        </div>
-      </div>
-
-      <!-- 撕掉后的释怀结语 -->
-      <div id="torn-aftermath" class="torn-aftermath hidden">
-        <p id="torn-aftermath-text"></p>
-        <p class="torn-aftermath-sub">把腾出来的今晚，留给当下真正值得的人或事吧。</p>
-        <div class="receipt-action-row" style="justify-content:center;">
-          <button type="button" id="btn-save-relief-png" class="btn-soft-paper">保存释怀签 (.PNG)</button>
-          <button type="button" id="btn-after-tear-new" class="btn-card-ink">回到首页</button>
-        </div>
-      </div>
-
-      <!-- 欠条下方：只留 3 个清晰按钮 + 1 行折叠次要动作 -->
-      <div id="receipt-primary-actions" class="receipt-actions-dock">
-        <div class="receipt-action-row">
-          <button type="button" id="btn-rcpt-fulfill" class="btn-pine-action">今天就兑现它</button>
-          <button type="button" id="btn-rcpt-tear" class="btn-cinnabar-soft">不想做了，撕掉</button>
-          <button type="button" id="btn-rcpt-save-png" class="btn-soft-paper">保存欠条图</button>
-        </div>
-        <div class="receipt-subaction-row">
-          <button type="button" id="btn-rcpt-invite-png" class="text-link-quiet hidden">导出邀请函发给对方</button>
-          <button type="button" id="btn-rcpt-store" class="text-link-quiet">存进抽屉</button>
-          <button type="button" id="btn-rcpt-diptych" class="text-link-quiet hidden">生成前后对比图</button>
-          <button type="button" id="btn-rcpt-new" class="text-link-quiet">换一句</button>
-        </div>
-      </div>
-
-      <!-- 极简「今天就兑现」单卡（只给 1 条现成建议可轮换 + 1 个输入框 + 2 个按钮） -->
-      <section id="rcpt-fulfill-panel" class="rcpt-clean-sheet hidden" aria-label="兑现这张欠条">
-        <div class="rcpt-sheet-head">
-          <strong>今天就迈出第一步</strong>
-          <button type="button" id="btn-close-fulfill" class="text-link-quiet">收起</button>
-        </div>
-
-        <!-- 只展示 1 条当前话术/微步骤，点「换一条」轮换，绝不铺满屏幕 -->
-        <div id="rcpt-ammo-box" class="rcpt-single-tip-box"></div>
-
-        <form id="form-rcpt-fulfill">
-          <div class="rcpt-field">
-            <label for="rcpt-fulfill-action">今天要做的这一小步（已帮你填好，可直接改）</label>
-            <input id="rcpt-fulfill-action" type="text" required data-concrete-check="1" placeholder="例如：今晚 8 点发一条 20 秒语音约好周末通话" />
-            <div class="rcpt-slogan-row">
-              <span class="live-slogan-tip rcpt-tip"></span>
-              <button type="button" id="btn-rcpt-rewrite" class="mini-rewrite-btn hidden">帮我改成具体动作</button>
-            </div>
-          </div>
-
-          <details class="clean-optional-details" id="rcpt-extras-details">
-            <summary>可选：补充做完后的感受或前后对比照片</summary>
-            <div class="clean-details-body">
-              <div class="rcpt-field">
-                <label for="rcpt-fulfill-note">做完后的感受</label>
-                <input id="rcpt-fulfill-note" type="text" placeholder="例如：原以为很难开口，拨通那一秒其实特别轻松。" />
-              </div>
-              <div class="rcpt-field-grid">
-                <div class="rcpt-field">
-                  <label for="rcpt-fulfill-past-photo">当年旧照</label>
-                  <input id="rcpt-fulfill-past-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
-                </div>
-                <div class="rcpt-field">
-                  <label for="rcpt-fulfill-now-photo">今天的新照</label>
-                  <input id="rcpt-fulfill-now-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
-                </div>
-              </div>
-            </div>
-          </details>
-
-          <div id="rcpt-fulfill-error" class="inline-alert-soft hidden" role="alert"></div>
-          <div class="receipt-action-row" style="margin-top:0.85rem;justify-content:flex-start;">
-            <button type="submit" id="btn-fulfill-stamp-submit" class="btn-pine-action" data-launch-timer="0">盖上「已兑现」印章</button>
-            <button type="submit" id="btn-fulfill-timer-submit" class="btn-soft-paper" data-launch-timer="1">先开 5 分钟倒计时去做</button>
-          </div>
-        </form>
-      </section>
-
-      <!-- 极简「亲手撕掉」单卡 -->
-      <section id="rcpt-tear-panel" class="rcpt-clean-sheet hidden" aria-label="亲手撕掉欠条">
-        <div class="rcpt-sheet-head">
-          <strong>亲手撕掉这张旧欠条</strong>
-          <button type="button" id="btn-close-tear" class="text-link-quiet">先留着</button>
-        </div>
-        <p class="story-form-sub" style="margin-bottom:0.75rem;">不是每句「改天」都非做不可，选一句告别的话：</p>
-        <div class="tear-chip-row">
-          <button type="button" class="tear-pill is-selected" data-tear-reason="过去的执念，已经不再适合现在的我，谢谢它陪过我一阵子。">不再适合现在的我</button>
-          <button type="button" class="tear-pill" data-tear-reason="这是别人对我的期待，不是我真正想过的生活，今天正式还回去。">那是别人的期待</button>
-          <button type="button" class="tear-pill" data-tear-reason="当时的条件和精力有限，我决定原谅那时的自己，不再反复自责。">原谅当时的自己</button>
-          <button type="button" class="tear-pill" data-tear-reason="余生名额有限，我把心力腾出来，留给当下更重要的人和事。">留给更重要的事</button>
-        </div>
-        <form id="form-rcpt-tear">
-          <div class="rcpt-field">
-            <input id="rcpt-tear-reason" type="text" required value="过去的执念，已经不再适合现在的我，谢谢它陪过我一阵子。" aria-label="撕掉欠条的告别理由" />
-          </div>
-          <div id="rcpt-tear-error" class="inline-alert-soft hidden" role="alert"></div>
-          <button type="submit" class="btn-cinnabar-solid">亲手撕成两半</button>
-        </form>
-      </section>
-    </section>
-
-    <!-- 阶段 C2：翻卡多选后的《个人改天小票》（每行可直接点进去兑现或撕掉） -->
-    <section id="stage-audit-receipt" class="receipt-view hidden">
-      <div class="printer-slot-mouth" aria-hidden="true">
-        <div class="printer-slot-slit"></div>
-      </div>
-
-      <div class="receipt-paper-shell audit-paper-shell">
-        <article class="receipt-paper">
-          <div class="receipt-teeth-top" aria-hidden="true"></div>
-          <div class="receipt-body">
-            <div class="receipt-meta-row mono-num">
-              <span>【你的「改天」小票】</span>
-              <span id="audit-rcpt-serial">NO. 20261225-ALL</span>
-            </div>
-
-            <div class="receipt-dashed"></div>
-            <p class="receipt-subquote" style="text-align:center;margin-bottom:0.65rem;" id="audit-rcpt-date-line"></p>
-
-            <ul id="audit-rcpt-items" class="audit-bill-lines"></ul>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="receipt-overdue-box">
-              <span class="receipt-overdue-label">合 计 已 逾 期</span>
-              <div id="audit-rcpt-total-days" class="receipt-overdue-days mono-num"></div>
-              <div id="audit-rcpt-total-years" class="audit-total-sub mono-num"></div>
-            </div>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="audit-persona-box">
-              <strong id="audit-persona-title" class="audit-persona-title"></strong>
-              <p id="audit-persona-desc" class="rcpt-insight-text"></p>
-            </div>
-
-            <div class="receipt-stamp is-overdue">
-              <span>待 核 销</span>
-              <small id="audit-stamp-count">共 0 笔</small>
-            </div>
-
-            <div class="receipt-dashed"></div>
-            <div class="receipt-barcode-footer mono-num">
-              <div class="receipt-barcode" aria-hidden="true"></div>
-              <span>无需一次还清 · 点上面任意一行即可兑现或撕掉</span>
-            </div>
-          </div>
-          <div class="receipt-teeth-bottom" aria-hidden="true"></div>
-        </article>
-      </div>
-
-      <div class="receipt-actions-dock">
-        <div class="receipt-action-row">
-          <button type="button" id="btn-audit-act-top" class="btn-pine-action">先兑现最扎心的一条</button>
-          <button type="button" id="btn-audit-save-png" class="btn-soft-paper">保存小票长图</button>
-          <button type="button" id="btn-audit-store-all" class="btn-soft-paper">收进我的抽屉</button>
-        </div>
-        <div class="receipt-subaction-row">
-          <button type="button" id="btn-audit-redo" class="text-link-quiet">重新翻卡</button>
-          <button type="button" id="btn-audit-to-single" class="text-link-quiet">自己写一句「改天」</button>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <!-- ========================================================================
-       后台「我的抽屉」：同一套温润棉纸美学，极致清爽、零信息轰炸
-       ======================================================================== -->
-  <div id="deep-drawer-view" class="deep-drawer-view hidden">
-    <!-- 唯一的清爽顶栏（彻底去掉三层叠罗汉！） -->
-    <header class="drawer-unified-bar">
-      <div class="drawer-unified-inner">
-        <button type="button" id="btn-back-to-machine" class="drawer-back-btn">← 返回欠条机</button>
-
-        <div class="workspace-tabs" role="tablist" aria-label="抽屉内容切换">
-          <button type="button" role="tab" aria-selected="true" class="workspace-tab is-active" data-pane="pane-ledger">
-            欠条本
-          </button>
-          <button type="button" role="tab" aria-selected="false" class="workspace-tab" data-pane="pane-slots">
-            人生余额 (<span id="nav-slot-count">1/17</span>)
-          </button>
-          <button type="button" role="tab" aria-selected="false" class="workspace-tab" data-pane="pane-rules">
-            防拖延 (<span id="nav-rule-count">0</span>)
-          </button>
-          <button type="button" role="tab" aria-selected="false" class="workspace-tab" data-pane="pane-vault">
-            备份导出
-          </button>
-        </div>
+      <div style="display:flex;align-items:center;gap:0.45rem;">
+        <button type="button" id="btn-mobile-theme" class="icon-only-btn" aria-label="切换阅读纸色">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
+        </button>
+        <button type="button" id="btn-mobile-new" class="mobile-cta-btn">+ 印欠条</button>
       </div>
     </header>
 
-    <main class="archival-main">
-      <!-- 抽屉面板 1：欠条本（像苹果备忘录一样干净） -->
-      <section id="pane-ledger" class="workspace-pane is-active" role="tabpanel">
+    <!-- ======================================================================
+         右侧主内容舞台（4 个一级视图平滑切换，统一宽敞留白）
+         ====================================================================== -->
+    <main class="app-main">
+      <!-- ====================================================================
+           视图 1：今日欠条（单向历式每日抬头 + 3 套主题翻卡 + 欠条出纸舞台）
+           ==================================================================== -->
+      <section id="view-today" class="app-view is-active" role="tabpanel" aria-label="今日欠条">
+        <!-- 阶段 A：单向历抬头 + 居中翻卡或极简手写 -->
+        <div id="stage-compose" class="today-canvas">
+          <!-- 单向历式今日抬头 + 正向成长微徽章 -->
+          <header class="almanac-header">
+            <div class="almanac-date-col">
+              <div class="almanac-date-line mono-num" id="almanac-date-text">2026 年 12 月 25 日 · 星期五</div>
+              <p class="almanac-epigram" id="almanac-epigram-text">所有后来，都是今天没有推迟的那一小步。</p>
+            </div>
+            <div id="positive-momentum-pill" class="momentum-pill hidden"></div>
+          </header>
+
+          <!-- 模式 1：温润翻卡（默认：3 套主题卡组可切，零填表） -->
+          <div id="compose-cards-panel" class="flipcard-shell">
+            <div class="deck-tabs-row" role="group" aria-label="选择翻卡主题">
+              <button type="button" class="deck-pill is-active" data-deck="daily">日常五问</button>
+              <button type="button" class="deck-pill" data-deck="kinship">亲情与故人</button>
+              <button type="button" class="deck-pill" data-deck="self">未竟与自己</button>
+            </div>
+
+            <div class="flipcard-progress mono-num">
+              <span id="card-step-text">第 1 / 5 张</span>
+              <button type="button" id="btn-cards-early-print" class="text-link-quiet hidden">直接打印已选的 →</button>
+            </div>
+
+            <article id="story-card" class="story-card">
+              <span id="story-card-tag" class="story-card-tag">家人与父母</span>
+              <h1 id="story-card-question" class="story-card-question">
+                你有多久，没跟爸妈认真吃过一顿不看手机的饭了？
+              </h1>
+
+              <!-- 默认 2 个大按钮 -->
+              <div id="story-card-choices" class="story-card-choices">
+                <button type="button" id="btn-card-ok" class="btn-card-soft">最近刚陪过</button>
+                <button type="button" id="btn-card-debt" class="btn-card-ink">拖了好久了…</button>
+              </div>
+
+              <!-- 原地柔和展开 3 个一键时长 -->
+              <div id="story-card-duration" class="story-card-duration hidden">
+                <p class="story-duration-prompt">大概拖了多久？点一下直接记下</p>
+                <div class="story-duration-pills">
+                  <button type="button" class="duration-pill" data-card-years="1">约 1 年前</button>
+                  <button type="button" class="duration-pill" data-card-years="3">约 3 年前</button>
+                  <button type="button" class="duration-pill" data-card-years="6">5 年以上</button>
+                </div>
+                <button type="button" id="btn-card-back-choice" class="text-link-quiet" style="margin-top:0.65rem;">← 选错了，返回</button>
+              </div>
+
+              <!-- 全部选「最近刚做过」时的温暖收尾 -->
+              <div id="story-card-allgood" class="story-card-allgood hidden">
+                <p class="story-allgood-text">真难得，这 5 件最容易被拖延的事你都照顾得很好。</p>
+                <div class="story-card-choices">
+                  <button type="button" id="btn-allgood-restart" class="btn-card-soft">换一组卡再翻</button>
+                  <button type="button" id="btn-allgood-write" class="btn-card-ink">自己写一句想记住的事</button>
+                </div>
+              </div>
+            </article>
+
+            <div class="compose-foot-link">
+              <button type="button" id="btn-switch-custom-write" class="text-link-quiet">或者，自己手写一句「改天」 →</button>
+            </div>
+          </div>
+
+          <!-- 模式 2：极简手写单卡（按 N 或点「印一张新欠条」直达） -->
+          <div id="compose-custom-panel" class="flipcard-shell hidden">
+            <div class="flipcard-progress">
+              <button type="button" id="btn-back-to-cards" class="text-link-quiet">← 回到今日翻卡</button>
+              <span class="mono-num" style="color:var(--stone);">手写欠条</span>
+            </div>
+
+            <article class="story-card story-card-form">
+              <h1 class="story-card-question" style="font-size:1.35rem;margin-bottom:0.35rem;">写一句你一直拖到今天的「改天」</h1>
+              <p class="story-form-sub">不用写长，像平时随口答应的那样写一句就行。</p>
+
+              <form id="form-receipt-input" class="minimal-write-form">
+                <input
+                  id="machine-quote-input"
+                  type="text"
+                  required
+                  maxlength="100"
+                  autocomplete="off"
+                  placeholder="例如：妈，下次回家教我做那道红烧带鱼"
+                  aria-label="写一句一直拖到今天的改天"
+                />
+
+                <div class="minimal-meta-row">
+                  <select id="machine-scene-select" aria-label="属于哪类事">
+                    <option value="kinship">家人与父母</option>
+                    <option value="bond">老友与联系</option>
+                    <option value="opus">想做的作品/事</option>
+                    <option value="self">欠自己的身体与爱好</option>
+                  </select>
+                  <select id="machine-year-select" aria-label="大约什么时候说的">
+                    <option value="2026-01">今年年初</option>
+                    <option value="2025">2025 年</option>
+                    <option value="2024">2024 年</option>
+                    <option value="2023">2023 年</option>
+                    <option value="2022">2022 年</option>
+                    <option value="2021">2021 年</option>
+                    <option value="2020">2020 年</option>
+                    <option value="2019" selected>2019 年</option>
+                    <option value="2018">2018 年</option>
+                    <option value="2016">2016 年</option>
+                    <option value="custom">具体日期…</option>
+                  </select>
+                </div>
+
+                <input
+                  id="machine-custom-date"
+                  type="text"
+                  class="hidden"
+                  placeholder="输入具体日期，如 2019-12-25 或 2021-06"
+                  aria-label="输入具体日期或年月"
+                />
+
+                <div id="machine-input-error" class="inline-alert-soft hidden" role="alert"></div>
+
+                <button type="submit" id="btn-print-trigger" class="btn-card-ink" style="width:100%;">打印这张欠条</button>
+              </form>
+
+              <div class="minimal-inspo-row">
+                <button type="button" id="btn-shuffle-prompts" class="text-link-quiet">不知道写啥？点我随机填一句 ↻</button>
+              </div>
+            </article>
+          </div>
+
+          <!-- 若本地账本已有个人欠条，底部给一条安静快览 -->
+          <div id="machine-saved-peek" class="saved-peek hidden"></div>
+        </div>
+
+        <!-- 阶段 B：2 秒翻牌滚年过场 -->
+        <div id="stage-flipping" class="flipping-view hidden" aria-live="polite">
+          <div id="flip-eyebrow-text" class="flip-eyebrow">正在核对那句「改天」至今走过的时间</div>
+          <div class="flip-board">
+            <span id="flip-year-display" class="flip-year mono-num">2019</span>
+          </div>
+          <div class="flip-days-line">
+            已静默走过 <strong id="flip-days-display" class="mono-num">0</strong> 天
+          </div>
+        </div>
+
+        <!-- 阶段 C1：单条明细热敏欠条 + 3 按钮 + 精简兑现/撕毁卡 -->
+        <div id="stage-receipt" class="receipt-view hidden">
+          <div class="printer-slot-mouth" aria-hidden="true">
+            <div class="printer-slot-slit"></div>
+          </div>
+
+          <div id="receipt-paper-shell" class="receipt-paper-shell">
+            <article id="receipt-paper" class="receipt-paper">
+              <div class="receipt-teeth-top" aria-hidden="true"></div>
+              <div class="receipt-body">
+                <div class="receipt-meta-row mono-num">
+                  <span id="rcpt-store-name">【亲情时间补票处】</span>
+                  <span id="rcpt-serial">NO. 20261225</span>
+                </div>
+
+                <div class="receipt-dashed"></div>
+
+                <h2 id="rcpt-title" class="receipt-title"></h2>
+                <p id="rcpt-quote" class="receipt-subquote"></p>
+
+                <div class="receipt-dates-grid mono-num">
+                  <div><span>立约时间</span><strong id="rcpt-origin-date"></strong></div>
+                  <div><span>核对日期</span><strong id="rcpt-today-date"></strong></div>
+                </div>
+
+                <div class="receipt-dashed"></div>
+
+                <div class="receipt-overdue-box">
+                  <span id="rcpt-overdue-label" class="receipt-overdue-label">已 逾 期</span>
+                  <div id="rcpt-overdue-days" class="receipt-overdue-days mono-num"></div>
+                </div>
+
+                <ul id="rcpt-equivalents" class="receipt-breakdown-list"></ul>
+
+                <div id="rcpt-tail-note" class="receipt-tail-note hidden"></div>
+
+                <div class="receipt-dashed"></div>
+
+                <div class="receipt-insight-block">
+                  <p id="rcpt-diagnosis" class="rcpt-insight-text"></p>
+                  <p id="rcpt-prescription" class="rcpt-rx-line"></p>
+                </div>
+
+                <div id="rcpt-settled-block" class="receipt-settled-block hidden">
+                  <div class="receipt-dashed"></div>
+                  <div class="rcpt-settled-label mono-num" id="rcpt-settled-date"></div>
+                  <p id="rcpt-settled-note" class="rcpt-settled-note"></p>
+                </div>
+
+                <div id="rcpt-stamp" class="receipt-stamp is-overdue" aria-label="欠条状态印章">
+                  <span>未 兑 现</span>
+                  <small>改 天 再 说</small>
+                </div>
+
+                <div class="receipt-dashed"></div>
+                <div class="receipt-barcode-footer mono-num">
+                  <div class="receipt-barcode" aria-hidden="true"></div>
+                  <span id="rcpt-footer-code">本欠条免收违约金 · 今天迈出 5 分钟即可当场核销</span>
+                </div>
+              </div>
+              <div class="receipt-teeth-bottom" aria-hidden="true"></div>
+            </article>
+
+            <!-- 物理撕毁两半替身 -->
+            <div id="receipt-torn-halves" class="receipt-torn-halves hidden" aria-hidden="true">
+              <div class="torn-half torn-left" id="torn-half-left"></div>
+              <div class="torn-half torn-right" id="torn-half-right"></div>
+            </div>
+          </div>
+
+          <div id="torn-aftermath" class="torn-aftermath hidden">
+            <p id="torn-aftermath-text"></p>
+            <p class="torn-aftermath-sub">把腾出来的今晚，留给当下真正值得的人或事吧。</p>
+            <div class="receipt-action-row" style="justify-content:center;">
+              <button type="button" id="btn-save-relief-png" class="btn-soft-paper">保存释怀签 (.PNG)</button>
+              <button type="button" id="btn-after-tear-new" class="btn-card-ink">回到今日</button>
+            </div>
+          </div>
+
+          <div id="receipt-primary-actions" class="receipt-actions-dock">
+            <div class="receipt-action-row">
+              <button type="button" id="btn-rcpt-fulfill" class="btn-pine-action">今天就兑现它</button>
+              <button type="button" id="btn-rcpt-tear" class="btn-cinnabar-soft">不想做了，撕掉</button>
+              <button type="button" id="btn-rcpt-save-png" class="btn-soft-paper">保存欠条图</button>
+            </div>
+            <div class="receipt-subaction-row">
+              <button type="button" id="btn-rcpt-invite-png" class="text-link-quiet hidden">导出邀请函发给对方</button>
+              <button type="button" id="btn-rcpt-store" class="text-link-quiet">存进账本</button>
+              <button type="button" id="btn-rcpt-diptych" class="text-link-quiet hidden">生成前后对比图</button>
+              <button type="button" id="btn-rcpt-new" class="text-link-quiet">换一句</button>
+            </div>
+          </div>
+
+          <!-- 极简「今天就兑现」单卡 -->
+          <section id="rcpt-fulfill-panel" class="rcpt-clean-sheet hidden" aria-label="兑现这张欠条">
+            <div class="rcpt-sheet-head">
+              <strong>今天就迈出第一步</strong>
+              <button type="button" id="btn-close-fulfill" class="text-link-quiet">收起</button>
+            </div>
+
+            <div id="rcpt-ammo-box" class="rcpt-single-tip-box"></div>
+
+            <form id="form-rcpt-fulfill">
+              <div class="rcpt-field">
+                <label for="rcpt-fulfill-action">今天要做的这一小步（已帮你填好，可直接改）</label>
+                <input id="rcpt-fulfill-action" type="text" required data-concrete-check="1" placeholder="例如：今晚 8 点发一条 20 秒语音约好周末通话" />
+                <div class="rcpt-slogan-row">
+                  <span class="live-slogan-tip rcpt-tip"></span>
+                  <button type="button" id="btn-rcpt-rewrite" class="mini-rewrite-btn hidden">帮我改成具体动作</button>
+                </div>
+              </div>
+
+              <details class="clean-optional-details" id="rcpt-extras-details">
+                <summary>可选：补充做完后的感受或前后对比照片</summary>
+                <div class="clean-details-body">
+                  <div class="rcpt-field">
+                    <label for="rcpt-fulfill-note">做完后的感受</label>
+                    <input id="rcpt-fulfill-note" type="text" placeholder="例如：原以为很难开口，拨通那一秒其实特别轻松。" />
+                  </div>
+                  <div class="rcpt-field-grid">
+                    <div class="rcpt-field">
+                      <label for="rcpt-fulfill-past-photo">当年旧照</label>
+                      <input id="rcpt-fulfill-past-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+                    </div>
+                    <div class="rcpt-field">
+                      <label for="rcpt-fulfill-now-photo">今天的新照</label>
+                      <input id="rcpt-fulfill-now-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+                    </div>
+                  </div>
+                </div>
+              </details>
+
+              <div id="rcpt-fulfill-error" class="inline-alert-soft hidden" role="alert"></div>
+              <div class="receipt-action-row" style="margin-top:0.85rem;justify-content:flex-start;">
+                <button type="submit" id="btn-fulfill-stamp-submit" class="btn-pine-action" data-launch-timer="0">盖上「已兑现」印章</button>
+                <button type="submit" id="btn-fulfill-timer-submit" class="btn-soft-paper" data-launch-timer="1">先开 5 分钟倒计时去做</button>
+              </div>
+            </form>
+          </section>
+
+          <!-- 极简「亲手撕掉」单卡 -->
+          <section id="rcpt-tear-panel" class="rcpt-clean-sheet hidden" aria-label="亲手撕掉欠条">
+            <div class="rcpt-sheet-head">
+              <strong>亲手撕掉这张旧欠条</strong>
+              <button type="button" id="btn-close-tear" class="text-link-quiet">先留着</button>
+            </div>
+            <p class="story-form-sub" style="margin-bottom:0.75rem;">不是每句「改天」都非做不可，选一句告别的话：</p>
+            <div class="tear-chip-row">
+              <button type="button" class="tear-pill is-selected" data-tear-reason="过去的执念，已经不再适合现在的我，谢谢它陪过我一阵子。">不再适合现在的我</button>
+              <button type="button" class="tear-pill" data-tear-reason="这是别人对我的期待，不是我真正想过的生活，今天正式还回去。">那是别人的期待</button>
+              <button type="button" class="tear-pill" data-tear-reason="当时的条件和精力有限，我决定原谅那时的自己，不再反复自责。">原谅当时的自己</button>
+              <button type="button" class="tear-pill" data-tear-reason="余生名额有限，我把心力腾出来，留给当下更重要的人和事。">留给更重要的事</button>
+            </div>
+            <form id="form-rcpt-tear">
+              <div class="rcpt-field">
+                <input id="rcpt-tear-reason" type="text" required value="过去的执念，已经不再适合现在的我，谢谢它陪过我一阵子。" aria-label="撕掉欠条的告别理由" />
+              </div>
+              <div id="rcpt-tear-error" class="inline-alert-soft hidden" role="alert"></div>
+              <button type="submit" class="btn-cinnabar-solid">亲手撕成两半</button>
+            </form>
+          </section>
+        </div>
+
+        <!-- 阶段 C2：翻卡多选后的《你的「改天」小票》 -->
+        <div id="stage-audit-receipt" class="receipt-view hidden">
+          <div class="printer-slot-mouth" aria-hidden="true">
+            <div class="printer-slot-slit"></div>
+          </div>
+
+          <div class="receipt-paper-shell audit-paper-shell">
+            <article class="receipt-paper">
+              <div class="receipt-teeth-top" aria-hidden="true"></div>
+              <div class="receipt-body">
+                <div class="receipt-meta-row mono-num">
+                  <span>【你的「改天」小票】</span>
+                  <span id="audit-rcpt-serial">NO. 20261225-ALL</span>
+                </div>
+
+                <div class="receipt-dashed"></div>
+                <p class="receipt-subquote" style="text-align:center;margin-bottom:0.65rem;" id="audit-rcpt-date-line"></p>
+
+                <ul id="audit-rcpt-items" class="audit-bill-lines"></ul>
+
+                <div class="receipt-dashed"></div>
+
+                <div class="receipt-overdue-box">
+                  <span class="receipt-overdue-label">合 计 已 逾 期</span>
+                  <div id="audit-rcpt-total-days" class="receipt-overdue-days mono-num"></div>
+                  <div id="audit-rcpt-total-years" class="audit-total-sub mono-num"></div>
+                </div>
+
+                <div class="receipt-dashed"></div>
+
+                <div class="audit-persona-box">
+                  <strong id="audit-persona-title" class="audit-persona-title"></strong>
+                  <p id="audit-persona-desc" class="rcpt-insight-text"></p>
+                </div>
+
+                <div class="receipt-stamp is-overdue">
+                  <span>待 核 销</span>
+                  <small id="audit-stamp-count">共 0 笔</small>
+                </div>
+
+                <div class="receipt-dashed"></div>
+                <div class="receipt-barcode-footer mono-num">
+                  <div class="receipt-barcode" aria-hidden="true"></div>
+                  <span>无需一次还清 · 点上面任意一行即可兑现或撕掉</span>
+                </div>
+              </div>
+              <div class="receipt-teeth-bottom" aria-hidden="true"></div>
+            </article>
+          </div>
+
+          <div class="receipt-actions-dock">
+            <div class="receipt-action-row">
+              <button type="button" id="btn-audit-act-top" class="btn-pine-action">先兑现最扎心的一条</button>
+              <button type="button" id="btn-audit-save-png" class="btn-soft-paper">保存小票长图</button>
+              <button type="button" id="btn-audit-store-all" class="btn-soft-paper">收进时光账本</button>
+            </div>
+            <div class="receipt-subaction-row">
+              <button type="button" id="btn-audit-redo" class="text-link-quiet">重新翻卡</button>
+              <button type="button" id="btn-audit-to-single" class="text-link-quiet">自己写一句「改天」</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ====================================================================
+           视图 2：时光账本（搜索 + 排序 + 清爽主从列表，点击条目滑出独立详情抽屉）
+           ==================================================================== -->
+      <section id="view-ledger" class="app-view" role="tabpanel" aria-label="时光账本">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">时光账本</h1>
+            <p class="view-subtitle">点击任意一条即可滑出完整详情、生成前后对比图或立下防篡改字据。</p>
+          </div>
+          <div class="view-header-actions">
+            <button type="button" id="btn-open-ritual" class="btn btn-quiet hidden">5 分钟清理</button>
+            <button type="button" id="btn-toggle-salvage" class="btn btn-primary">+ 记一条</button>
+          </div>
+        </header>
+
         <div id="due-reminder-banner" class="alert-strip alert-strip-due hidden" role="region" aria-label="验收日提醒"></div>
         <div id="anniversary-banner" class="alert-strip alert-strip-anniversary hidden" role="region" aria-label="那年今日回响"></div>
 
@@ -422,22 +519,6 @@
         <div id="sample-banner" class="sample-banner-quiet hidden">
           <span id="sample-banner-text">当前含示例记录，帮你看清成品效果。</span>
           <button type="button" id="btn-clear-samples" class="text-link-quiet">清空示例</button>
-        </div>
-
-        <!-- 工具行：极简筛选 + 记一条 -->
-        <div class="filter-strip">
-          <div class="filter-pills" role="group" aria-label="按状态筛选">
-            <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
-            <button type="button" class="filter-pill" data-filter="drifting">未兑现</button>
-            <button type="button" class="filter-pill" data-filter="sparked">已兑现</button>
-            <button type="button" class="filter-pill" data-filter="slotted">大事字据</button>
-            <button type="button" class="filter-pill" data-filter="released">已撕掉</button>
-          </div>
-          <div class="ledger-summary-right">
-            <span id="ledger-stats-summary" class="field-hint mono-num"></span>
-            <button type="button" id="btn-open-ritual" class="btn btn-quiet hidden">5 分钟清理</button>
-            <button type="button" id="btn-toggle-salvage" class="btn btn-primary">+ 记一条</button>
-          </div>
         </div>
 
         <!-- 详细新建表单抽屉（默认收起） -->
@@ -505,18 +586,57 @@
             <div id="salvage-error" class="interceptor-alert hidden" role="alert"></div>
 
             <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
-              <button type="submit" class="btn btn-primary">存进欠条本</button>
+              <button type="submit" class="btn btn-primary">存进时光账本</button>
               <button type="button" id="btn-cancel-salvage-bottom" class="btn btn-quiet">取消</button>
             </div>
           </form>
         </section>
 
+        <!-- 标准消费级工具栏：实时搜索 + 状态筛选 + 排序 -->
+        <div class="ledger-toolbar">
+          <div class="search-input-wrap">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>
+            </svg>
+            <input id="ledger-search-input" type="search" placeholder="搜索欠条、原话或进展… (按 / 聚焦)" aria-label="搜索时光账本" />
+          </div>
+
+          <div class="toolbar-controls-row">
+            <div class="filter-pills" role="group" aria-label="按状态筛选">
+              <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
+              <button type="button" class="filter-pill" data-filter="drifting">未兑现</button>
+              <button type="button" class="filter-pill" data-filter="sparked">已兑现</button>
+              <button type="button" class="filter-pill" data-filter="slotted">大事字据</button>
+              <button type="button" class="filter-pill" data-filter="released">已撕掉</button>
+            </div>
+
+            <div class="sort-stats-group">
+              <select id="ledger-sort-select" class="sort-select" aria-label="排序方式">
+                <option value="overdue">按逾期最久</option>
+                <option value="updated">按最近更新</option>
+                <option value="oldest">按立约最早</option>
+              </select>
+              <span id="ledger-stats-summary" class="field-hint mono-num"></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 极清爽主列表（仅展示扫描核心信息，点击滑出右侧详情页） -->
         <div id="ledger-list" class="ledger-list"></div>
       </section>
 
-      <!-- 抽屉面板 2：人生余额（视觉直观：先看见面点阵，再看未来 17 席） -->
-      <section id="pane-slots" class="workspace-pane" role="tabpanel">
-        <!-- 模块 1：The Tail End 剩余见面点阵（一眼就懂、直击人心） -->
+      <!-- ====================================================================
+           视图 3：生命刻度（Bento 杂志式布局：相聚点阵 + 未来 17 席 + 拖延画像与守则）
+           ==================================================================== -->
+      <section id="view-life" class="app-view" role="tabpanel" aria-label="生命刻度">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">生命刻度</h1>
+            <p class="view-subtitle">把抽象的时间折算成看得见的相聚天数、有限大事名额与个人拖延规律。</p>
+          </div>
+        </header>
+
+        <!-- Bento Card 1: The Tail End 剩余见面点阵 -->
         <section id="tail-end-widget" class="clean-drawer-card" aria-labelledby="tail-end-title">
           <div class="tail-end-head">
             <div>
@@ -550,7 +670,7 @@
           <div id="tail-end-dots" class="tail-end-dots" aria-label="剩余相聚天数点阵"></div>
         </section>
 
-        <!-- 模块 2：未来 15 年大事名额（统一温润纸感，彻底去除暗黑深蓝面板） -->
+        <!-- Bento Card 2: 未来 15 年大事名额 -->
         <section class="clean-drawer-card" aria-labelledby="monolith-title">
           <div class="panel-heading-row">
             <div>
@@ -608,16 +728,14 @@
             <span class="hidden" id="readout-total-blocks">3,835</span>
           </div>
         </section>
-      </section>
 
-      <!-- 抽屉面板 3：防拖延（先看画像与已有提醒，新建表单默认折叠不占屏） -->
-      <section id="pane-rules" class="workspace-pane" role="tabpanel">
+        <!-- Bento Card 3: 个人拖延画像与防拖延守则 -->
         <div id="procrastination-profile-card" class="clean-drawer-card"></div>
 
-        <div class="clean-drawer-card">
+        <section class="clean-drawer-card">
           <div class="drawer-head-row" style="margin-bottom:0.5rem;">
             <div>
-              <h2 style="margin:0 0 0.2rem;font-family:var(--font-serif);">我的防拖延提醒</h2>
+              <h2 style="margin:0 0 0.2rem;font-family:var(--font-serif);">防拖延自查守则 (<span id="nav-rule-count" class="mono-num">0</span>)</h2>
               <p class="section-subnote" style="margin-bottom:0;">每次为大事立字据前，下面这几条会自动弹出来让你打勾核对。</p>
             </div>
           </div>
@@ -648,44 +766,69 @@
               </form>
             </div>
           </details>
-        </div>
+        </section>
       </section>
 
-      <!-- 抽屉面板 4：备份与导出（4 张安静简洁的卡片） -->
-      <section id="pane-vault" class="workspace-pane" role="tabpanel">
+      <!-- ====================================================================
+           视图 4：典藏与设置（50 年离线导出 + 纸色/音效偏好 + 快捷键）
+           ==================================================================== -->
+      <section id="view-archive" class="app-view" role="tabpanel" aria-label="典藏与设置">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">典藏与设置</h1>
+            <p class="view-subtitle">数据 100% 归你所有，离线可传 50 年；在这里按需导出或调整阅读偏好。</p>
+          </div>
+        </header>
+
         <div id="calibration-insight" class="clean-drawer-card hidden"></div>
 
-        <div class="clean-drawer-card">
-          <h2 style="margin:0 0 0.35rem;font-family:var(--font-serif);">带走你的记忆档案</h2>
-          <p class="section-subnote">所有文字与原图只保存在本机，不上传云端。按需选择一种方式长期保存：</p>
+        <!-- 50 年离线档案导出矩阵 -->
+        <section class="clean-drawer-card">
+          <h2>带走你的记忆档案</h2>
+          <p class="section-subnote">所有文字与原图仅存本机，不经过任何云端服务器。</p>
 
           <div class="vault-grid">
             <div class="vault-plate">
-              <span class="vault-usecase-badge">存网盘 / U 盘 · 50 年可用</span>
+              <div class="vault-plate-head">
+                <svg class="vault-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+                <span class="vault-usecase-badge">存网盘 / U 盘 · 50 年可用</span>
+              </div>
               <h3>单个离线网页存档 (.HTML)</h3>
-              <p class="section-subnote">断网双击浏览器即可查看全部记录与原图，自带防篡改核验。</p>
+              <p class="section-subnote">断网双击浏览器即可查看全部记录与原图，自带防篡改 SHA-256 核验。</p>
               <a href="/api/export/capsule.html" class="btn btn-primary" download>下载离线存档 (.HTML)</a>
             </div>
+
             <div class="vault-plate">
-              <span class="vault-usecase-badge">印成纪念册 / PDF</span>
+              <div class="vault-plate-head">
+                <svg class="vault-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                <span class="vault-usecase-badge">印成纪念册 / PDF</span>
+              </div>
               <h3>《我的〈后来〉》书籍排版</h3>
-              <p class="section-subnote">专为纸张设计的阅读版式，打开后按 <code>Ctrl+P</code> 保存 PDF 或打印。</p>
+              <p class="section-subnote">专为纸张设计的阅读版式，打开后按 <code>Ctrl+P</code> 保存精美 PDF 或印制实体书。</p>
               <a href="/book" target="_blank" rel="noopener" class="btn btn-primary">打开书籍预览</a>
             </div>
+
             <div class="vault-plate">
-              <span class="vault-usecase-badge">接入 Obsidian / 纯文本</span>
+              <div class="vault-plate-head">
+                <svg class="vault-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span class="vault-usecase-badge">Obsidian / 纯文本</span>
+              </div>
               <h3>纯 Markdown 笔记</h3>
-              <p class="section-subnote">一键导出带图片目录的 Markdown 文件夹或单文件。</p>
+              <p class="section-subnote">一键导出带 YAML 元数据与相对路径原图的 Markdown 文件夹或单文件。</p>
               <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
                 <button type="button" id="btn-export-md-folder" class="btn">导出本地文件夹</button>
                 <a href="/api/export/ledger.md" class="btn btn-quiet" download>下载单文件 (.MD)</a>
               </div>
               <p id="md-export-result" class="field-hint mono-num hidden" style="margin-top:0.55rem;word-break:break-all;"></p>
             </div>
+
             <div class="vault-plate">
-              <span class="vault-usecase-badge">换新电脑无损迁移</span>
+              <div class="vault-plate-head">
+                <svg class="vault-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                <span class="vault-usecase-badge">换新电脑无损迁移</span>
+              </div>
               <h3>整库冷备份与恢复 (.JSON)</h3>
-              <p class="section-subnote">包含全部记录、时间轴与原图，换设备时一键还原。</p>
+              <p class="section-subnote">包含全部记录、时间轴、复盘链与原图，换设备时一键还原。</p>
               <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
                 <a href="/api/export/backup.json" class="btn" download>导出备份 (.JSON)</a>
                 <label class="btn btn-quiet" style="cursor: pointer;">
@@ -696,9 +839,85 @@
               <div id="restore-confirm-box" class="interceptor-alert hidden" style="margin-top:0.65rem;"></div>
             </div>
           </div>
-        </div>
+        </section>
+
+        <!-- 阅读偏好与快捷键（成熟消费级产品标配） -->
+        <section class="clean-drawer-card">
+          <h2>外观与阅读偏好</h2>
+          <div class="prefs-grid">
+            <div class="pref-row">
+              <div>
+                <strong>阅读纸色</strong>
+                <p class="field-hint" style="margin:0;">日间推荐暖棉纸，睡前翻看可切至夜间书房。</p>
+              </div>
+              <div class="theme-switcher-pills" role="group" aria-label="选择阅读纸色">
+                <button type="button" class="theme-opt-btn is-active" data-set-theme="cotton">暖棉纸</button>
+                <button type="button" class="theme-opt-btn" data-set-theme="ivory">素宣白</button>
+                <button type="button" class="theme-opt-btn" data-set-theme="night">夜间书房</button>
+              </div>
+            </div>
+
+            <div class="pref-row">
+              <div>
+                <strong>物理拟真音效</strong>
+                <p class="field-hint" style="margin:0;">翻牌滴答、橡胶盖章、撕纸声与计时结束轻提示音。</p>
+              </div>
+              <label class="toggle-switch-label">
+                <input id="chk-pref-sound" type="checkbox" checked />
+                <span>开启拟真音效</span>
+              </label>
+            </div>
+
+            <div class="pref-row">
+              <div>
+                <strong>常用快捷键</strong>
+                <p class="field-hint" style="margin:0;">桌面端无需找按钮，按键盘直达。</p>
+              </div>
+              <div class="shortcut-badges">
+                <span><kbd>N</kbd> 印新欠条</span>
+                <span><kbd>/</kbd> 搜索账本</span>
+                <span><kbd>Esc</kbd> 关闭抽屉/弹窗</span>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
     </main>
+
+    <!-- 移动端底部固定导航栏（App 级原生直觉） -->
+    <nav class="mobile-bottom-nav" aria-label="底部导航">
+      <button type="button" class="mobile-nav-item is-active" data-route="today">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+        <span>今日</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-route="ledger">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        <span>账本</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-route="life">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+        <span>刻度</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-route="archive">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+        <span>典藏</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- ========================================================================
+       标准主从架构：右侧宽敞条目详情抽屉（点击账本任意卡片或大事席位滑出）
+       ======================================================================== -->
+  <div id="detail-drawer-backdrop" class="detail-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-drawer-title">
+    <aside class="detail-slideover">
+      <div class="detail-slideover-head">
+        <span id="detail-status-pill" class="detail-status-pill">未兑现</span>
+        <button type="button" id="btn-close-detail" class="icon-only-btn" aria-label="关闭详情 (Esc)">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div id="detail-drawer-body" class="detail-slideover-body"></div>
+    </aside>
   </div>
 
   <!-- 隐藏高清导出画布 -->

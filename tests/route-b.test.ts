@@ -623,13 +623,16 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
   assert.equal(tail.remainingDays, 162);
   assert.ok(tail.passedPercent >= 95);
 
-  // Rule-to-Check guard: EVERY generated defaultConcreteStep and card.step across all 24 prompts, 12 audit items, and slogan-heavy inputs MUST pass backend validateConcreteText!
+  // Rule-to-Check guard: EVERY generated defaultConcreteStep and card.step across all 24 prompts, 12 audit items, 15 deck cards, and slogan-heavy inputs MUST pass backend validateConcreteText!
   const allGeneratedSteps = vm.runInContext(`(() => {
     const samples = [];
     for (const [cat, cfg] of Object.entries(SCENE_CONFIG)) {
       for (const p of cfg.prompts) samples.push({ title: p.title, category: cat, elapsedDays: 1000 });
     }
     for (const a of AUDIT_CHECKLIST_ITEMS) samples.push({ title: a.title, category: a.category, elapsedDays: 1000 });
+    for (const deck of Object.values(STORY_DECKS)) {
+      for (const c of deck) samples.push({ title: c.title, category: c.category, elapsedDays: 1000 });
+    }
     samples.push(
       { title: '等这阵子忙完，改天一定约顿饭', category: 'bond', elapsedDays: 1638 },
       { title: '改天有空再以后多努力调整心态', category: 'opus', elapsedDays: 500 },
@@ -643,9 +646,37 @@ test('frontend regressions: symmetric reverse node span, unsealed due reminder s
     }
     return out;
   })()`, ctx) as Array<{ src: string; step: string }>;
-  assert.ok(allGeneratedSteps.length >= 150);
+  assert.ok(allGeneratedSteps.length >= 210);
   for (const entry of allGeneratedSteps) {
     const check = validateConcreteText(entry.step, '第一步');
     assert.equal(check.ok, true, `Generated step failed backend concrete guard for "${entry.src}": "${entry.step}" -> ${check.reason}`);
   }
+
+  // Mature product shell helpers: 3 reflection decks (15 cards), search/filter/sort, and daily almanac positive momentum
+  const deckCounts = JSON.parse(String(vm.runInContext(`JSON.stringify(Object.values(STORY_DECKS).map(d => d.length))`, ctx))) as number[];
+  assert.deepEqual(deckCounts, [5, 5, 5]);
+
+  const sortedAndSearched = JSON.parse(String(vm.runInContext(`JSON.stringify((() => {
+    const sampleItems = [
+      { id: 'a', title: '带爸妈看海', category: 'kinship', status: 'drifting', originDate: '2022', elapsedDays: 1200, updatedAt: '2026-12-20T00:00:00Z', originQuote: '等放假去' },
+      { id: 'b', title: '发布作品初版', category: 'opus', status: 'sparked', originDate: '2024', elapsedDays: 600, updatedAt: '2026-12-25T00:00:00Z', originQuote: '怕做不好', presentNote: '已发出第一版' },
+      { id: 'c', title: '旧执念', category: 'self', status: 'released', originDate: '2018', elapsedDays: 3000, updatedAt: '2026-12-24T00:00:00Z', originQuote: '早就不想做了', releaseNote: '已放下' },
+    ];
+    return {
+      byOverdue: filterAndSortItems(sampleItems, 'all', '', 'overdue').map(i => i.id),
+      byUpdated: filterAndSortItems(sampleItems, 'all', '', 'updated').map(i => i.id),
+      byOldest: filterAndSortItems(sampleItems, 'all', '', 'oldest').map(i => i.id),
+      bySearch: filterAndSortItems(sampleItems, 'all', '第一版', 'overdue').map(i => i.id),
+      byStatus: filterAndSortItems(sampleItems, 'released', '', 'overdue').map(i => i.id),
+    };
+  })())`, ctx))) as Record<string, string[]>;
+  assert.deepEqual(sortedAndSearched.byOverdue, ['a', 'b', 'c']);
+  assert.deepEqual(sortedAndSearched.byUpdated, ['b', 'c', 'a']);
+  assert.deepEqual(sortedAndSearched.byOldest, ['c', 'a', 'b']);
+  assert.deepEqual(sortedAndSearched.bySearch, ['b']);
+  assert.deepEqual(sortedAndSearched.byStatus, ['c']);
+
+  vm.runInContext(`renderAlmanacHeader('2026-12-25', [{ id: 'p1', isSample: false, status: 'sparked', elapsedDays: 365 }])`, ctx);
+  assert.ok(String(getEl('almanac-date-text').textContent).includes('2026 年 12 月 25 日 · 星期五'));
+  assert.ok(String(getEl('positive-momentum-pill').textContent).includes('已亲手结清 1 笔'));
 });

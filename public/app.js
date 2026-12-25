@@ -81,6 +81,10 @@ const INSPIRATION_PRESETS = {
 
 let appState = null;
 let currentFilter = 'all';
+let searchQuery = '';
+let sortBy = 'overdue';
+let currentRoute = 'today';
+let activeDetailItemId = null;
 // mode: 'spark' | 'slot' | 'release' | 'verdict' | 'edit' | 'milestone'
 let activeWorkbench = null;
 let activeSlotPicker = null; // { slotIndex: number, tab: 'existing' | 'create' }
@@ -88,7 +92,34 @@ let profileSaveTimer = null;
 let pendingRestoreBundle = null;
 const diptychNodeSelection = new Map(); // itemId -> { leftKey: string, rightKey: string }
 
-// Someday Receipt Machine State (Front Door — Prototype 1 Warm Flip-Card)
+// Mature Product Preferences (Persisted locally)
+const THEME_STORAGE_KEY = 'remainder_theme_v1';
+const SOUND_STORAGE_KEY = 'remainder_sound_v1';
+const THEME_LABELS = { cotton: '暖棉纸', ivory: '素宣白', night: '夜间书房' };
+const THEME_ORDER = ['cotton', 'ivory', 'night'];
+const VALID_ROUTES = ['today', 'ledger', 'life', 'archive'];
+let currentTheme = 'cotton';
+let soundEnabled = true;
+
+// Daily Almanac Epigrams (单向历式每日温柔提醒)
+const DAILY_EPIGRAMS = [
+  '所有后来，都是今天没有推迟的那一小步。',
+  '把拖了三年的事做完前五分钟，往往比在脑子里内耗三年轻松得多。',
+  '不是每一句「改天」都非做不可——诚实地撕掉不适合的，也是一种清醒。',
+  '越是包容你的人，越容易被排在「忙完这阵」后面。',
+  '先交出一个有点糙但真实存在的第一版，胜过脑海里打磨十年的蓝图。',
+  '时间不会催你，它只是把没说出口的问候悄悄变成旧年份。',
+  '今天只挑一件最轻的小事核销，余下的明天再说。',
+  '把心里悬着的那件事落到纸上，大脑后台就会立刻安静一半。',
+  '真正的开始往往不需要整块周末，只需要此刻不被打扰的五分钟。',
+  '比起从不拖延的人，更珍贵的是发现逾期后仍愿亲手兑现的人。',
+  '答应自己的身体、休息和热爱，和答应别人的事一样算数。',
+  '发出一句很轻的问候，比在心里默念三年「改天聚」更有温度。',
+  '余生的大事名额有限，把今晚留给真正值得占据一席的人和事。',
+  '每亲手结清一张旧欠条，生活就多腾出一小块清爽的空地。',
+];
+
+// Someday Receipt Machine State (Front Door — 3 Curated 5-Card Decks)
 let activeReceipt = null;
 let activeScene = 'kinship';
 let activeExcuse = '';
@@ -100,65 +131,184 @@ let flipAnimToken = 0;
 let tearResultTimer = null;
 let audioCtxSingleton = null;
 
-// Prototype 1: 5 Relatable Zero-Typing Flip Cards
-const STORY_CARDS = [
-  {
-    id: 'sc-kin',
-    tag: '家人与父母',
-    category: 'kinship',
-    excuse: 'waiting_perfect_time',
-    question: '你有多久，没跟爸妈认真吃过一顿不看手机的饭了？',
-    okLabel: '最近刚陪过',
-    debtLabel: '拖了好久了…',
-    title: '陪爸妈认真吃一顿不看手机的饭',
-    quote: '总觉得等放假、等这阵忙完再好好陪他们，结果每次见面都在看手机或匆匆离开。',
-  },
-  {
-    id: 'sc-bond',
-    tag: '老友与联系',
-    category: 'bond',
-    excuse: 'awkwardness',
-    question: '微信里，是不是躺着一个说了「改天聚」却一两年没联系的老朋友？',
-    okLabel: '经常联系',
-    debtLabel: '确实躺着…',
-    title: '约那个一直没联系的老朋友吃顿饭',
-    quote: '上次分开时说回头有空一定聚，后来隔得太久，连发一句问候都觉得有点唐突。',
-  },
-  {
-    id: 'sc-opus',
-    tag: '一直想做的事',
-    category: 'opus',
-    excuse: 'perfectionism',
-    question: '有没有一个你一直等「准备充分」再开始、至今没动手的想法？',
-    okLabel: '已经在做了',
-    debtLabel: '一直拖着…',
-    title: '动手做那个一直说等准备好的作品',
-    quote: '总觉得资料还没看全、条件还不够好，其实一直在躲着交出粗糙第一版的那天。',
-  },
-  {
-    id: 'sc-self',
-    tag: '欠自己的生活',
-    category: 'self',
-    excuse: 'low_energy',
-    question: '有没有一本落灰的旧书/乐器，或一份拖着没去复查的体检单？',
-    okLabel: '都没有',
-    debtLabel: '被说中了…',
-    title: '把落灰的旧爱好或体检复查捡起来',
-    quote: '别人交代的事从不迟到，唯独答应自己的身体、休息和热爱一再往后推。',
-  },
-  {
-    id: 'sc-heart',
-    tag: '未说出口的话',
-    category: 'bond',
-    excuse: 'awkwardness',
-    question: '有没有一句想说出口的「谢谢」或「对不起」，一直拖到了今天？',
-    okLabel: '没有遗憾',
-    debtLabel: '还藏在心里…',
-    title: '认真说出那句一直没开口的话',
-    quote: '在对话框里打了一半又删掉，其实早点说出口，两个人都轻松。',
-  },
-];
+// 3 Curated 5-Card Zero-Typing Reflection Decks (15 Cards Total)
+const STORY_DECKS = {
+  daily: [
+    {
+      id: 'sc-kin',
+      tag: '家人与父母',
+      category: 'kinship',
+      excuse: 'waiting_perfect_time',
+      question: '你有多久，没跟爸妈认真吃过一顿不看手机的饭了？',
+      okLabel: '最近刚陪过',
+      debtLabel: '拖了好久了…',
+      title: '陪爸妈认真吃一顿不看手机的饭',
+      quote: '总觉得等放假、等这阵忙完再好好陪他们，结果每次见面都在看手机或匆匆离开。',
+    },
+    {
+      id: 'sc-bond',
+      tag: '老友与联系',
+      category: 'bond',
+      excuse: 'awkwardness',
+      question: '微信里，是不是躺着一个说了「改天聚」却一两年没联系的老朋友？',
+      okLabel: '经常联系',
+      debtLabel: '确实躺着…',
+      title: '约那个一直没联系的老朋友吃顿饭',
+      quote: '上次分开时说回头有空一定聚，后来隔得太久，连发一句问候都觉得有点唐突。',
+    },
+    {
+      id: 'sc-opus',
+      tag: '一直想做的事',
+      category: 'opus',
+      excuse: 'perfectionism',
+      question: '有没有一个你一直等「准备充分」再开始、至今没动手的想法？',
+      okLabel: '已经在做了',
+      debtLabel: '一直拖着…',
+      title: '动手做那个一直说等准备好的作品',
+      quote: '总觉得资料还没看全、条件还不够好，其实一直在躲着交出粗糙第一版的那天。',
+    },
+    {
+      id: 'sc-self',
+      tag: '欠自己的生活',
+      category: 'self',
+      excuse: 'low_energy',
+      question: '有没有一本落灰的旧书/乐器，或一份拖着没去复查的体检单？',
+      okLabel: '都没有',
+      debtLabel: '被说中了…',
+      title: '把落灰的旧爱好或体检复查捡起来',
+      quote: '别人交代的事从不迟到，唯独答应自己的身体、休息和热爱一再往后推。',
+    },
+    {
+      id: 'sc-heart',
+      tag: '未说出口的话',
+      category: 'bond',
+      excuse: 'awkwardness',
+      question: '有没有一句想说出口的「谢谢」或「对不起」，一直拖到了今天？',
+      okLabel: '没有遗憾',
+      debtLabel: '还藏在心里…',
+      title: '认真说出那句一直没开口的话',
+      quote: '在对话框里打了一半又删掉，其实早点说出口，两个人都轻松。',
+    },
+  ],
+  kinship: [
+    {
+      id: 'sk-checkup',
+      tag: '父母健康',
+      category: 'kinship',
+      excuse: 'waiting_perfect_time',
+      question: '说过带爸妈做一次全面体检，是不是已经拖过了好几个冬天？',
+      okLabel: '今年查过了',
+      debtLabel: '一直没安排…',
+      title: '安排爸妈做一次全面体检',
+      quote: '每次听他们说老毛病犯了都说等放假带去检查，却一拖又是一年。',
+    },
+    {
+      id: 'sk-dish',
+      tag: '家的味道',
+      category: 'kinship',
+      excuse: 'waiting_perfect_time',
+      question: '有没有一道爸妈最拿手的家常菜，你总说「下次回家跟您学」？',
+      okLabel: '已经学会了',
+      debtLabel: '还没学过…',
+      title: '跟爸妈学做那道最拿手的家常菜',
+      quote: '总以为那道菜永远在餐桌上等着，却从没认真在厨房旁边记过一次步骤。',
+    },
+    {
+      id: 'sk-voice',
+      tag: '留住声音',
+      category: 'kinship',
+      excuse: 'overwhelm',
+      question: '家里老人年轻时的故事和老相册，你是不是一直说回头整理备份？',
+      okLabel: '已经存好了',
+      debtLabel: '还没动过…',
+      title: '把家里的旧相册扫描备份并录一段家常聊天',
+      quote: '相册已经微微泛黄，声音和旧故事如果现在不留下来，以后只能靠回忆拼凑。',
+    },
+    {
+      id: 'sk-mentor',
+      tag: '念念不忘的人',
+      category: 'bond',
+      excuse: 'awkwardness',
+      question: '有没有一位曾经拉过你一把的老师或前辈，总想「等混好了再联系」？',
+      okLabel: '一直有问候',
+      debtLabel: '确实没发过…',
+      title: '给曾帮过自己的前辈或老师发一句近况问候',
+      quote: '其实他们从不在意你有没有功成名就，收到一句平安近况就会很开心。',
+    },
+    {
+      id: 'sk-city',
+      tag: '远方老友',
+      category: 'bond',
+      excuse: 'waiting_perfect_time',
+      question: '有没有一个在别的城市的老友，说过「下次顺路一定去找你」？',
+      okLabel: '最近刚见过',
+      debtLabel: '拖了好几年…',
+      title: '兑现去另一座城市看老友的约定',
+      quote: '高铁明明只要几个小时，却把「顺路再约」变成了朋友圈里彼此的点赞。',
+    },
+  ],
+  self: [
+    {
+      id: 'ss-release',
+      tag: '未竟作品',
+      category: 'opus',
+      excuse: 'perfectionism',
+      question: '有没有一个躺在收藏夹或草稿箱里，始终没发出去的个人作品？',
+      okLabel: '已经发过初版',
+      debtLabel: '还躺在草稿箱…',
+      title: '把草稿箱里的个人作品做出粗糙第一版并发布',
+      quote: '教程囤了上百篇，却一直不敢把不完美的第一版真正交到真实世界面前。',
+    },
+    {
+      id: 'ss-career',
+      tag: '人生换轨',
+      category: 'opus',
+      excuse: 'overwhelm',
+      question: '是不是很久没更新过自己的作品集或简历，明明早就想换一条路走？',
+      okLabel: '早就更新好了',
+      debtLabel: '打开就关掉…',
+      title: '认真整理作品集与简历，为下一阶段铺路',
+      quote: '每天都在消耗中叹气，周末打开空白文档五分钟却因为工程量太大又合上电脑。',
+    },
+    {
+      id: 'ss-body',
+      tag: '身体信号',
+      category: 'self',
+      excuse: 'awkwardness',
+      question: '体检单上写着「建议复查」或一直隐隐不舒服的地方，拖着没去挂号？',
+      okLabel: '都看明白了',
+      debtLabel: '一直拖着没去…',
+      title: '把体检建议复查的那一项去医院彻底看明白',
+      quote: '既嫌挂号麻烦，又有点不敢面对结果，总拿「过两周不忙再去」糊弄自己。',
+    },
+    {
+      id: 'ss-solo',
+      tag: '独处喘息',
+      category: 'self',
+      excuse: 'waiting_perfect_time',
+      question: '你有多久没给自己安排过一次不回工作消息的散步、看展或独行了？',
+      okLabel: '最近刚放松过',
+      debtLabel: '很久没有了…',
+      title: '给自己留出一段不回工作消息的独处时光',
+      quote: '总怕请假耽误事、怕显得太自私，结果紧绷了一整年都没真正喘过一口气。',
+    },
+    {
+      id: 'ss-declutter',
+      tag: '清爽空间',
+      category: 'self',
+      excuse: 'low_energy',
+      question: '手机里爆满的相册和杂乱的角落，是不是每次看到都说周末彻底整理？',
+      okLabel: '一直很清爽',
+      debtLabel: '堆成小山了…',
+      title: '花 15 分钟整理手机相册或桌面最乱的一角',
+      quote: '不必一口气大扫除，今天只清出一小块清爽桌面，心情就会轻很多。',
+    },
+  ],
+};
 
+const STORY_CARDS = STORY_DECKS.daily;
+const DECK_ORDER = ['daily', 'kinship', 'self'];
+let activeDeck = 'daily';
 let storyCardIndex = 0;
 let storyCardDebts = []; // array of collected audit entries from flip cards
 
@@ -521,6 +671,7 @@ function getAudioCtx() {
 }
 
 function playSplitFlapTick() {
+  if (!soundEnabled) return;
   const ctx = getAudioCtx();
   if (!ctx) return;
   try {
@@ -540,6 +691,7 @@ function playSplitFlapTick() {
 }
 
 function playStampSound() {
+  if (!soundEnabled) return;
   const ctx = getAudioCtx();
   if (!ctx) return;
   try {
@@ -559,6 +711,7 @@ function playStampSound() {
 }
 
 function playPaperRipSound() {
+  if (!soundEnabled) return;
   const ctx = getAudioCtx();
   if (!ctx) return;
   try {
@@ -965,6 +1118,115 @@ function computeTailEndStats(currentAge, expectAge, daysPerYear) {
   return { remainingYears, remainingDays, passedPercent };
 }
 
+// ----------------------------------------------------------------------------
+// Theme, Sound Preferences, Almanac Header & Unified 4-Route Navigation
+// ----------------------------------------------------------------------------
+
+function applyTheme(theme, persist = true) {
+  const valid = Object.hasOwn(THEME_LABELS, theme) ? theme : 'cotton';
+  currentTheme = valid;
+  if (document.documentElement) {
+    document.documentElement.dataset.theme = valid;
+  }
+  const labelEl = document.getElementById('theme-cycle-label');
+  if (labelEl) labelEl.textContent = THEME_LABELS[valid];
+  document.querySelectorAll('.theme-opt-btn[data-set-theme]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.setTheme === valid);
+  });
+  if (persist) {
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, valid);
+    } catch { /* storage optional */ }
+  }
+}
+
+function cycleTheme() {
+  const idx = THEME_ORDER.indexOf(currentTheme);
+  const next = THEME_ORDER[(idx + 1) % THEME_ORDER.length];
+  applyTheme(next, true);
+}
+
+function applySoundPref(enabled, persist = true) {
+  soundEnabled = Boolean(enabled);
+  document.getElementById('icon-sound-on')?.classList.toggle('hidden', !soundEnabled);
+  document.getElementById('icon-sound-off')?.classList.toggle('hidden', soundEnabled);
+  const labelEl = document.getElementById('sound-toggle-label');
+  if (labelEl) labelEl.textContent = soundEnabled ? '音效开' : '已静音';
+  document.getElementById('btn-sound-toggle')?.setAttribute('aria-pressed', soundEnabled ? 'true' : 'false');
+  const prefChk = document.getElementById('chk-pref-sound');
+  if (prefChk) prefChk.checked = soundEnabled;
+  const focusChk = document.getElementById('chk-focus-sound');
+  if (focusChk) focusChk.checked = soundEnabled;
+  if (persist) {
+    try {
+      localStorage.setItem(SOUND_STORAGE_KEY, soundEnabled ? '1' : '0');
+    } catch { /* storage optional */ }
+  }
+}
+
+function loadSavedPreferences() {
+  try {
+    const savedTheme = localStorage.getItem(THEME_STORAGE_KEY);
+    applyTheme(savedTheme || 'cotton', false);
+    const savedSound = localStorage.getItem(SOUND_STORAGE_KEY);
+    applySoundPref(savedSound !== '0', false);
+  } catch {
+    applyTheme('cotton', false);
+    applySoundPref(true, false);
+  }
+}
+
+function renderAlmanacHeader(serverToday, items) {
+  const dateEl = document.getElementById('almanac-date-text');
+  const epiEl = document.getElementById('almanac-epigram-text');
+  const momEl = document.getElementById('positive-momentum-pill');
+
+  const todayStr = serverToday && /^\d{4}-\d{2}-\d{2}$/.test(serverToday) ? serverToday : '2026-12-25';
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const wd = weekdays[dt.getUTCDay()] || '';
+  if (dateEl) dateEl.textContent = `${y} 年 ${m} 月 ${d} 日 · ${wd}`;
+
+  const dayOfYear = Math.floor((dt.getTime() - Date.UTC(y, 0, 1)) / 86400000);
+  if (epiEl) {
+    epiEl.textContent = DAILY_EPIGRAMS[Math.abs(dayOfYear) % DAILY_EPIGRAMS.length];
+  }
+
+  if (momEl && Array.isArray(items)) {
+    const personal = items.filter((it) => !it.isSample);
+    const settled = personal.filter((it) => it.status === 'sparked' || (it.status === 'slotted' && it.presentDate));
+    const released = personal.filter((it) => it.status === 'released');
+    if (settled.length > 0) {
+      const totalDays = settled.reduce((sum, it) => sum + Number(it.elapsedDays || 0), 0);
+      momEl.textContent =
+        totalDays > 0
+          ? `已亲手结清 ${settled.length} 笔 · 跨越 ${totalDays.toLocaleString('zh-CN')} 天`
+          : `已亲手兑现 ${settled.length} 笔约定`;
+      momEl.classList.remove('hidden');
+    } else if (released.length > 0) {
+      momEl.textContent = `已轻装放下 ${released.length} 笔旧账`;
+      momEl.classList.remove('hidden');
+    } else {
+      momEl.classList.add('hidden');
+      momEl.textContent = '';
+    }
+  }
+}
+
+function getActiveDeckCards() {
+  return STORY_DECKS[activeDeck] || STORY_DECKS.daily;
+}
+
+function switchStoryDeck(deckKey) {
+  if (!STORY_DECKS[deckKey]) return;
+  activeDeck = deckKey;
+  document.querySelectorAll('.deck-pill[data-deck]').forEach((btn) => {
+    btn.classList.toggle('is-active', btn.dataset.deck === deckKey);
+  });
+  resetStoryCards();
+}
+
 function openCustomWriteMode(prefillScene = null) {
   if (prefillScene && SCENE_CONFIG[prefillScene]) {
     activeScene = prefillScene;
@@ -990,6 +1252,7 @@ function resetStoryCards() {
 }
 
 function renderStoryCard() {
+  const deck = getActiveDeckCards();
   const stepEl = document.getElementById('card-step-text');
   const earlyBtn = document.getElementById('btn-cards-early-print');
   const tagEl = document.getElementById('story-card-tag');
@@ -1003,7 +1266,7 @@ function renderStoryCard() {
   if (!tagEl || !qEl) return;
 
   if (earlyBtn) {
-    earlyBtn.classList.toggle('hidden', storyCardDebts.length === 0 || storyCardIndex >= STORY_CARDS.length);
+    earlyBtn.classList.toggle('hidden', storyCardDebts.length === 0 || storyCardIndex >= deck.length);
     earlyBtn.textContent = `直接打印已选的 (${storyCardDebts.length}) →`;
   }
 
@@ -1013,7 +1276,7 @@ function renderStoryCard() {
     cardEl.style.animation = '';
   }
 
-  if (storyCardIndex >= STORY_CARDS.length) {
+  if (storyCardIndex >= deck.length) {
     if (storyCardDebts.length === 1) {
       const only = storyCardDebts[0];
       runFlipRevealAndPrint({
@@ -1039,17 +1302,17 @@ function renderStoryCard() {
       runAuditFlipAndPrint(storyCardDebts);
       return;
     }
-    if (stepEl) stepEl.textContent = '5 张已翻完';
+    if (stepEl) stepEl.textContent = `${deck.length} 张已翻完`;
     tagEl.textContent = '一切安好';
-    qEl.textContent = '这 5 件事里，你一件都没有亏欠';
+    qEl.textContent = `这 ${deck.length} 件事里，你一件都没有亏欠`;
     choicesEl?.classList.add('hidden');
     durEl?.classList.add('hidden');
     allGoodEl?.classList.remove('hidden');
     return;
   }
 
-  const card = STORY_CARDS[storyCardIndex];
-  if (stepEl) stepEl.textContent = `第 ${storyCardIndex + 1} / ${STORY_CARDS.length} 张`;
+  const card = deck[storyCardIndex];
+  if (stepEl) stepEl.textContent = `第 ${storyCardIndex + 1} / ${deck.length} 张`;
   tagEl.textContent = card.tag;
   qEl.textContent = card.question;
   if (okBtn) okBtn.textContent = card.okLabel;
@@ -1060,8 +1323,9 @@ function renderStoryCard() {
 }
 
 function finishStoryCardsNow() {
+  const deck = getActiveDeckCards();
   if (storyCardDebts.length === 1) {
-    storyCardIndex = STORY_CARDS.length;
+    storyCardIndex = deck.length;
     renderStoryCard();
   } else if (storyCardDebts.length >= 2) {
     runAuditFlipAndPrint(storyCardDebts);
@@ -1075,7 +1339,7 @@ function renderScenePrompts() {
 }
 
 function renderAuditChecklist() {
-  // Retained safely for backward-compat calls; front door now uses the 5-card zero-form flip flow.
+  // Retained safely for backward-compat calls; front door uses the 3 curated 5-card decks.
 }
 
 function switchMachineMode(mode) {
@@ -1106,32 +1370,52 @@ function makeSerialCode(receipt, todayStr) {
   return `NO. ${todayStr.replace(/-/g, '')}-${tail}`;
 }
 
+function navigateTo(route, { updateHash = true, keepDetail = false } = {}) {
+  const next = VALID_ROUTES.includes(route) ? route : 'today';
+  if (next !== 'today') {
+    flipAnimToken++;
+    if (tearResultTimer) {
+      clearTimeout(tearResultTimer);
+      tearResultTimer = null;
+    }
+  }
+  if (!keepDetail && activeDetailItemId) {
+    closeItemDetail();
+  }
+  currentRoute = next;
+  document.querySelectorAll('.nav-item[data-route]').forEach((item) => {
+    const active = item.dataset.route === next;
+    item.classList.toggle('is-active', active);
+    item.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  document.querySelectorAll('.mobile-nav-item[data-route]').forEach((item) => {
+    item.classList.toggle('is-active', item.dataset.route === next);
+  });
+  VALID_ROUTES.forEach((r) => {
+    document.getElementById(`view-${r}`)?.classList.toggle('is-active', r === next);
+  });
+  if (updateHash && typeof window !== 'undefined' && window.location && window.location.hash !== `#${next}`) {
+    if (window.history && typeof window.history.pushState === 'function') {
+      window.history.pushState(null, '', `#${next}`);
+    } else {
+      window.location.hash = next;
+    }
+  }
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
 function openMachineView(resetToCompose = false) {
-  document.body.classList.add('mode-machine');
-  document.body.classList.remove('mode-drawer');
-  document.getElementById('machine-stage')?.classList.remove('hidden');
-  document.getElementById('deep-drawer-view')?.classList.add('hidden');
-  document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'false');
+  navigateTo('today');
   if (resetToCompose) {
     showMachineStage('stage-compose');
     resetStoryCards();
   }
-  if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 function openDrawerView(paneId = 'pane-ledger') {
-  flipAnimToken++;
-  if (tearResultTimer) {
-    clearTimeout(tearResultTimer);
-    tearResultTimer = null;
-  }
-  document.body.classList.remove('mode-machine');
-  document.body.classList.add('mode-drawer');
-  document.getElementById('machine-stage')?.classList.add('hidden');
-  document.getElementById('deep-drawer-view')?.classList.remove('hidden');
-  document.getElementById('btn-toggle-drawer')?.setAttribute('aria-expanded', 'true');
-  if (paneId) switchWorkspace(paneId);
-  if (typeof window !== 'undefined') window.scrollTo({ top: 0, behavior: 'smooth' });
+  switchWorkspace(paneId);
 }
 
 function showMachineStage(stageId) {
@@ -1157,16 +1441,16 @@ function renderSavedPeek(items) {
   }
   peekEl.innerHTML = `
     <div class="saved-peek-title">
-      <span>抽屉里你最近收下的欠条（点击重新出纸）</span>
-      <button type="button" class="btn-desk-link" data-open-drawer-peek="1">全部抽屉 →</button>
+      <span>时光账本里最近的欠条（点击重新出纸）</span>
+      <button type="button" class="text-link-quiet" data-open-drawer-peek="1">全部账本 →</button>
     </div>
     <div class="saved-peek-list">
       ${personal
         .map(
           (it) => `
         <button type="button" class="saved-peek-card" data-peek-item="${escapeHtml(it.id)}">
-          <strong style="font-size:0.86rem;line-height:1.35;">${escapeHtml(it.title)}</strong>
-          <span class="mono-num" style="font-size:0.75rem;color:${it.status === 'drifting' ? '#f38c84' : '#7ad6b4'};">
+          <strong style="font-size:0.88rem;line-height:1.35;">${escapeHtml(it.title)}</strong>
+          <span class="mono-num" style="font-size:0.76rem;color:${it.status === 'drifting' ? 'var(--cinnabar)' : 'var(--pine)'};white-space:nowrap;">
             ${it.status === 'drifting' ? `已逾期 ${it.isApproximateElapsed ? '约 ' : ''}${it.elapsedDays.toLocaleString('zh-CN')} 天` : '已迈出兑现第一步'}
           </span>
         </button>`
@@ -1319,7 +1603,7 @@ function renderReceiptCard(receipt) {
 
   const storeBtn = document.getElementById('btn-rcpt-store');
   if (storeBtn) {
-    storeBtn.textContent = receipt.id ? '在抽屉中查看' : '存进抽屉';
+    storeBtn.textContent = receipt.id ? '在账本中查看' : '存进账本';
   }
 
   const diptychBtn = document.getElementById('btn-rcpt-diptych');
@@ -1359,7 +1643,7 @@ function renderAuditReceipt(analysis) {
   const storeAllBtn = document.getElementById('btn-audit-store-all');
   if (storeAllBtn) {
     storeAllBtn.disabled = false;
-    storeAllBtn.textContent = `收进我的抽屉 (${analysis.items.length})`;
+    storeAllBtn.textContent = `收进时光账本 (${analysis.items.length})`;
   }
 }
 
@@ -2831,7 +3115,7 @@ function buildDiptychHtml(item) {
           <span>当年的记录底片 · ${escapeHtml(item.originDate)}</span>
           <span>点下方「去兑现」并补上今天的进展后，可生成前后对比图</span>
         </div>
-        <div class="diptych-stage" style="height:200px;">
+        <div class="diptych-stage" style="height:260px;">
           <div class="diptych-layer diptych-past" style="${pastBgStyle}">
             <div class="diptych-overlay-scrim"></div>
             <span class="diptych-stamp">${escapeHtml(left.stamp)}</span>
@@ -2897,6 +3181,70 @@ function buildDiptychHtml(item) {
   `;
 }
 
+function getCategorySvg(cat) {
+  if (cat === 'kinship') {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9.5 21v-6h5v6"/></svg>';
+  }
+  if (cat === 'bond') {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>';
+  }
+  if (cat === 'opus') {
+    return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>';
+  }
+  return '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>';
+}
+
+function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overdue') {
+  let list = filter === 'all' ? [...items] : items.filter((it) => it.status === filter);
+  const q = String(query || '').trim().toLowerCase();
+  if (q) {
+    list = list.filter((it) => {
+      const haystack = [
+        it.title,
+        it.originQuote,
+        it.presentNote,
+        it.firstStepAction,
+        it.releaseNote,
+        it.killList,
+        it.falsifiableMilestone,
+        CATEGORY_LABELS[it.category],
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return haystack.includes(q);
+    });
+  }
+  if (sortMode === 'updated') {
+    list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  } else if (sortMode === 'oldest') {
+    list.sort((a, b) => String(a.originDate || '').localeCompare(String(b.originDate || '')));
+  } else {
+    // 'overdue': active items sorted by longest elapsed days first, released items softly after
+    list.sort((a, b) => {
+      const relDiff = (a.status === 'released' ? 1 : 0) - (b.status === 'released' ? 1 : 0);
+      if (relDiff !== 0) return relDiff;
+      const dayDiff = Number(b.elapsedDays || 0) - Number(a.elapsedDays || 0);
+      if (dayDiff !== 0) return dayDiff;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+  }
+  return list;
+}
+
+function formatItemStatusShort(item) {
+  if (item.status === 'drifting') {
+    return `未兑现 · 已逾期 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`;
+  }
+  if (item.status === 'sparked') {
+    return `已兑现${item.presentDate ? ` · ${item.presentDate}` : ''}`;
+  }
+  if (item.status === 'slotted') {
+    return `大事字据 #${String(item.slotIndex || 1).padStart(2, '0')}${item.reviewDueDate ? ` · ${item.reviewDueDate} 验收` : ''}`;
+  }
+  return '已撕掉放下';
+}
+
 function renderLedger(items) {
   const sampleBanner = document.getElementById('sample-banner');
   const sampleItemCount = items.filter((it) => it.isSample).length;
@@ -2908,43 +3256,65 @@ function renderLedger(items) {
     sampleTextEl.textContent =
       sampleItemCount > 0
         ? `当前含 ${sampleItemCount} 条示例记录（编辑或兑现后自动转为个人记录）。`
-        : `防拖延页含 ${sampleRuleCount} 条默认示例提醒。`;
+        : `生命刻度页含 ${sampleRuleCount} 条默认防拖延示例守则。`;
   }
 
-  const filtered = currentFilter === 'all' ? items : items.filter((it) => it.status === currentFilter);
+  const filtered = filterAndSortItems(items, currentFilter, searchQuery, sortBy);
   const statsEl = document.getElementById('ledger-stats-summary');
-  if (statsEl) statsEl.textContent = `共 ${filtered.length} 条`;
+  if (statsEl) {
+    statsEl.textContent =
+      filtered.length === items.length ? `共 ${items.length} 条` : `显示 ${filtered.length} / ${items.length} 条`;
+  }
 
   const listEl = document.getElementById('ledger-list');
+  if (!listEl) return;
+
   if (filtered.length === 0) {
+    const hasFilterOrSearch = currentFilter !== 'all' || Boolean(searchQuery.trim());
+    if (hasFilterOrSearch && items.length > 0) {
+      listEl.innerHTML = `
+        <div class="empty-ledger-box">
+          <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/><path d="M8 11h6"/>
+          </svg>
+          <p style="font-family:var(--font-serif);font-size:1.1rem;margin:0 0 0.4rem;">没有找到匹配的欠条</p>
+          <p class="field-hint" style="margin:0 0 1rem;">换个关键词试试，或清除当前的筛选条件。</p>
+          <button type="button" class="btn btn-primary" id="btn-empty-clear-filter">清除搜索与筛选</button>
+        </div>
+      `;
+      document.getElementById('btn-empty-clear-filter')?.addEventListener('click', () => {
+        searchQuery = '';
+        currentFilter = 'all';
+        const searchEl = document.getElementById('ledger-search-input');
+        if (searchEl) searchEl.value = '';
+        document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
+        if (appState) renderLedger(appState.items);
+      });
+      return;
+    }
+
     listEl.innerHTML = `
       <div class="empty-ledger-box">
-        <p style="font-family:var(--font-serif);font-size:1.1rem;margin:0 0 0.45rem;">这里还是空的</p>
-        <p class="field-hint" style="margin:0 0 1rem;">回欠条机翻几张卡，或直接记一件你一直拖着的事。</p>
-        <button type="button" class="btn btn-primary" id="btn-empty-salvage">+ 记第一件事</button>
+        <svg class="empty-svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 8h6M9 12h4"/>
+        </svg>
+        <p style="font-family:var(--font-serif);font-size:1.12rem;margin:0 0 0.4rem;">时光账本还是空的</p>
+        <p class="field-hint" style="margin:0 0 1.1rem;">回「今日欠条」翻几张卡，或直接记一件你一直拖着的事。</p>
+        <div style="display:flex;gap:0.55rem;flex-wrap:wrap;justify-content:center;">
+          <button type="button" class="btn btn-primary" id="btn-empty-to-today">去今日翻卡</button>
+          <button type="button" class="btn" id="btn-empty-salvage">+ 手写记一条</button>
+        </div>
       </div>
     `;
+    document.getElementById('btn-empty-to-today')?.addEventListener('click', () => openMachineView(true));
     document.getElementById('btn-empty-salvage')?.addEventListener('click', () => openSalvageDrawer());
     return;
   }
 
   listEl.innerHTML = filtered
     .map((item) => {
-      const isSealed = Boolean(item.sealHash);
-      const canEditDraft = item.status === 'drifting' && !isSealed && !item.presentDate;
-      const canAddMilestone = item.status === 'sparked' || item.status === 'slotted';
-      const canRunFocusTimer = item.status !== 'released' && Boolean(item.firstStepAction);
       const sampleBadge = item.isSample ? `<span class="sample-tag">示例</span>` : '';
-
-      const statusText =
-        item.status === 'drifting'
-          ? `未兑现 · 已逾期 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`
-          : item.status === 'sparked'
-            ? `已兑现${item.presentDate ? ` · ${item.presentDate}` : ''}`
-            : item.status === 'slotted'
-              ? `大事字据 #${String(item.slotIndex || 1).padStart(2, '0')}${item.reviewDueDate ? ` · ${item.reviewDueDate} 验收` : ''}`
-              : '已撕掉放下';
-
+      const statusText = formatItemStatusShort(item);
       const excerptText =
         item.status === 'released' && item.releaseNote
           ? `放下理由：${item.releaseNote}`
@@ -2953,129 +3323,215 @@ function renderLedger(items) {
             : item.firstStepAction
               ? `第一步：${item.firstStepAction}`
               : item.originQuote;
-
-      const covenantCells = [];
-      if (item.firstStepAction) covenantCells.push(`<div class="covenant-cell"><strong>第一步</strong><span>${escapeHtml(item.firstStepAction)}</span></div>`);
-      if (item.killList) covenantCells.push(`<div class="covenant-cell"><strong>暂停的次要事项</strong><span>${escapeHtml(item.killList)}</span></div>`);
-      if (item.fearTruth) covenantCells.push(`<div class="covenant-cell"><strong>真实顾虑</strong><span>${escapeHtml(item.fearTruth)}</span></div>`);
-      if (item.falsifiableMilestone) covenantCells.push(`<div class="covenant-cell"><strong>验收标准</strong><span>${escapeHtml(item.falsifiableMilestone)}</span></div>`);
-      if (item.confidencePercent != null) covenantCells.push(`<div class="covenant-cell"><strong>立据把握度</strong><span class="mono-num">${item.confidencePercent}%</span></div>`);
-      if (item.killCriteria) covenantCells.push(`<div class="covenant-cell"><strong>止损触发线</strong><span>${escapeHtml(item.killCriteria)}</span></div>`);
-
-      const milestonesHtml =
-        item.milestones && item.milestones.length > 0
-          ? `<div>
-              <strong style="font-size:0.78rem;color:var(--stone);">阶段进展 (${item.milestones.length})</strong>
-              <div class="milestone-timeline-list">
-                ${[...item.milestones]
-                  .sort((a, b) => a.date.localeCompare(b.date))
-                  .map(
-                    (m) => `
-                  <div>
-                    <div class="milestone-node-date">${escapeHtml(m.date)}</div>
-                    <div style="font-size:0.84rem;">${escapeHtml(m.note)}</div>
-                    ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="阶段配图" />` : ''}
-                  </div>`
-                  )
-                  .join('')}
-              </div>
-            </div>`
-          : '';
-
-      const verdictsHtml =
-        item.verdicts && item.verdicts.length > 0
-          ? `<div>
-              <strong style="font-size:0.78rem;color:var(--stone);">到期复盘 (${item.verdicts.length})</strong>
-              ${item.verdicts
-                .map(
-                  (v) => `
-                <div style="font-size:0.83rem;margin-top:0.35rem;">
-                  <strong>[${escapeHtml(VERDICT_LABELS[v.outcome] || v.outcome)}]</strong>
-                  <span class="mono-num field-hint"> ${escapeHtml(v.createdAt.slice(0, 10))}</span>
-                  <div>${escapeHtml(v.reflection)}</div>
-                </div>`
-                )
-                .join('')}
-            </div>`
-          : '';
-
-      const sealHtml = item.sealHash
-        ? `<div class="seal-hash-code">防篡改字据指纹 SHA-256：${escapeHtml(item.sealHash)}</div>`
-        : '';
-
-      // Primary action (1 clear CTA per status)
-      const primaryBtn =
-        item.status === 'drifting'
-          ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">去兑现</button>`
-          : item.status === 'sparked'
-            ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">补充进展</button>`
-            : item.status === 'slotted' && isSealed
-              ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">到期复盘</button>`
-              : item.status === 'slotted'
-                ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">完善并锁字据</button>`
-                : '';
-
-      const secondaryBtn =
-        item.status !== 'released'
-          ? `<button type="button" class="btn btn-reprint-receipt" data-id="${escapeHtml(item.id)}">印出欠条</button>`
-          : !isSealed || item.isSample
-            ? `<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`
-            : '';
-
-      const moreButtons = [];
-      if (canRunFocusTimer) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-focus" data-id="${escapeHtml(item.id)}">破冰计时</button>`);
-      if (canAddMilestone) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">+ 追加进展</button>`);
-      if (!isSealed && item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">占名额立字据</button>`);
-      if (item.reviewDueDate || isSealed) moreButtons.push(`<a class="btn btn-quiet" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>日历提醒 (.ics)</a>`);
-      if (canEditDraft) moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改</button>`);
-      if (item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">撕掉放下</button>`);
-      if ((!isSealed || item.isSample) && item.status !== 'released') moreButtons.push(`<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`);
-
-      const hasMoreContent =
-        moreButtons.length > 0 || covenantCells.length > 0 || milestonesHtml || verdictsHtml || sealHtml;
+      const thumbUrl = item.presentMediaUrl || item.originMediaUrl || null;
 
       return `
-        <article id="item-card-${escapeHtml(item.id)}" class="ledger-sheet status-${escapeHtml(item.status)}">
-          <div class="sheet-top-meta">
-            <span class="status-line status-text-${escapeHtml(item.status)}">
-              <span class="status-dot is-${escapeHtml(item.status)}" aria-hidden="true"></span>
-              ${escapeHtml(statusText)}
-            </span>
-            <div style="display:flex;align-items:center;gap:0.45rem;">
+        <article id="item-card-${escapeHtml(item.id)}" class="master-card status-${escapeHtml(item.status)}" data-open-detail="${escapeHtml(item.id)}" tabindex="0" role="button" aria-label="查看详情：${escapeHtml(item.title)}">
+          <div class="master-cat-icon is-${escapeHtml(item.status)}">
+            ${getCategorySvg(item.category)}
+          </div>
+          <div class="master-card-body">
+            <div class="master-card-top">
+              <span class="status-line status-text-${escapeHtml(item.status)}">
+                <span class="status-dot is-${escapeHtml(item.status)}" aria-hidden="true"></span>
+                ${escapeHtml(statusText)}
+              </span>
               ${sampleBadge}
               <span class="field-hint mono-num">立于 ${escapeHtml(item.originDate)}</span>
             </div>
+            <h3 class="master-card-title">${escapeHtml(item.title)}</h3>
+            <p class="master-card-excerpt">${escapeHtml(excerptText)}</p>
           </div>
-
-          <h3 class="sheet-title">${escapeHtml(item.title)}</h3>
-          <p class="sheet-excerpt">${escapeHtml(excerptText)}</p>
-
-          ${buildDiptychHtml(item)}
-
-          <div class="sheet-actions">
-            ${primaryBtn}
-            ${secondaryBtn}
+          ${thumbUrl ? `<img class="master-card-thumb" src="${escapeHtml(thumbUrl)}" alt="" loading="lazy" />` : ''}
+          <div class="master-card-right">
             ${
-              hasMoreContent
-                ? `<details class="card-more-menu">
-                    <summary>详情与更多 ▾</summary>
-                    <div class="card-more-panel">
-                      ${covenantCells.length > 0 ? `<div class="covenant-grid">${covenantCells.join('')}</div>` : ''}
-                      ${milestonesHtml}
-                      ${verdictsHtml}
-                      ${sealHtml}
-                      ${moreButtons.length > 0 ? `<div class="card-more-actions">${moreButtons.join('')}</div>` : ''}
-                    </div>
-                  </details>`
+              item.status !== 'released'
+                ? `<button type="button" class="icon-only-btn btn-reprint-receipt" data-id="${escapeHtml(item.id)}" title="印出热敏欠条" aria-label="印出热敏欠条">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                  </button>`
                 : ''
             }
+            <svg class="master-chevron" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"/>
+            </svg>
           </div>
-
-          ${buildWorkbenchHtml(item)}
         </article>
       `;
     })
     .join('');
+}
+
+function openItemDetail(itemId, wbMode = null, preferredSlot = null) {
+  if (!appState) return;
+  const item = appState.items.find((it) => it.id === itemId);
+  if (!item) return;
+  activeDetailItemId = itemId;
+  if (wbMode) {
+    activeWorkbench = { itemId, mode: wbMode, ...(preferredSlot ? { preferredSlot } : {}) };
+  } else if (activeWorkbench?.itemId !== itemId) {
+    activeWorkbench = null;
+  }
+  document.getElementById('detail-drawer-backdrop')?.classList.remove('hidden');
+  renderDetailDrawer();
+}
+
+function closeItemDetail() {
+  activeDetailItemId = null;
+  activeWorkbench = null;
+  document.getElementById('detail-drawer-backdrop')?.classList.add('hidden');
+}
+
+function renderDetailDrawer() {
+  const backdrop = document.getElementById('detail-drawer-backdrop');
+  const pillEl = document.getElementById('detail-status-pill');
+  const bodyEl = document.getElementById('detail-drawer-body');
+  if (!backdrop || !bodyEl) return;
+
+  if (!activeDetailItemId || !appState) {
+    backdrop.classList.add('hidden');
+    return;
+  }
+
+  const item = appState.items.find((it) => it.id === activeDetailItemId);
+  if (!item) {
+    closeItemDetail();
+    return;
+  }
+
+  const isSealed = Boolean(item.sealHash);
+  const canEditDraft = item.status === 'drifting' && !isSealed && !item.presentDate;
+  const canAddMilestone = item.status === 'sparked' || item.status === 'slotted';
+  const canRunFocusTimer = item.status !== 'released' && Boolean(item.firstStepAction);
+
+  if (pillEl) {
+    pillEl.className = `detail-status-pill is-${item.status}`;
+    pillEl.textContent = formatItemStatusShort(item);
+  }
+
+  const metaParts = [
+    CATEGORY_LABELS[item.category] || '生活事项',
+    `立于 ${item.originDate}`,
+    `距今 ${formatDaysHuman(item.elapsedDays, item.isApproximateElapsed)}`,
+  ];
+  if (item.emotionTag && EMOTION_META[item.emotionTag]) {
+    metaParts.push(`卡点：${EMOTION_META[item.emotionTag].label}`);
+  }
+
+  const primaryBtn =
+    item.status === 'drifting'
+      ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">去兑现</button>`
+      : item.status === 'sparked'
+        ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">补充进展</button>`
+        : item.status === 'slotted' && isSealed
+          ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">到期复盘</button>`
+          : item.status === 'slotted'
+            ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">完善并锁字据</button>`
+            : '';
+
+  const actionBtns = [];
+  if (primaryBtn) actionBtns.push(primaryBtn);
+  if (item.status !== 'released') {
+    actionBtns.push(`<button type="button" class="btn btn-reprint-receipt" data-id="${escapeHtml(item.id)}">印出热敏欠条</button>`);
+  }
+  if (canRunFocusTimer) {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-open-focus" data-id="${escapeHtml(item.id)}">破冰计时</button>`);
+  }
+  if (canAddMilestone) {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">+ 追加进展</button>`);
+  }
+  if (!isSealed && item.status !== 'released') {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">占名额立字据</button>`);
+  }
+  if (item.reviewDueDate || isSealed) {
+    actionBtns.push(`<a class="btn btn-quiet" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>日历提醒 (.ics)</a>`);
+  }
+  if (canEditDraft) {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改草稿</button>`);
+  }
+  if (item.status !== 'released') {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">撕掉放下</button>`);
+  }
+  if (!isSealed || item.isSample) {
+    actionBtns.push(`<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`);
+  }
+
+  const covenantCells = [];
+  if (item.firstStepAction) covenantCells.push(`<div class="covenant-cell"><strong>第一步</strong><span>${escapeHtml(item.firstStepAction)}</span></div>`);
+  if (item.presentNote) covenantCells.push(`<div class="covenant-cell"><strong>兑现后感受</strong><span>${escapeHtml(item.presentNote)}</span></div>`);
+  if (item.killList) covenantCells.push(`<div class="covenant-cell"><strong>暂停的次要事项</strong><span>${escapeHtml(item.killList)}</span></div>`);
+  if (item.fearTruth) covenantCells.push(`<div class="covenant-cell"><strong>真实顾虑</strong><span>${escapeHtml(item.fearTruth)}</span></div>`);
+  if (item.falsifiableMilestone) covenantCells.push(`<div class="covenant-cell"><strong>验收标准</strong><span>${escapeHtml(item.falsifiableMilestone)}</span></div>`);
+  if (item.confidencePercent != null) covenantCells.push(`<div class="covenant-cell"><strong>立据把握度</strong><span class="mono-num">${item.confidencePercent}%</span></div>`);
+  if (item.killCriteria) covenantCells.push(`<div class="covenant-cell"><strong>止损触发线</strong><span>${escapeHtml(item.killCriteria)}</span></div>`);
+
+  const releaseHtml =
+    item.status === 'released' && item.releaseNote
+      ? `<div class="detail-section-label">正式放下记录</div>
+         <div class="covenant-cell"><strong>告别理由</strong><span>${escapeHtml(item.releaseNote)}</span></div>`
+      : '';
+
+  const milestonesHtml =
+    item.milestones && item.milestones.length > 0
+      ? `<div class="detail-section-label">阶段进展时间轴 (${item.milestones.length})</div>
+         <div class="milestone-timeline-list">
+           ${[...item.milestones]
+             .sort((a, b) => a.date.localeCompare(b.date))
+             .map(
+               (m) => `
+             <div>
+               <div class="milestone-node-date">${escapeHtml(m.date)}</div>
+               <div style="font-size:0.86rem;">${escapeHtml(m.note)}</div>
+               ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="阶段配图" />` : ''}
+             </div>`
+             )
+             .join('')}
+         </div>`
+      : '';
+
+  const verdictsHtml =
+    item.verdicts && item.verdicts.length > 0
+      ? `<div class="detail-section-label">到期对照复盘 (${item.verdicts.length})</div>
+         <div style="display:flex;flex-direction:column;gap:0.55rem;">
+           ${item.verdicts
+             .map(
+               (v) => `
+             <div class="covenant-cell">
+               <strong>${escapeHtml(VERDICT_LABELS[v.outcome] || v.outcome)} · <span class="mono-num">${escapeHtml(v.createdAt.slice(0, 10))}</span></strong>
+               <span>${escapeHtml(v.reflection)}</span>
+             </div>`
+             )
+             .join('')}
+         </div>`
+      : '';
+
+  const sealHtml = item.sealHash
+    ? `<div class="detail-section-label">防篡改字据存证</div>
+       <div class="covenant-cell"><div class="seal-hash-code">SHA-256 · ${escapeHtml(item.sealHash)}</div></div>`
+    : '';
+
+  bodyEl.innerHTML = `
+    <h2 id="detail-drawer-title" class="detail-title">${escapeHtml(item.title)}</h2>
+    <div class="detail-meta-strip">
+      ${metaParts.map((p) => `<span>${escapeHtml(p)}</span>`).join('<span>·</span>')}
+      ${item.isSample ? '<span class="sample-tag">示例</span>' : ''}
+    </div>
+
+    <blockquote class="detail-quote-block">「${escapeHtml(item.originQuote)}」</blockquote>
+
+    ${buildDiptychHtml(item)}
+
+    <div class="detail-action-grid">
+      ${actionBtns.join('')}
+    </div>
+
+    ${buildWorkbenchHtml(item)}
+
+    ${releaseHtml}
+    ${covenantCells.length > 0 ? `<div class="detail-section-label">行动与字据细则</div><div class="covenant-grid">${covenantCells.join('')}</div>` : ''}
+    ${milestonesHtml}
+    ${verdictsHtml}
+    ${sealHtml}
+  `;
 }
 
 function renderRules(rules) {
@@ -3109,7 +3565,7 @@ function renderRules(rules) {
 // ----------------------------------------------------------------------------
 
 function playGentleChime() {
-  if (!document.getElementById('chk-focus-sound')?.checked) return;
+  if (!soundEnabled || !document.getElementById('chk-focus-sound')?.checked) return;
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return;
@@ -3444,10 +3900,8 @@ function renderRitualBody() {
   document.getElementById('btn-ritual-act')?.addEventListener('click', (e) => {
     const id = e.currentTarget.dataset.id;
     document.getElementById('ritual-modal').classList.add('hidden');
-    switchWorkspace('pane-ledger');
-    activeWorkbench = { itemId: id, mode: 'spark' };
-    renderLedger(appState.items);
-    document.getElementById(`item-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    navigateTo('ledger');
+    openItemDetail(id, 'spark');
   });
   document.getElementById('form-ritual-release')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -3476,6 +3930,7 @@ function renderRitualBody() {
 function applyState(nextState) {
   appState = nextState;
   syncMachineYearOptions(appState.serverToday);
+  renderAlmanacHeader(appState.serverToday, appState.items);
   renderScenePrompts();
   renderTailEndWidget();
   renderProcrastinationProfile(appState.items);
@@ -3485,6 +3940,9 @@ function applyState(nextState) {
   renderSlotPickerDrawer();
   renderLedger(appState.items);
   renderRules(appState.rules);
+  if (activeDetailItemId) {
+    renderDetailDrawer();
+  }
   if (activeReceipt?.id) {
     const fresh = appState.items.find((it) => it.id === activeReceipt.id);
     if (fresh && fresh.status !== 'released') {
@@ -3494,20 +3952,19 @@ function applyState(nextState) {
 }
 
 function switchWorkspace(paneId) {
-  document.querySelectorAll('.workspace-tab').forEach((tab) => {
-    const active = tab.dataset.pane === paneId;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', active ? 'true' : 'false');
-  });
-  document.querySelectorAll('.workspace-pane').forEach((pane) => {
-    pane.classList.toggle('is-active', pane.id === paneId);
-  });
+  if (paneId === 'pane-slots' || paneId === 'pane-rules') {
+    navigateTo('life');
+  } else if (paneId === 'pane-vault') {
+    navigateTo('archive');
+  } else {
+    navigateTo('ledger');
+  }
 }
 
 function openSalvageDrawer() {
   activeSlotPicker = null;
   renderSlotPickerDrawer();
-  switchWorkspace('pane-ledger');
+  navigateTo('ledger');
   const drawer = document.getElementById('salvage-drawer');
   drawer.classList.remove('hidden');
   drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -3584,12 +4041,97 @@ function bindEvents() {
   });
 
   // ==========================================================================
-  // Front Door: Prototype 1 Warm Paper 5-Card Flow + Minimal Custom Writer
+  // Mature App Shell Navigation, Theme/Sound Preferences & Keyboard Shortcuts
   // ==========================================================================
 
   document.getElementById('btn-brand-home')?.addEventListener('click', () => openMachineView(true));
-  document.getElementById('btn-toggle-drawer')?.addEventListener('click', () => openDrawerView('pane-ledger'));
-  document.getElementById('btn-back-to-machine')?.addEventListener('click', () => openMachineView(false));
+  document.getElementById('btn-mobile-brand')?.addEventListener('click', () => openMachineView(true));
+
+  const openNewReceiptFlow = () => {
+    navigateTo('today');
+    showMachineStage('stage-compose');
+    openCustomWriteMode();
+  };
+  document.getElementById('btn-quick-new')?.addEventListener('click', openNewReceiptFlow);
+  document.getElementById('btn-mobile-new')?.addEventListener('click', openNewReceiptFlow);
+
+  document.querySelectorAll('.nav-item[data-route], .mobile-nav-item[data-route]').forEach((btn) => {
+    btn.addEventListener('click', () => navigateTo(btn.dataset.route));
+  });
+
+  // Theme & Sound Preferences (Sidebar + Mobile Topbar + Archive Prefs Card)
+  document.getElementById('btn-theme-cycle')?.addEventListener('click', () => cycleTheme());
+  document.getElementById('btn-mobile-theme')?.addEventListener('click', () => cycleTheme());
+  document.querySelectorAll('.theme-opt-btn[data-set-theme]').forEach((btn) => {
+    btn.addEventListener('click', () => applyTheme(btn.dataset.setTheme, true));
+  });
+  document.getElementById('btn-sound-toggle')?.addEventListener('click', () => applySoundPref(!soundEnabled, true));
+  document.getElementById('chk-pref-sound')?.addEventListener('change', (e) => applySoundPref(e.target.checked, true));
+
+  // Hash & History Navigation
+  if (typeof window !== 'undefined') {
+    const syncRouteFromHash = () => {
+      const h = (window.location?.hash || '').replace(/^#/, '');
+      if (VALID_ROUTES.includes(h) && h !== currentRoute) {
+        navigateTo(h, { updateHash: false });
+      }
+    };
+    window.addEventListener('hashchange', syncRouteFromHash);
+    window.addEventListener('popstate', syncRouteFromHash);
+  }
+
+  // Global Keyboard Shortcuts: Esc (close drawers/modals), / (search ledger), N (new receipt)
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (activeDetailItemId) {
+        closeItemDetail();
+        return;
+      }
+      const focusModal = document.getElementById('focus-timer-modal');
+      if (focusModal && !focusModal.classList.contains('hidden')) {
+        stopFocusInterval();
+        focusModal.classList.add('hidden');
+        return;
+      }
+      const previewModal = document.getElementById('diptych-preview-modal');
+      if (previewModal && !previewModal.classList.contains('hidden')) {
+        previewModal.classList.add('hidden');
+        return;
+      }
+      const ritualModal = document.getElementById('ritual-modal');
+      if (ritualModal && !ritualModal.classList.contains('hidden')) {
+        ritualModal.classList.add('hidden');
+      }
+      return;
+    }
+
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const tag = e.target?.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
+
+    if (e.key === '/') {
+      e.preventDefault();
+      navigateTo('ledger');
+      requestAnimationFrame(() => {
+        const searchEl = document.getElementById('ledger-search-input');
+        if (searchEl) {
+          searchEl.focus();
+          searchEl.select();
+        }
+      });
+    } else if (e.key === 'n' || e.key === 'N') {
+      e.preventDefault();
+      requestAnimationFrame(() => openNewReceiptFlow());
+    }
+  });
+
+  // ==========================================================================
+  // View 1: Today Studio — 3 Curated 5-Card Decks + Minimal Custom Writer
+  // ==========================================================================
+
+  document.querySelectorAll('.deck-pill[data-deck]').forEach((btn) => {
+    btn.addEventListener('click', () => switchStoryDeck(btn.dataset.deck));
+  });
 
   // 5-Card Flip Interactions
   document.getElementById('btn-card-ok')?.addEventListener('click', () => {
@@ -3606,7 +4148,8 @@ function bindEvents() {
   });
   document.querySelectorAll('.duration-pill[data-card-years]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const card = STORY_CARDS[storyCardIndex];
+      const deck = getActiveDeckCards();
+      const card = deck[storyCardIndex];
       if (!card) return;
       const yrs = Number(btn.dataset.cardYears) || 3;
       const todayStr = appState?.serverToday || '2026-12-25';
@@ -3628,7 +4171,10 @@ function bindEvents() {
     });
   });
   document.getElementById('btn-cards-early-print')?.addEventListener('click', () => finishStoryCardsNow());
-  document.getElementById('btn-allgood-restart')?.addEventListener('click', () => resetStoryCards());
+  document.getElementById('btn-allgood-restart')?.addEventListener('click', () => {
+    const nextIdx = (DECK_ORDER.indexOf(activeDeck) + 1) % DECK_ORDER.length;
+    switchStoryDeck(DECK_ORDER[nextIdx]);
+  });
   document.getElementById('btn-allgood-write')?.addEventListener('click', () => openCustomWriteMode());
   document.getElementById('btn-switch-custom-write')?.addEventListener('click', () => openCustomWriteMode());
   document.getElementById('btn-back-to-cards')?.addEventListener('click', () => resetStoryCards());
@@ -3795,11 +4341,11 @@ function bindEvents() {
         added++;
       }
       if (latestState) applyState(latestState);
-      btn.textContent = added > 0 ? `已存入抽屉 (+${added})` : '已在抽屉中';
-      showToast(added > 0 ? `已把 ${added} 笔「改天」存进你的抽屉。` : '这些欠条已在你的抽屉里了。');
+      btn.textContent = added > 0 ? `已存入账本 (+${added})` : '已在账本中';
+      showToast(added > 0 ? `已把 ${added} 笔「改天」存进时光账本。` : '这些欠条已在你的时光账本里了。');
     } catch (err) {
       btn.disabled = false;
-      btn.textContent = '收进我的抽屉';
+      btn.textContent = '收进时光账本';
       showToast(err.message, true);
     }
   });
@@ -3842,11 +4388,11 @@ function bindEvents() {
     if (!activeReceipt) return;
     if (activeReceipt.id) {
       const targetId = activeReceipt.id;
-      openDrawerView('pane-ledger');
+      navigateTo('ledger');
       currentFilter = 'all';
       document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
       if (appState) renderLedger(appState.items);
-      document.getElementById(`item-card-${targetId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      openItemDetail(targetId);
       return;
     }
     try {
@@ -3864,9 +4410,9 @@ function bindEvents() {
       applyState(nextState);
       if (created) {
         activeReceipt = buildReceiptFromItem(created);
-        document.getElementById('btn-rcpt-store').textContent = '在抽屉中查看';
+        document.getElementById('btn-rcpt-store').textContent = '在账本中查看';
       }
-      showToast('已收进你的本地抽屉。');
+      showToast('已收进你的本地时光账本。');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -4149,24 +4695,19 @@ function bindEvents() {
     openCustomWriteMode('kinship');
   });
 
-  // Due & Anniversary banner jumps
+  // Due & Anniversary banner jumps -> open Detail Slide-Over
   document.getElementById('due-reminder-banner').addEventListener('click', (e) => {
     const btn = e.target.closest('.btn-jump-due');
     if (!btn) return;
-    currentFilter = 'all';
-    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
-    activeWorkbench = { itemId: btn.dataset.id, mode: btn.dataset.mode || 'verdict' };
-    renderLedger(appState.items);
-    document.getElementById(`item-card-${btn.dataset.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    navigateTo('ledger');
+    openItemDetail(btn.dataset.id, btn.dataset.mode || 'verdict');
   });
 
   document.getElementById('anniversary-banner').addEventListener('click', (e) => {
     const btn = e.target.closest('.btn-jump-card');
     if (!btn) return;
-    currentFilter = 'all';
-    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
-    renderLedger(appState.items);
-    document.getElementById(`item-card-${btn.dataset.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    navigateTo('ledger');
+    openItemDetail(btn.dataset.id);
   });
 
   // 5-Min Clearing Ritual open/close
@@ -4188,12 +4729,7 @@ function bindEvents() {
     const expanded = box.classList.contains('hidden');
     box.classList.toggle('hidden', !expanded);
     e.currentTarget.setAttribute('aria-expanded', expanded ? 'true' : 'false');
-    e.currentTarget.textContent = expanded ? '收起作息微调' : '按我的真实作息微调参数';
-  });
-
-  // Workspace tabs
-  document.querySelectorAll('.workspace-tab').forEach((tab) => {
-    tab.addEventListener('click', () => switchWorkspace(tab.dataset.pane));
+    e.currentTarget.textContent = expanded ? '收起作息微调 ▴' : '按我的真实作息微调算法 ▾';
   });
 
   // Horizon presets & sliders
@@ -4211,21 +4747,17 @@ function bindEvents() {
     });
   });
 
-  // Monolith grid clicks (P0-4 dual choice for empty slot!)
+  // Monolith grid clicks (occupied slab opens Detail Slide-Over; empty slab opens Slot Picker in Ledger)
   document.getElementById('monolith-grid').addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn || !appState) return;
     if (btn.dataset.jumpItem) {
-      switchWorkspace('pane-ledger');
-      currentFilter = 'all';
-      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
-      renderLedger(appState.items);
-      document.getElementById(`item-card-${btn.dataset.jumpItem}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      openItemDetail(btn.dataset.jumpItem);
       return;
     }
     if (btn.dataset.claimSlot) {
       const slotNum = Number(btn.dataset.claimSlot);
-      switchWorkspace('pane-ledger');
+      navigateTo('ledger');
       document.getElementById('salvage-drawer').classList.add('hidden');
       const hasCandidates = appState.items.some((it) => !it.sealHash && (it.status === 'drifting' || it.status === 'sparked'));
       activeSlotPicker = { slotIndex: slotNum, tab: hasCandidates ? 'existing' : 'create' };
@@ -4254,11 +4786,7 @@ function bindEvents() {
       const targetSlot = Number(pickBtn.dataset.targetSlot);
       activeSlotPicker = null;
       renderSlotPickerDrawer();
-      currentFilter = 'all';
-      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
-      activeWorkbench = { itemId, mode: 'slot', preferredSlot: targetSlot };
-      renderLedger(appState.items);
-      document.getElementById(`item-card-${itemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      openItemDetail(itemId, 'slot', targetSlot);
     }
   });
 
@@ -4370,8 +4898,8 @@ function bindEvents() {
       applyState(nextState);
       const createdItem = nextState.items[nextState.items.length - 1];
       if (createdItem) {
-        showToast(`已存入清单：距今已经过去 ${formatDaysHuman(createdItem.elapsedDays, createdItem.isApproximateElapsed)}。`);
-        document.getElementById(`item-card-${createdItem.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        showToast(`已存入账本：距今已经过去 ${formatDaysHuman(createdItem.elapsedDays, createdItem.isApproximateElapsed)}。`);
+        openItemDetail(createdItem.id);
       }
     } catch (err) {
       errBox.textContent = err.message;
@@ -4387,6 +4915,7 @@ function bindEvents() {
       const nextState = await apiRequest('/api/samples', { method: 'DELETE' });
       activeWorkbench = null;
       activeSlotPicker = null;
+      closeItemDetail();
       applyState(nextState);
       showToast('示例已全部清空，现在可以放心记录自己的事了。');
     } catch (err) {
@@ -4394,7 +4923,17 @@ function bindEvents() {
     }
   });
 
-  // Filter pills
+  // Search, Sort & Status Filter Controls
+  document.getElementById('ledger-search-input')?.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    if (appState) renderLedger(appState.items);
+  });
+
+  document.getElementById('ledger-sort-select')?.addEventListener('change', (e) => {
+    sortBy = e.target.value;
+    if (appState) renderLedger(appState.items);
+  });
+
   document.querySelectorAll('.filter-pill[data-filter]').forEach((pill) => {
     pill.addEventListener('click', () => {
       currentFilter = pill.dataset.filter;
@@ -4403,10 +4942,43 @@ function bindEvents() {
     });
   });
 
-  // Ledger delegated events
+  // Master List Click & Keyboard Open -> Spacious Right-Side Detail Slide-Over
   const ledgerList = document.getElementById('ledger-list');
+  ledgerList.addEventListener('click', (e) => {
+    const reprintBtn = e.target.closest('.btn-reprint-receipt');
+    if (reprintBtn) {
+      e.stopPropagation();
+      const item = appState?.items.find((it) => it.id === reprintBtn.dataset.id);
+      if (item) {
+        openMachineView(false);
+        runFlipRevealAndPrint(buildReceiptFromItem(item));
+      }
+      return;
+    }
+    const card = e.target.closest('[data-open-detail]');
+    if (card) {
+      openItemDetail(card.dataset.openDetail);
+    }
+  });
 
-  ledgerList.addEventListener('input', (e) => {
+  ledgerList.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const card = e.target.closest('[data-open-detail]');
+    if (card && e.target === card) {
+      e.preventDefault();
+      openItemDetail(card.dataset.openDetail);
+    }
+  });
+
+  // Right-Side Detail Slide-Over Controls & Delegated Workbench/Diptych Events
+  const detailBackdrop = document.getElementById('detail-drawer-backdrop');
+  const detailBody = document.getElementById('detail-drawer-body');
+  document.getElementById('btn-close-detail')?.addEventListener('click', () => closeItemDetail());
+  detailBackdrop?.addEventListener('click', (e) => {
+    if (e.target === detailBackdrop) closeItemDetail();
+  });
+
+  detailBody?.addEventListener('input', (e) => {
     if (e.target.classList.contains('diptych-curtain-range')) {
       const frame = e.target.closest('.diptych-frame');
       const presentLayer = frame?.querySelector('.diptych-present');
@@ -4414,7 +4986,7 @@ function bindEvents() {
     }
   });
 
-  ledgerList.addEventListener('change', (e) => {
+  detailBody?.addEventListener('change', (e) => {
     if (e.target.classList.contains('diptych-select-left') || e.target.classList.contains('diptych-select-right')) {
       const itemId = e.target.dataset.itemId;
       const frame = e.target.closest('.diptych-frame');
@@ -4428,7 +5000,7 @@ function bindEvents() {
     }
   });
 
-  ledgerList.addEventListener('click', async (e) => {
+  detailBody?.addEventListener('click', async (e) => {
     // Emotion pills inside edit workbench
     const wbEmo = e.target.closest('[data-wb-emotion]');
     if (wbEmo) {
@@ -4476,13 +5048,13 @@ function bindEvents() {
       const itemId = openBtn.dataset.id;
       const mode = openBtn.dataset.mode;
       activeWorkbench = activeWorkbench?.itemId === itemId && activeWorkbench?.mode === mode ? null : { itemId, mode };
-      renderLedger(appState.items);
+      renderDetailDrawer();
       return;
     }
 
     if (e.target.closest('.btn-close-wb')) {
       activeWorkbench = null;
-      renderLedger(appState.items);
+      renderDetailDrawer();
       return;
     }
 
@@ -4497,6 +5069,7 @@ function bindEvents() {
     if (reprintBtn) {
       const item = appState.items.find((it) => it.id === reprintBtn.dataset.id);
       if (item) {
+        closeItemDetail();
         openMachineView(false);
         runFlipRevealAndPrint(buildReceiptFromItem(item));
       }
@@ -4514,7 +5087,7 @@ function bindEvents() {
       if (!requireSecondClick(delBtn, '再点一次确认删除')) return;
       try {
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
-        if (activeWorkbench?.itemId === delBtn.dataset.id) activeWorkbench = null;
+        closeItemDetail();
         applyState(nextState);
         showToast('已删除这条记录。');
       } catch (err) {
@@ -4523,8 +5096,8 @@ function bindEvents() {
     }
   });
 
-  // Ledger Workbench Form Submits
-  ledgerList.addEventListener('submit', async (e) => {
+  // Detail Slide-Over Workbench Form Submits
+  detailBody?.addEventListener('submit', async (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
     e.preventDefault();
@@ -4687,7 +5260,7 @@ function bindEvents() {
     if (!id || !appState) return;
     const item = appState.items.find((it) => it.id === id);
     if (!item) return;
-    if (document.body.classList.contains('mode-machine') && activeReceipt?.id === id) {
+    if (currentRoute === 'today' && activeReceipt?.id === id) {
       const panel = document.getElementById('rcpt-fulfill-panel');
       renderFulfillAmmunition(activeReceipt);
       panel?.classList.remove('hidden');
@@ -4702,10 +5275,8 @@ function bindEvents() {
       showToast('干得漂亮！补一句刚做完的感受或上传今天的新照，即可生成前后对比图。');
       return;
     }
-    switchWorkspace('pane-ledger');
-    activeWorkbench = { itemId: id, mode: item.presentNote ? 'milestone' : 'spark' };
-    renderLedger(appState.items);
-    document.getElementById(`item-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    navigateTo('ledger');
+    openItemDetail(id, item.presentNote ? 'milestone' : 'spark');
     showToast('干得漂亮！写两句刚做完的感受或传一张照片，生成你的前后对比图吧。');
   });
 
@@ -4845,10 +5416,11 @@ function bindEvents() {
         });
         pendingRestoreBundle = null;
         restoreBox.classList.add('hidden');
+        closeItemDetail();
         activeWorkbench = null;
         activeSlotPicker = null;
         applyState(nextState);
-        switchWorkspace('pane-ledger');
+        navigateTo('ledger');
         showToast('备份校验通过，全部记录和原图已无损恢复。');
       } catch (err) {
         showToast(`恢复备份失败：${err.message}`, true);
@@ -4862,8 +5434,15 @@ function bindEvents() {
 // ----------------------------------------------------------------------------
 
 async function boot() {
+  loadSavedPreferences();
   renderStoryCard();
   bindEvents();
+  if (typeof window !== 'undefined' && window.location?.hash) {
+    const initRoute = window.location.hash.replace(/^#/, '');
+    if (VALID_ROUTES.includes(initRoute)) {
+      navigateTo(initRoute, { updateHash: false });
+    }
+  }
   try {
     const initial = await apiRequest('/api/state');
     applyState(initial);
