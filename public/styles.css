@@ -757,6 +757,356 @@ button {
 }
 
 /* ==========================================================================
+   Route B Additions: Alerts, Emotion Pills, Timelines, Modals & Confirm
+   ========================================================================== */
+
+.alert-strip {
+  padding: 0.9rem 1.15rem;
+  margin-bottom: 1.1rem;
+  border: 1px solid var(--rule-strong);
+  background: var(--sheet-bg);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.85rem;
+  font-size: 0.9rem;
+}
+
+.alert-strip-due {
+  border-left: 4px solid var(--cinnabar);
+  background: #fdf6f5;
+}
+
+.alert-strip-anniversary {
+  border-left: 4px solid var(--brass-core);
+  background: #fbf8f0;
+}
+
+.ledger-summary-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.85rem;
+}
+
+.drifting-callout {
+  font-size: 0.82rem;
+  color: var(--cinnabar-deep);
+  background: var(--cinnabar-wash);
+  padding: 0.22rem 0.65rem;
+  border-radius: 2px;
+  font-weight: 600;
+}
+
+.emotion-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin: 0.2rem 0 0.35rem;
+}
+
+.emotion-pill {
+  background: #ffffff;
+  border: 1px solid var(--rule-strong);
+  color: var(--ink-secondary);
+  padding: 0.32rem 0.72rem;
+  border-radius: 2px;
+  font-size: 0.82rem;
+}
+
+.emotion-pill:hover {
+  border-color: var(--prussian-deep);
+  color: var(--ink-primary);
+}
+
+.emotion-pill.is-selected {
+  background: var(--prussian-deep);
+  border-color: var(--prussian-deep);
+  color: #ffffff;
+}
+
+.emotion-badge {
+  font-size: 0.75rem;
+  color: var(--prussian-deep);
+  background: #e5ecf6;
+  padding: 0.14rem 0.5rem;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.live-slogan-tip {
+  color: var(--cinnabar-deep);
+  font-weight: 600;
+  min-height: 1.1em;
+}
+
+.btn-confirming {
+  background: var(--cinnabar) !important;
+  border-color: var(--cinnabar-deep) !important;
+  color: #ffffff !important;
+}
+
+.diptych-node-pickers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  margin-bottom: 0.65rem;
+  font-size: 0.8rem;
+  color: var(--prussian-muted);
+}
+
+.diptych-node-pickers select {
+  background: var(--prussian-plate);
+  color: #f7f9fc;
+  border: 1px solid var(--prussian-line);
+  padding: 0.22rem 0.5rem;
+  font-size: 0.8rem;
+  border-radius: 2px;
+}
+
+.milestone-timeline {
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  background: #f4f6fa;
+  border: 1px solid var(--rule-line);
+}
+
+.milestone-timeline-list {
+  margin: 0.55rem 0 0;
+  padding-left: 1rem;
+  border-left: 2px solid var(--brass-core);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.milestone-node {
+  font-size: 0.88rem;
+}
+
+.milestone-node-date {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--brass-dark);
+  font-weight: 700;
+}
+
+.milestone-thumb {
+  display: block;
+  margin-top: 0.4rem;
+  max-width: 240px;
+  max-height: 150px;
+  object-fit: cover;
+  border: 1px solid var(--rule-strong);
+}
+
+.calibration-banner {
+  background: #f2f5f9;
+  border: 1px solid var(--rule-strong);
+  border-left: 4px solid var(--prussian-deep);
+  padding: 0.85rem 1.05rem;
+  margin-bottom: 1.25rem;
+  font-size: 0.9rem;
+}
+
+.optional-details {
+  border: 1px dashed var(--rule-strong);
+  background: #ffffff;
+  padding: 0.7rem 0.9rem;
+  margin-bottom: 0.95rem;
+}
+
+.optional-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.86rem;
+  color: var(--prussian-deep);
+}
+
+/* ==========================================================================
+   Modals (Focus Timer / Diptych Preview / 5-Min Clearing Ritual)
+   ========================================================================== */
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: rgba(11, 18, 32, 0.76);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  overflow-y: auto;
+}
+
+.modal-surface {
+  width: 100%;
+  max-width: 680px;
+  border-radius: 3px;
+  padding: 1.5rem;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.35);
+}
+
+.modal-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.focus-surface {
+  background: var(--prussian-deep);
+  color: var(--prussian-text);
+  border: 1px solid var(--brass-core);
+  text-align: center;
+}
+
+.modal-kicker {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  color: var(--brass-bright);
+}
+
+.focus-item-title {
+  margin: 0.35rem 0 0.5rem;
+  font-family: var(--font-serif);
+  font-size: 1.45rem;
+  color: #ffffff;
+}
+
+.focus-action-quote {
+  margin: 0 auto 1.25rem;
+  max-width: 48ch;
+  padding: 0.75rem 1rem;
+  background: var(--prussian-plate);
+  border-left: 3px solid var(--brass-bright);
+  text-align: left;
+  font-size: 0.96rem;
+  color: #e6edf7;
+}
+
+.focus-duration-row {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.45rem;
+  margin-bottom: 1.2rem;
+}
+
+.focus-clock {
+  font-size: clamp(3rem, 8vw, 4.5rem);
+  font-weight: 700;
+  color: var(--brass-bright);
+  letter-spacing: 0.04em;
+  line-height: 1.1;
+  margin-bottom: 1rem;
+}
+
+.focus-progress-track {
+  height: 6px;
+  width: 100%;
+  background: var(--prussian-plate);
+  border-radius: 2px;
+  overflow: hidden;
+  margin-bottom: 1.4rem;
+}
+
+.focus-progress-fill {
+  height: 100%;
+  background: var(--brass-bright);
+  transition: width 0.4s linear;
+}
+
+.focus-controls {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.focus-mute-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.82rem;
+  color: var(--prussian-muted);
+  cursor: pointer;
+}
+
+.preview-surface {
+  max-width: 900px;
+  background: var(--sheet-bg);
+  color: var(--ink-primary);
+  border: 1px solid var(--rule-strong);
+}
+
+.preview-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  margin-bottom: 1rem;
+}
+
+.preview-canvas-stage {
+  background: #141d2e;
+  padding: 1rem;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  border: 1px solid var(--rule-strong);
+  margin-bottom: 1rem;
+}
+
+.preview-canvas-stage canvas {
+  max-width: 100%;
+  max-height: 56vh;
+  height: auto;
+  width: auto;
+  display: block;
+}
+
+.preview-footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.65rem;
+}
+
+.ritual-surface {
+  max-width: 640px;
+  background: var(--sheet-bg);
+  color: var(--ink-primary);
+  border: 1px solid var(--rule-strong);
+  border-top: 4px solid var(--brass-core);
+}
+
+.slot-picker-options {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 0.65rem;
+  margin: 0.85rem 0 1rem;
+}
+
+.slot-candidate-btn {
+  text-align: left;
+  background: #f2f5f9;
+  border: 1px solid var(--rule-strong);
+  padding: 0.7rem 0.85rem;
+  border-radius: 2px;
+}
+
+.slot-candidate-btn:hover {
+  border-color: var(--prussian-deep);
+  background: #e6eef8;
+}
+
+/* ==========================================================================
    Salvage Form & Filter Bar
    ========================================================================== */
 

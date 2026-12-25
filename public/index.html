@@ -118,7 +118,7 @@
           <div id="monolith-grid" class="monolith-grid" role="list"></div>
 
           <p class="monolith-truth-note">
-            点击<strong>已占格子</strong>可查看立下的字据；点击<strong>空名额</strong>可把一件拖延的大事放进来。名额满了想加新事，必须先正式放下一件旧事。
+            点击<strong>已占格子</strong>可查看立下的字据；点击<strong>空名额</strong>可直接放进已有事项或一步新建大事。名额满了想加新事，必须先正式放下一件旧事。
           </p>
         </section>
       </div>
@@ -141,6 +141,7 @@
       </div>
 
       <div class="quick-actions-bar">
+        <button type="button" id="btn-open-ritual" class="btn btn-quiet hidden">5 分钟清理悬置</button>
         <button type="button" id="btn-toggle-salvage" class="btn btn-primary">+ 记一件拖延的事</button>
         <a href="/api/export/capsule.html" class="btn btn-brass" download>导出离线网页存档</a>
       </div>
@@ -150,6 +151,12 @@
   <main class="archival-main">
     <!-- 工作区一：我的“改天”清单 -->
     <section id="pane-ledger" class="workspace-pane is-active" role="tabpanel">
+      <!-- P0-3：到期 / 临近验收提醒条 -->
+      <div id="due-reminder-banner" class="alert-strip alert-strip-due hidden" role="region" aria-label="验收日提醒"></div>
+
+      <!-- P2-2：那年今日 · 周年回响 -->
+      <div id="anniversary-banner" class="alert-strip alert-strip-anniversary hidden" role="region" aria-label="那年今日回响"></div>
+
       <!-- 10 秒上手 3 步指引条（可收起） -->
       <section id="quickstart-guide" class="quickstart-guide" aria-label="三步上手指南">
         <div class="quickstart-head">
@@ -164,21 +171,24 @@
           </button>
           <button type="button" class="qstep-card" id="qstep-choose">
             <span class="qstep-num">第 2 步</span>
-            <strong>只选一条出路，不再干耗</strong>
-            <span>今天干完 15 分钟第一步、占一个名额立字据，或者干脆正式放下。</span>
+            <strong>选一条出路，趁热做完 15 分钟</strong>
+            <span>写完第一步即可开启 15 分钟破冰计时，或占名额立字据 / 正式放下。</span>
           </button>
           <button type="button" class="qstep-card" id="qstep-archive">
             <span class="qstep-num">第 3 步</span>
-            <strong>留存对比图与日历提醒</strong>
-            <span>生成当年与现在的前后对比图，或存成断网也能打开的离线网页。</span>
+            <strong>留存对比图与五十年离线档案</strong>
+            <span>生成横/竖版前后对比图、印刷书籍 PDF，或导出 Obsidian Markdown 与离线网页。</span>
           </button>
         </div>
       </section>
 
+      <!-- P0-4：点击空名额后的双选/一步新建面板 -->
+      <section id="slot-picker-drawer" class="salvage-drawer hidden" aria-labelledby="slot-picker-heading"></section>
+
       <!-- 示例提示条 -->
       <div id="sample-banner" class="sample-banner hidden">
         <div>
-          <strong>下面 3 条是帮你熟悉玩法的示例</strong>（可以试试拖动第 3 条的前后对比滑块、点点底部按钮）。准备好记自己的事时，点右侧一键清空示例即可。
+          <strong>下面 3 条是帮你熟悉玩法的示例</strong>（可以试试拖动第 3 条的前后对比滑块、点点底部按钮）。准备好记自己的事时，点右侧清空示例即可。
         </div>
         <button type="button" id="btn-clear-samples" class="btn btn-quiet">清空示例，开始记自己的事</button>
       </div>
@@ -195,7 +205,7 @@
           <button type="button" id="btn-cancel-salvage" class="btn btn-quiet">收起</button>
         </div>
 
-        <!-- 灵感快填示例，避免面对空白发呆 -->
+        <!-- 灵感快填示例 -->
         <div class="inspiration-row">
           <span class="field-hint">不知道怎么写？点一个模板试试：</span>
           <button type="button" class="chip-btn" data-preset="kinship">答应家人的事</button>
@@ -231,6 +241,20 @@
             </div>
           </div>
 
+          <!-- P1-2：3 秒情绪卡点命名（可选） -->
+          <div class="field-group">
+            <label>当时主要是哪种念头让你卡住了？（可选，选一个帮自己给情绪命名）</label>
+            <input id="salvage-emotion" type="hidden" value="" />
+            <div id="salvage-emotion-pills" class="emotion-pill-row" role="group" aria-label="情绪卡点选择">
+              <button type="button" class="emotion-pill" data-emotion="perfectionism">怕做出来不够好</button>
+              <button type="button" class="emotion-pill" data-emotion="overwhelm">太大，不知从哪下手</button>
+              <button type="button" class="emotion-pill" data-emotion="awkwardness">怕打扰对方或开口尴尬</button>
+              <button type="button" class="emotion-pill" data-emotion="waiting_perfect_time">总想等大块空闲再开始</button>
+              <button type="button" class="emotion-pill" data-emotion="low_energy">单纯太累，提不起劲</button>
+            </div>
+            <span id="salvage-emotion-tip" class="field-hint"></span>
+          </div>
+
           <div class="field-group">
             <label for="salvage-quote">当时怎么说的，或者一直没做的真实原因</label>
             <textarea id="salvage-quote" required placeholder="写几句真话，比如：那年过年说等明年不忙就去，结果一晃好几年。"></textarea>
@@ -250,7 +274,7 @@
         </form>
       </section>
 
-      <!-- 状态筛选条 -->
+      <!-- 状态筛选条 + 拖延总天数温和汇总 -->
       <div class="filter-strip">
         <div class="filter-pills" role="group" aria-label="按状态筛选">
           <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
@@ -259,7 +283,10 @@
           <button type="button" class="filter-pill" data-filter="slotted">已立字据 · 占名额</button>
           <button type="button" class="filter-pill" data-filter="released">已正式放下</button>
         </div>
-        <span id="ledger-stats-summary" class="field-hint mono-num"></span>
+        <div class="ledger-summary-right">
+          <span id="drifting-total-callout" class="drifting-callout hidden"></span>
+          <span id="ledger-stats-summary" class="field-hint mono-num"></span>
+        </div>
       </div>
 
       <!-- 清单列表容器 -->
@@ -286,7 +313,8 @@
           </div>
           <div class="field-group">
             <label for="rule-action">抓到自己时，立刻做什么动作打断？（别写“更努力/调整心态”这类空话）</label>
-            <input id="rule-action" type="text" required placeholder="例如：立刻关掉搜索页面，2 小时内先写出 500 字粗糙草稿" />
+            <input id="rule-action" type="text" required data-concrete-check="1" placeholder="例如：立刻关掉搜索页面，2 小时内先写出 500 字粗糙草稿" />
+            <span class="field-hint live-slogan-tip"></span>
           </div>
           <div id="rule-error" class="interceptor-alert hidden" role="alert"></div>
           <button type="submit" class="btn btn-primary">加入我的自查表</button>
@@ -296,27 +324,50 @@
       <div id="rules-grid" class="rules-grid"></div>
     </section>
 
-    <!-- 工作区三：备份与离线存档 -->
+    <!-- 工作区三：备份、五十年可读与印刷纪念册 -->
     <section id="pane-vault" class="workspace-pane" role="tabpanel">
       <div class="salvage-drawer">
-        <h2>备份、换电脑迁移与长期离线存档</h2>
+        <h2>备份、换电脑迁移与五十年离线存档</h2>
         <p class="section-subnote">
-          你的所有记录和照片都只存放在这台电脑的 <code>e:\antigravity\waste\data</code> 文件夹里，不连云端、不上传任何服务器。下面两个功能保证你十年、几十年后依然能打开这些记录。
+          你的所有记录和照片都只存放在这台电脑的 <code>e:\antigravity\waste\data</code> 文件夹里，不连云端、不上传任何服务器。下面四种导出方式分别服务于离线网页、纯文本长期保存、纸质成书印刷和整库换机恢复。
         </p>
+
+        <!-- P1-3：主观信心度校准诚实洞察（有复盘数据时出现） -->
+        <div id="calibration-insight" class="calibration-banner hidden"></div>
 
         <div class="vault-grid">
           <div class="vault-plate">
             <h3>导出单个离线网页存档 (.HTML)</h3>
             <p class="section-subnote">
-              把当前全部文字、前后对比照片、立下的字据和防篡改校验功能，全部打包进<strong>一个独立的 HTML 文件</strong>。以后哪怕换设备、断网、不再启动本程序，双击这个文件就能直接翻看，还能一键验证字据有没有被改过。
+              把全部文字、照片、多节点时间轴与防篡改验签打包进<strong>一个零依赖 HTML 文件</strong>。几十年后断网、不开程序，双击即可翻看并验证字据有没有被改过。
             </p>
             <a href="/api/export/capsule.html" class="btn btn-brass" download>下载离线网页存档 (.HTML)</a>
           </div>
 
           <div class="vault-plate">
-            <h3>整库备份与换机恢复 (.JSON)</h3>
+            <h3>纯 Markdown 档案（适配 Obsidian / 记事本）</h3>
             <p class="section-subnote">
-              导出包含所有记录和原图的完整备份包。换新电脑或重装系统后，点右侧按钮选回这个文件就能无损还原全部内容。
+              遵循「File over App」五十年纯文本标准：可一键在本地生成带 YAML 元数据与相对路径图片的 Markdown 文件夹，或直接下载单文件 <code>.md</code>。
+            </p>
+            <div style="display: flex; gap: 0.55rem; flex-wrap: wrap;">
+              <button type="button" id="btn-export-md-folder" class="btn btn-primary">生成本地 Markdown 文件夹</button>
+              <a href="/api/export/ledger.md" class="btn" download>下载单文件 (.MD)</a>
+            </div>
+            <p id="md-export-result" class="field-hint mono-num hidden" style="margin-top:0.65rem;word-break:break-all;"></p>
+          </div>
+
+          <div class="vault-plate">
+            <h3>《我的〈后来〉》书籍级 PDF 纪念册</h3>
+            <p class="section-subnote">
+              专为纸张排版设计的独立印刷视图（含封面、目录、每篇故事独立分页与前后照片）。打开后按 <code>Ctrl+P</code> 即可保存为精美 PDF 或送印实体书。
+            </p>
+            <a href="/book" target="_blank" rel="noopener" class="btn btn-brass">打开书籍级印刷预览</a>
+          </div>
+
+          <div class="vault-plate">
+            <h3>整库冷备份与换机恢复 (.JSON)</h3>
+            <p class="section-subnote">
+              导出包含所有记录、时间轴、复盘链和原图的完整备份包。换新电脑后选回此文件即可无损还原。
             </p>
             <div style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
               <a href="/api/export/backup.json" class="btn btn-primary" download>导出完整备份 (.JSON)</a>
@@ -325,14 +376,85 @@
                 <input id="input-restore-backup" type="file" accept="application/json,.json" class="hidden" />
               </label>
             </div>
+            <div id="restore-confirm-box" class="interceptor-alert hidden" style="margin-top:0.75rem;"></div>
           </div>
         </div>
       </div>
     </section>
   </main>
 
-  <!-- 隐藏高清前后对比图画布 -->
-  <canvas id="diptych-print-canvas" width="1600" height="1000" class="hidden"></canvas>
+  <!-- P1-1：15 分钟静谧破冰计时舱弹窗 -->
+  <div id="focus-timer-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="focus-modal-title">
+    <div class="modal-surface focus-surface">
+      <div class="modal-head">
+        <span class="modal-kicker">趁热破冰 · 静谧倒计时</span>
+        <button type="button" id="btn-close-focus" class="btn-outline-light" style="padding:0.2rem 0.6rem;">稍后再做</button>
+      </div>
+      <h2 id="focus-modal-title" class="focus-item-title"></h2>
+      <p id="focus-action-text" class="focus-action-quote"></p>
+
+      <div class="focus-duration-row" role="group" aria-label="选择破冰时长">
+        <button type="button" class="preset-btn" data-focus-min="5">5 分钟极速起步</button>
+        <button type="button" class="preset-btn is-active" data-focus-min="15">15 分钟（推荐）</button>
+        <button type="button" class="preset-btn" data-focus-min="25">25 分钟深度</button>
+      </div>
+
+      <div id="focus-countdown-readout" class="focus-clock mono-num">15:00</div>
+      <div class="focus-progress-track">
+        <div id="focus-progress-fill" class="focus-progress-fill" style="width: 0%"></div>
+      </div>
+
+      <div class="focus-controls">
+        <button type="button" id="btn-focus-toggle" class="btn btn-brass">开始计时</button>
+        <button type="button" id="btn-focus-done" class="btn btn-primary" style="background:#1f6349;border-color:#1f6349;">我做完了，立刻记下进展</button>
+        <label class="focus-mute-label">
+          <input id="chk-focus-sound" type="checkbox" checked />
+          <span>结束轻提示音</span>
+        </label>
+      </div>
+    </div>
+  </div>
+
+  <!-- P1-4：前后对比图预览与横/竖版脱敏导出弹窗 -->
+  <div id="diptych-preview-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="preview-modal-title">
+    <div class="modal-surface preview-surface">
+      <div class="modal-head">
+        <h3 id="preview-modal-title" style="margin:0;font-family:var(--font-serif);">前后对比图预览</h3>
+        <button type="button" id="btn-close-preview" class="btn btn-quiet" style="padding:0.25rem 0.7rem;">关闭</button>
+      </div>
+
+      <div class="preview-toolbar">
+        <div class="filter-pills" role="group" aria-label="对比图尺寸">
+          <button type="button" class="filter-pill is-active" data-print-ratio="landscape">桌面横版 (16:10)</button>
+          <button type="button" class="filter-pill" data-print-ratio="portrait">手机竖版分享 (9:16)</button>
+        </div>
+        <label style="display:inline-flex;align-items:center;gap:0.4rem;font-size:0.86rem;cursor:pointer;">
+          <input id="chk-privacy-mask" type="checkbox" />
+          <span>隐私脱敏（隐藏私密细节与指纹，适合发朋友圈）</span>
+        </label>
+      </div>
+
+      <div class="preview-canvas-stage">
+        <canvas id="diptych-print-canvas" width="1600" height="1000"></canvas>
+      </div>
+
+      <div class="preview-footer">
+        <button type="button" id="btn-copy-png" class="btn">复制到剪贴板</button>
+        <button type="button" id="btn-download-png" class="btn btn-brass">下载高清 PNG 图片</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- P2-2：5 分钟温和清算仪式弹窗 -->
+  <div id="ritual-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ritual-modal-title">
+    <div class="modal-surface ritual-surface">
+      <div class="modal-head">
+        <span id="ritual-progress-label" class="field-hint mono-num"></span>
+        <button type="button" id="btn-close-ritual" class="btn btn-quiet" style="padding:0.25rem 0.7rem;">结束清理</button>
+      </div>
+      <div id="ritual-body"></div>
+    </div>
+  </div>
 
   <!-- 全局轻提示 -->
   <div id="toast-banner" class="toast-banner hidden" role="status" aria-live="polite"></div>

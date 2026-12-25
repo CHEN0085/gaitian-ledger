@@ -1,5 +1,5 @@
 // ============================================================================
-// 剩下的额度 · REMAINDER — Frontend Controller (Plain-Language Guided UX)
+// 剩下的额度 · REMAINDER — Route B Complete Frontend Controller (Zero Build ESM)
 // ============================================================================
 
 const CATEGORY_LABELS = {
@@ -22,23 +22,59 @@ const VERDICT_LABELS = {
   honest_miss: '没做到，如实记录原因',
 };
 
+const EMOTION_META = {
+  perfectionism: {
+    label: '怕做出来不够好',
+    tip: '离线起步建议：刻意用 10 分钟写/做一版粗糙的草稿并保存，只求存在不求完美。',
+    suggestion: '今晚关掉反复修改的念头，花 10 分钟刻意写出一版粗糙草稿并保存到桌面',
+  },
+  overwhelm: {
+    label: '太大，不知从哪下手',
+    tip: '离线起步建议：拿纸笔只拆出 3 个最小步骤，并立刻做完第一个不超过 5 分钟的。',
+    suggestion: '今晚只列出 3 个最小步骤，并立刻做完第一个不超过 5 分钟的动作',
+  },
+  awkwardness: {
+    label: '怕打扰对方或开口尴尬',
+    tip: '离线起步建议：现在发一条不超过 20 字的简短问候，只破冰不强求深聊。',
+    suggestion: '今晚发一条不超过 20 字的简短问候消息给对方，不强求立刻深聊',
+  },
+  waiting_perfect_time: {
+    label: '总想等大块空闲再开始',
+    tip: '离线起步建议：利用此刻 5 分钟打开文件或拨通电话，证明不用完美时机也能动。',
+    suggestion: '利用此刻 5 分钟直接打开文件或拨通电话，先推进最开头的一小步',
+  },
+  low_energy: {
+    label: '单纯太累，提不起劲',
+    tip: '离线起步建议：今天只做 2 分钟准备动作（把工具摆到桌面），做完就允许休息。',
+    suggestion: '今晚只花 2 分钟把需要用到的资料或工具摆到桌面上并记下进度',
+  },
+};
+
+const VAGUE_PHRASES = [
+  '改天', '下次再', '以后多', '以后要', '多努力', '更努力', '更专注',
+  '注意心态', '调整心态', '尽量坚持', '好好努力', '顺其自然', '看情况吧', '有空再',
+];
+
 const INSPIRATION_PRESETS = {
   kinship: {
     category: 'kinship',
     title: '答应爸妈一直没兑现的那顿饭或那趟旅行',
     yearsAgo: 3,
+    emotion: 'waiting_perfect_time',
     quote: '每次打电话都说“等这阵子忙完、下次放假一定回去”，结果一年又一年过去了。',
   },
   opus: {
     category: 'opus',
     title: '一直说“等准备充分就动手”的个人作品',
     yearsAgo: 2,
+    emotion: 'perfectionism',
     quote: '总觉得还得再看点资料、再打磨一下工具，其实一直没敢真正交出第一版。',
   },
   bond: {
     category: 'bond',
     title: '说过“改天一定聚”却好久没联系的老朋友',
     yearsAgo: 4,
+    emotion: 'awkwardness',
     quote: '上次分开时说“回头有空约顿饭”，后来连朋友圈都很少点开问候一句。',
   },
 };
@@ -47,9 +83,38 @@ const GUIDE_STORAGE_KEY = 'remainder_quickstart_dismissed_v1';
 
 let appState = null;
 let currentFilter = 'all';
-let activeWorkbench = null; // { itemId: string, mode: 'spark' | 'slot' | 'release' | 'verdict', preferredSlot?: number }
+// mode: 'spark' | 'slot' | 'release' | 'verdict' | 'edit' | 'milestone'
+let activeWorkbench = null;
+let activeSlotPicker = null; // { slotIndex: number, tab: 'existing' | 'create' }
 let profileSaveTimer = null;
+let pendingRestoreBundle = null;
+const diptychNodeSelection = new Map(); // itemId -> { leftKey: string, rightKey: string }
 const sessionOpenedAt = Date.now();
+
+// Focus Timer State
+let focusTimer = {
+  itemId: null,
+  totalSec: 15 * 60,
+  remainingSec: 15 * 60,
+  running: false,
+  intervalId: null,
+};
+
+// Diptych Preview Modal State
+let previewState = {
+  itemId: null,
+  leftKey: null,
+  rightKey: null,
+  ratio: 'landscape',
+  privacyMask: false,
+};
+
+// 5-Min Clearing Ritual State
+let ritualState = {
+  queue: [],
+  index: 0,
+  releasing: false,
+};
 
 // ----------------------------------------------------------------------------
 // Helpers
@@ -71,25 +136,18 @@ function utcMidnightMs(ymdStr) {
   return dt.getTime();
 }
 
-function resolveDiptychDates(item) {
-  const presentDateStr =
-    item.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)
-      ? item.presentDate
-      : item.updatedAt && /^\d{4}-\d{2}-\d{2}/.test(item.updatedAt)
-        ? item.updatedAt.slice(0, 10)
-        : appState.serverToday;
-
-  const rawOrigin = String(item.originDate || '');
-  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(rawOrigin) || !/^\d{4}-\d{2}-\d{2}$/.test(presentDateStr)) {
-    return { presentDateStr, spanDays: item.elapsedDays };
+function computeDaySpan(startDateStr, endYmdStr) {
+  const rawStart = String(startDateStr || '');
+  const endYmd = String(endYmdStr || '');
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(rawStart) || !/^\d{4}-\d{2}-\d{2}$/.test(endYmd)) {
+    return 0;
   }
-  const precision = rawOrigin.length === 4 ? 'year' : rawOrigin.length === 7 ? 'month' : 'day';
-  let normalizedOrigin = rawOrigin + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
-  if (precision !== 'day' && presentDateStr.startsWith(rawOrigin) && normalizedOrigin > presentDateStr) {
-    normalizedOrigin = presentDateStr;
+  const precision = rawStart.length === 4 ? 'year' : rawStart.length === 7 ? 'month' : 'day';
+  let normStart = rawStart + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
+  if (precision !== 'day' && endYmd.startsWith(rawStart) && normStart > endYmd) {
+    normStart = endYmd;
   }
-  const diff = Math.round((utcMidnightMs(presentDateStr) - utcMidnightMs(normalizedOrigin)) / 86400000);
-  return { presentDateStr, spanDays: Math.max(0, diff) };
+  return Math.max(0, Math.round((utcMidnightMs(endYmd) - utcMidnightMs(normStart)) / 86400000));
 }
 
 function formatDaysHuman(days, isApprox) {
@@ -109,37 +167,37 @@ function formatDaysHuman(days, isApprox) {
 function previewOriginDateGap(rawDateStr) {
   const trimmed = String(rawDateStr || '').trim();
   const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
-  if (!trimmed) {
-    return '只记得年份或年月也没关系，系统会标注“约多少天”';
-  }
-  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(trimmed)) {
-    return '格式示例：2021、2021-06 或 2019-12-25';
-  }
+  if (!trimmed) return '只记得年份或年月也没关系，系统会标注“约多少天”';
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(trimmed)) return '格式示例：2021、2021-06 或 2019-12-25';
   const precision = trimmed.length === 4 ? 'year' : trimmed.length === 7 ? 'month' : 'day';
   let norm = trimmed + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
-  if (precision !== 'day' && todayStr.startsWith(trimmed) && norm > todayStr) {
-    norm = todayStr;
-  }
+  if (precision !== 'day' && todayStr.startsWith(trimmed) && norm > todayStr) norm = todayStr;
   const [y, m, d] = norm.split('-').map(Number);
   const checkDt = new Date(0);
   checkDt.setUTCFullYear(y, m - 1, d);
-  if (!y || checkDt.toISOString().slice(0, 10) !== norm) {
-    return '这个日期在日历上不存在，请检查月份和天数';
-  }
+  if (!y || checkDt.toISOString().slice(0, 10) !== norm) return '这个日期在日历上不存在，请检查月份和天数';
   const diff = Math.round((utcMidnightMs(todayStr) - checkDt.getTime()) / 86400000);
-  if (diff < 0) {
-    return '不能晚于今天，请填过去已经发生或开始拖延的日期';
-  }
+  if (diff < 0) return '不能晚于今天，请填过去已经发生或开始拖延的日期';
   return `→ 算了一下：这件事距今已经过去 ${formatDaysHuman(diff, precision !== 'day')}`;
+}
+
+function checkVaguePhrasesLocally(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return '';
+  const hits = VAGUE_PHRASES.filter((p) => trimmed.includes(p));
+  if (hits.length > 0) {
+    return `检测到空泛口号「${hits.join('、')}」，提交时会被拦截——请改成具体时间、对象和动作。`;
+  }
+  if ([...trimmed].length < 6) {
+    return '再写具体一点（至少 6 个字），说明什么时候做什么。';
+  }
+  return '';
 }
 
 function defaultDueDatePlusDays(days = 14) {
   const base = appState?.serverToday ? new Date(`${appState.serverToday}T00:00:00`) : new Date();
   base.setDate(base.getDate() + days);
-  const y = base.getFullYear();
-  const m = String(base.getMonth() + 1).padStart(2, '0');
-  const d = String(base.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+  return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}-${String(base.getDate()).padStart(2, '0')}`;
 }
 
 let toastTimeout = null;
@@ -150,9 +208,31 @@ function showToast(message, isError = false) {
   el.classList.toggle('is-error', Boolean(isError));
   el.classList.remove('hidden');
   if (toastTimeout) clearTimeout(toastTimeout);
-  toastTimeout = setTimeout(() => {
-    el.classList.add('hidden');
-  }, 4600);
+  toastTimeout = setTimeout(() => el.classList.add('hidden'), 4600);
+}
+
+// Inline 2-step destructive confirmation helper (zero window.confirm popups)
+function requireSecondClick(btn, confirmLabel) {
+  if (btn.dataset.armed === '1') {
+    clearTimeout(Number(btn.dataset.armTimer || 0));
+    delete btn.dataset.armed;
+    btn.classList.remove('btn-confirming');
+    return true;
+  }
+  const origText = btn.textContent;
+  btn.dataset.origText = origText;
+  btn.dataset.armed = '1';
+  btn.textContent = confirmLabel;
+  btn.classList.add('btn-confirming');
+  const timerId = setTimeout(() => {
+    if (btn.dataset.armed === '1') {
+      delete btn.dataset.armed;
+      btn.textContent = btn.dataset.origText || origText;
+      btn.classList.remove('btn-confirming');
+    }
+  }, 3600);
+  btn.dataset.armTimer = String(timerId);
+  return false;
 }
 
 function readFileAsDataUrl(file) {
@@ -182,10 +262,8 @@ async function apiRequest(path, options = {}) {
     headers,
     body: options.body && typeof options.body !== 'string' ? JSON.stringify(options.body) : options.body,
   });
-
   const contentType = response.headers.get('content-type') || '';
   const payload = contentType.includes('application/json') ? await response.json() : await response.text();
-
   if (!response.ok) {
     const msg =
       payload && typeof payload === 'object' && payload.message
@@ -199,6 +277,58 @@ async function apiRequest(path, options = {}) {
   return payload;
 }
 
+// Build ordered comparison nodes for an item (origin + present + milestones)
+function buildComparisonNodes(item) {
+  const nodes = [
+    {
+      key: 'origin',
+      label: `当年 · ${item.originDate}`,
+      stamp: `当年 · ${item.originDate}`,
+      date: item.originDate,
+      isApprox: item.originDatePrecision !== 'day',
+      text: `「${item.originQuote}」`,
+      mediaUrl: item.originMediaUrl,
+    },
+  ];
+  const hasPresent = Boolean(item.presentDate || item.presentNote || item.presentMediaUrl || item.status === 'sparked');
+  if (hasPresent) {
+    const pDate = item.presentDate || (item.updatedAt ? item.updatedAt.slice(0, 10) : appState.serverToday);
+    nodes.push({
+      key: 'present',
+      label: `首次破冰 · ${pDate}`,
+      stamp: `首次破冰 · ${pDate}`,
+      date: pDate,
+      isApprox: false,
+      text: item.presentNote || item.firstStepAction || '今天终于迈出了推迟已久的第一步。',
+      mediaUrl: item.presentMediaUrl,
+    });
+  }
+  for (const m of item.milestones || []) {
+    nodes.push({
+      key: `ms:${m.id}`,
+      label: `进展 · ${m.date}`,
+      stamp: `阶段进展 · ${m.date}`,
+      date: m.date,
+      isApprox: false,
+      text: m.note,
+      mediaUrl: m.mediaUrl,
+    });
+  }
+  return nodes;
+}
+
+function getSelectedPair(item) {
+  const nodes = buildComparisonNodes(item);
+  if (nodes.length < 2) return { nodes, left: nodes[0], right: null };
+  const saved = diptychNodeSelection.get(item.id);
+  const left = nodes.find((n) => n.key === saved?.leftKey) || nodes[0];
+  let right = nodes.find((n) => n.key === saved?.rightKey) || nodes[nodes.length - 1];
+  if (right.key === left.key) {
+    right = nodes[nodes.length - 1].key !== left.key ? nodes[nodes.length - 1] : nodes[0];
+  }
+  return { nodes, left, right };
+}
+
 // ----------------------------------------------------------------------------
 // Live Session Chronometer
 // ----------------------------------------------------------------------------
@@ -206,37 +336,28 @@ async function apiRequest(path, options = {}) {
 function startLiveChronometer() {
   const clockEl = document.getElementById('live-elapsed-clock');
   const opusPctEl = document.getElementById('live-opus-pct');
-
   const tick = () => {
     const elapsedSec = Math.max(0, (Date.now() - sessionOpenedAt) / 1000);
     const hrs = String(Math.floor(elapsedSec / 3600)).padStart(2, '0');
     const mins = String(Math.floor((elapsedSec % 3600) / 60)).padStart(2, '0');
     const secs = String(Math.floor(elapsedSec % 60)).padStart(2, '0');
     if (clockEl) clockEl.textContent = `${hrs}:${mins}:${secs}`;
-
     const secPerOpus = appState?.computation?.secondsPerOpus || 1980000;
     if (opusPctEl) opusPctEl.textContent = `${((elapsedSec / secPerOpus) * 100).toFixed(4)}%`;
   };
-
   tick();
   setInterval(tick, 1000);
 }
 
 // ----------------------------------------------------------------------------
-// Render Observatory Hero (Summary + Collapsible Sliders + Finite Slot Grid)
+// Render Observatory Hero & Banners (Due Reminders / On This Day / Calibration)
 // ----------------------------------------------------------------------------
 
 function computePreviewLocally(profile, occupiedSlots) {
-  const rawRemainingHoursPerDay = Math.max(
-    0,
-    24 - profile.sleepAndSurvivalHoursPerDay - profile.obligationHoursPerDay
-  );
+  const rawRemainingHoursPerDay = Math.max(0, 24 - profile.sleepAndSurvivalHoursPerDay - profile.obligationHoursPerDay);
   const sovereignHoursPerDay = rawRemainingHoursPerDay * (1 - profile.fragmentationTaxPercent / 100);
   const sovereignBlocksPerWeek = (sovereignHoursPerDay * 7) / profile.blockHours;
-  const totalSovereignBlocks = Math.max(
-    0,
-    Math.floor(sovereignBlocksPerWeek * 52.1775 * profile.horizonYears)
-  );
+  const totalSovereignBlocks = Math.max(0, Math.floor(sovereignBlocksPerWeek * 52.1775 * profile.horizonYears));
   const totalOpusSlots = Math.max(1, Math.floor(totalSovereignBlocks / profile.blocksPerOpus));
   return {
     rawRemainingHoursPerDay,
@@ -250,17 +371,11 @@ function computePreviewLocally(profile, occupiedSlots) {
 }
 
 function renderObservatory(profile, computation, items) {
-  const horizonInput = document.getElementById('input-horizon');
-  const sleepInput = document.getElementById('input-sleep');
-  const obligationInput = document.getElementById('input-obligation');
-  const fragInput = document.getElementById('input-frag');
-  const opusCostInput = document.getElementById('input-opus-cost');
-
-  if (horizonInput) horizonInput.value = String(profile.horizonYears);
-  if (sleepInput) sleepInput.value = String(profile.sleepAndSurvivalHoursPerDay);
-  if (obligationInput) obligationInput.value = String(profile.obligationHoursPerDay);
-  if (fragInput) fragInput.value = String(profile.fragmentationTaxPercent);
-  if (opusCostInput) opusCostInput.value = String(profile.blocksPerOpus);
+  document.getElementById('input-horizon').value = String(profile.horizonYears);
+  document.getElementById('input-sleep').value = String(profile.sleepAndSurvivalHoursPerDay);
+  document.getElementById('input-obligation').value = String(profile.obligationHoursPerDay);
+  document.getElementById('input-frag').value = String(profile.fragmentationTaxPercent);
+  document.getElementById('input-opus-cost').value = String(profile.blocksPerOpus);
 
   document.getElementById('val-horizon').textContent = `${profile.horizonYears} 年`;
   document.getElementById('val-sleep').textContent = `${profile.sleepAndSurvivalHoursPerDay} 小时/天`;
@@ -273,11 +388,10 @@ function renderObservatory(profile, computation, items) {
   document.getElementById('summary-frag').textContent = `${profile.fragmentationTaxPercent}%`;
   document.getElementById('summary-opus-cost').textContent = String(profile.blocksPerOpus);
 
-  document.querySelectorAll('.preset-btn').forEach((btn) => {
+  document.querySelectorAll('.preset-btn[data-horizon]').forEach((btn) => {
     btn.classList.toggle('is-active', Number(btn.dataset.horizon) === Number(profile.horizonYears));
   });
 
-  // Update 24-hour bar
   const sleepHours = Math.min(24, Math.max(0, profile.sleepAndSurvivalHoursPerDay));
   const obHours = Math.min(24 - sleepHours, Math.max(0, profile.obligationHoursPerDay));
   const rawFree = Math.max(0, 24 - sleepHours - obHours);
@@ -298,13 +412,10 @@ function renderObservatory(profile, computation, items) {
   document.getElementById('truth-years').textContent = String(profile.horizonYears);
   document.getElementById('truth-slots').textContent = String(computation.totalOpusSlots);
 
-  // Render slot grid (render 1..48 plus any occupied slots > 48)
   const gridEl = document.getElementById('monolith-grid');
   const slottedByIndex = new Map();
   for (const item of items) {
-    if (item.status === 'slotted' && item.slotIndex) {
-      slottedByIndex.set(item.slotIndex, item);
-    }
+    if (item.status === 'slotted' && item.slotIndex) slottedByIndex.set(item.slotIndex, item);
   }
 
   const maxVisualSlabs = Math.min(computation.totalOpusSlots, 48);
@@ -352,8 +463,248 @@ function renderObservatory(profile, computation, items) {
   gridEl.innerHTML = htmlParts.join('');
 }
 
+function renderTopReminders(items, serverToday) {
+  const todayMs = utcMidnightMs(serverToday);
+
+  // 1. P0-3 Due / Upcoming Review Strip
+  const dueItems = items
+    .filter((it) => it.status === 'slotted' && it.reviewDueDate && /^\d{4}-\d{2}-\d{2}$/.test(it.reviewDueDate))
+    .map((it) => ({
+      item: it,
+      daysLeft: Math.round((utcMidnightMs(it.reviewDueDate) - todayMs) / 86400000),
+    }))
+    .filter((entry) => entry.daysLeft <= 7)
+    .sort((a, b) => a.daysLeft - b.daysLeft);
+
+  const dueBanner = document.getElementById('due-reminder-banner');
+  if (dueItems.length > 0) {
+    const first = dueItems[0];
+    const statusText =
+      first.daysLeft < 0
+        ? `已超过验收日 ${Math.abs(first.daysLeft)} 天`
+        : first.daysLeft === 0
+          ? '今天就是验收日'
+          : `还有 ${first.daysLeft} 天到期验收`;
+    dueBanner.innerHTML = `
+      <div>
+        <strong style="color:var(--cinnabar-deep);">到期验收提醒（共 ${dueItems.length} 件）：</strong>
+        「${escapeHtml(first.item.title)}」${statusText}（验收日 ${escapeHtml(first.item.reviewDueDate)}）。
+      </div>
+      <button type="button" class="btn btn-cinnabar btn-jump-verdict" data-id="${escapeHtml(first.item.id)}">立即对照复盘</button>
+    `;
+    dueBanner.classList.remove('hidden');
+  } else {
+    dueBanner.classList.add('hidden');
+  }
+
+  // 2. P2-2 On This Day / Anniversary Recall Strip
+  const todayYear = Number(serverToday.slice(0, 4));
+  const todayMd = serverToday.slice(5);
+  const recalls = [];
+  for (const it of items) {
+    if (it.originDatePrecision === 'day' && it.originDate.slice(5) === todayMd) {
+      const yrs = todayYear - Number(it.originDate.slice(0, 4));
+      if (yrs > 0) {
+        recalls.push({ item: it, text: `${yrs} 年前的今天（${it.originDate}），你留下了关于「${it.title}」的念头。` });
+        continue;
+      }
+    }
+    if (it.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(it.presentDate)) {
+      const sinceAct = Math.round((todayMs - utcMidnightMs(it.presentDate)) / 86400000);
+      if (it.presentDate.slice(5) === todayMd && todayYear > Number(it.presentDate.slice(0, 4))) {
+        const yrs = todayYear - Number(it.presentDate.slice(0, 4));
+        recalls.push({ item: it, text: `${yrs} 年前的今天，你为「${it.title}」迈出了打破拖延的第一步。` });
+      } else if ([100, 365, 500, 1000].includes(sinceAct)) {
+        recalls.push({ item: it, text: `距离你为「${it.title}」迈出第一步，今天正好满 ${sinceAct} 天。` });
+      }
+    }
+  }
+  const annivBanner = document.getElementById('anniversary-banner');
+  if (recalls.length > 0) {
+    const top = recalls[0];
+    annivBanner.innerHTML = `
+      <div>
+        <strong style="color:var(--brass-dark);">那年今日 · 回响：</strong>
+        ${escapeHtml(top.text)}
+      </div>
+      <button type="button" class="btn btn-quiet btn-jump-card" data-id="${escapeHtml(top.item.id)}">去看看这条档案</button>
+    `;
+    annivBanner.classList.remove('hidden');
+  } else {
+    annivBanner.classList.add('hidden');
+  }
+
+  // 3. Clearing Ritual Button Visibility
+  const driftingItems = items.filter((it) => it.status === 'drifting');
+  const ritualBtn = document.getElementById('btn-open-ritual');
+  if (driftingItems.length > 0) {
+    const staleCount = driftingItems.filter((it) => it.elapsedDays >= 30).length;
+    ritualBtn.textContent = staleCount > 0 ? `5 分钟清理悬置 (${staleCount})` : `5 分钟清理悬置 (${driftingItems.length})`;
+    ritualBtn.classList.remove('hidden');
+  } else {
+    ritualBtn.classList.add('hidden');
+  }
+
+  // 4. P1-3 Honest Confidence Calibration Summary in Vault Pane
+  const calibrated = items.filter((it) => it.confidencePercent != null && it.verdicts && it.verdicts.length > 0);
+  const calEl = document.getElementById('calibration-insight');
+  if (calibrated.length > 0) {
+    const avgConf = Math.round(calibrated.reduce((sum, it) => sum + it.confidencePercent, 0) / calibrated.length);
+    const fulfilledCount = calibrated.filter((it) => it.verdicts.at(-1)?.outcome === 'fulfilled').length;
+    const actualRate = Math.round((fulfilledCount / calibrated.length) * 100);
+    calEl.innerHTML = `
+      <strong>你的预测校准参考：</strong>
+      已复盘 <strong>${calibrated.length}</strong> 份带把握度打分的字据——立据时平均自估把握 <strong>${avgConf}%</strong>，实际按约达成 <strong>${actualRate}%</strong>。
+      ${actualRate + 15 < avgConf ? '以后立字据时，不妨把第一步切得更小、留足缓冲时间。' : '你的自我评估很清醒，继续保持这份诚实。'}
+    `;
+    calEl.classList.remove('hidden');
+  } else {
+    calEl.classList.add('hidden');
+  }
+}
+
 // ----------------------------------------------------------------------------
-// Render Ledger Items & Plain-Language Workbenches
+// P0-4: Empty Slot Dual-Choice Drawer (Existing Item OR Atomic Create-and-Slot)
+// ----------------------------------------------------------------------------
+
+function renderSlotPickerDrawer() {
+  const drawer = document.getElementById('slot-picker-drawer');
+  if (!activeSlotPicker || !appState) {
+    drawer.classList.add('hidden');
+    drawer.innerHTML = '';
+    return;
+  }
+  const slotNum = activeSlotPicker.slotIndex;
+  const slotStr = String(slotNum).padStart(2, '0');
+  const candidates = appState.items.filter((it) => !it.sealHash && (it.status === 'drifting' || it.status === 'sparked'));
+  const tab = activeSlotPicker.tab || (candidates.length > 0 ? 'existing' : 'create');
+  const rules = appState.rules || [];
+  const dueVal = defaultDueDatePlusDays(14);
+
+  const existingHtml =
+    candidates.length === 0
+      ? `<p class="field-hint">当前清单里没有待转入的记录，可以直接点右侧「新建大事并占入 #${slotStr}」。</p>`
+      : `<div class="slot-picker-options">
+          ${candidates
+            .map(
+              (c) => `
+            <button type="button" class="slot-candidate-btn" data-pick-existing="${escapeHtml(c.id)}" data-target-slot="${slotNum}">
+              <strong style="display:block;font-size:0.9rem;margin-bottom:0.2rem;">${escapeHtml(c.title)}</strong>
+              <span class="field-hint">${escapeHtml(STATUS_LABELS[c.status])} · 距 ${escapeHtml(c.originDate)} 已过去 ${c.elapsedDays} 天</span>
+            </button>`
+            )
+            .join('')}
+        </div>`;
+
+  const rulesChecklist =
+    rules.length === 0
+      ? `<p class="field-hint" style="margin:0;">你的「拖延自查表」目前是空的，可直接提交。</p>`
+      : rules
+          .map(
+            (r) => `
+          <label class="preflight-check-item">
+            <input type="checkbox" name="ackRule" value="${escapeHtml(r.id)}" required />
+            <span><strong>留意借口「${escapeHtml(r.excusePattern)}」</strong> — 发现 <em>${escapeHtml(r.redFlagSignal)}</em> 时立刻：${escapeHtml(r.hardInterceptor)}</span>
+          </label>`
+          )
+          .join('');
+
+  const createFormHtml = `
+    <form id="form-create-and-slot" data-target-slot="${slotNum}">
+      <div class="form-grid">
+        <div class="field-group">
+          <label>这件大事是什么？</label>
+          <input name="title" type="text" required maxlength="120" placeholder="例如：写出并发布我的第一个独立作品" />
+        </div>
+        <div class="field-group">
+          <label>属于哪一类</label>
+          <select name="category">
+            <option value="opus">想做成的作品/大事</option>
+            <option value="kinship">家人与亲情</option>
+            <option value="self">个人心愿与爱好</option>
+            <option value="bond">朋友与远方</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label>从什么时候起想做的？（年 / 年月 / 年月日）</label>
+          <input name="originDate" type="text" required value="${escapeHtml(appState.serverToday)}" placeholder="例如 2022 或 ${escapeHtml(appState.serverToday)}" />
+        </div>
+      </div>
+      <div class="field-group">
+        <label>这件事对你为什么重要？</label>
+        <textarea name="originQuote" required placeholder="写下真实原因，作为未来回看时的初心记录。"></textarea>
+      </div>
+      <div class="preflight-box">
+        <strong style="font-size:0.84rem;display:block;margin-bottom:0.35rem;">开干前打勾自查（来自你的「拖延自查表」）：</strong>
+        ${rulesChecklist}
+      </div>
+      <div class="form-grid">
+        <div class="field-group">
+          <label>今天立刻动手的具体第一步</label>
+          <input name="firstStepAction" type="text" required data-concrete-check="1" placeholder="写今晚 15 分钟内能干完的具体动作" />
+          <span class="field-hint live-slogan-tip"></span>
+        </div>
+        <div class="field-group">
+          <label>哪天回来验收？</label>
+          <input name="reviewDueDate" type="date" required value="${escapeHtml(dueVal)}" />
+        </div>
+      </div>
+      <div class="field-group">
+        <label>为了腾出时间做它，我明确暂停或放弃哪件不重要的事？</label>
+        <input name="killList" type="text" required data-concrete-check="1" placeholder="例如：暂停支线项目 B，停止睡前无意识刷视频" />
+        <span class="field-hint live-slogan-tip"></span>
+      </div>
+      <div class="field-group">
+        <label>说句真话：之前一直拖着它，心里到底在怕什么？</label>
+        <input name="fearTruth" type="text" required data-concrete-check="1" placeholder="例如：害怕真刀真枪做完后反响平平" />
+        <span class="field-hint live-slogan-tip"></span>
+      </div>
+      <div class="field-group">
+        <label>怎么算做成？（写一个到期看得见的验收标准）</label>
+        <input name="falsifiableMilestone" type="text" required data-concrete-check="1" placeholder="例如：验收日前交付首个可独立运行的版本并给 3 位朋友试用" />
+        <span class="field-hint live-slogan-tip"></span>
+      </div>
+      <details class="optional-details">
+        <summary>可选增强：自估把握度与止损触发线（Annie Duke 止损法）</summary>
+        <div class="form-grid" style="margin-top:0.75rem;margin-bottom:0;">
+          <div class="field-group" style="margin-bottom:0;">
+            <label>此刻按期做成的把握度：<span class="mono-num conf-val-out">60%</span></label>
+            <input name="confidencePercent" type="range" min="10" max="90" step="5" value="60" class="conf-slider-live" />
+          </div>
+          <div class="field-group" style="margin-bottom:0;">
+            <label>止损触发线（留空则不设）</label>
+            <input name="killCriteria" type="text" data-concrete-check="1" placeholder="例如：如果到期连最小原型都没跑通，就承认方向不对并止损" />
+            <span class="field-hint live-slogan-tip"></span>
+          </div>
+        </div>
+      </details>
+      <div class="interceptor-alert hidden wb-error" role="alert"></div>
+      <div style="display:flex;gap:0.6rem;flex-wrap:wrap;">
+        <button type="submit" class="btn btn-cinnabar">一步创建并占入第 #${slotStr} 号名额</button>
+        <button type="button" class="btn btn-quiet btn-close-slot-picker">取消</button>
+      </div>
+    </form>
+  `;
+
+  drawer.innerHTML = `
+    <div class="drawer-head-row">
+      <div>
+        <h2 id="slot-picker-heading">为第 #${slotStr} 号空名额放入一件大事</h2>
+        <p class="section-subnote" style="margin-bottom:0;">可以从下面已有清单里选一件升级，也可以直接新建一件并一次性占入此名额。</p>
+      </div>
+      <button type="button" class="btn btn-quiet btn-close-slot-picker">收起</button>
+    </div>
+    <div class="filter-pills" style="margin-bottom:1rem;">
+      <button type="button" class="filter-pill ${tab === 'existing' ? 'is-active' : ''}" data-slot-tab="existing">从已有清单选一件 (${candidates.length})</button>
+      <button type="button" class="filter-pill ${tab === 'create' ? 'is-active' : ''}" data-slot-tab="create">直接新建并占入 #${slotStr}</button>
+    </div>
+    ${tab === 'existing' ? existingHtml : createFormHtml}
+  `;
+  drawer.classList.remove('hidden');
+}
+
+// ----------------------------------------------------------------------------
+// Render Ledger Items, Workbenches & Multi-Milestone Timeline
 // ----------------------------------------------------------------------------
 
 function buildWorkbenchHtml(item) {
@@ -361,27 +712,116 @@ function buildWorkbenchHtml(item) {
   const mode = activeWorkbench.mode;
   const isSealed = Boolean(item.sealHash);
   if (item.status === 'released' && !(isSealed && mode === 'verdict')) return '';
-  if (isSealed && mode === 'slot') return '';
+  if (isSealed && (mode === 'slot' || mode === 'edit')) return '';
   if (!isSealed && mode === 'verdict') return '';
+  if (mode === 'edit' && (item.status !== 'drifting' || Boolean(item.presentDate))) return '';
+  if (mode === 'milestone' && (item.status === 'drifting' || item.status === 'released')) return '';
+
+  if (mode === 'edit') {
+    const pillsHtml = Object.entries(EMOTION_META)
+      .map(
+        ([key, meta]) => `
+        <button type="button" class="emotion-pill ${item.emotionTag === key ? 'is-selected' : ''}" data-wb-emotion="${key}">${escapeHtml(meta.label)}</button>`
+      )
+      .join('');
+
+    return `
+      <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">修改草稿内容（尚未立字据或破冰前可自由纠错）</h4>
+        <form class="form-workbench-edit" data-item-id="${escapeHtml(item.id)}">
+          <div class="form-grid">
+            <div class="field-group">
+              <label>这件事是什么？</label>
+              <input name="title" type="text" required maxlength="120" value="${escapeHtml(item.title)}" />
+            </div>
+            <div class="field-group">
+              <label>属于哪一类</label>
+              <select name="category">
+                ${Object.entries(CATEGORY_LABELS)
+                  .map(([k, lbl]) => `<option value="${k}" ${item.category === k ? 'selected' : ''}>${escapeHtml(lbl)}</option>`)
+                  .join('')}
+              </select>
+            </div>
+            <div class="field-group">
+              <label>当时的日期（年 / 年月 / 年月日）</label>
+              <input name="originDate" type="text" required value="${escapeHtml(item.originDate)}" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label>当时卡住的情绪（可选）</label>
+            <input name="emotionTag" type="hidden" value="${escapeHtml(item.emotionTag || '')}" />
+            <div class="emotion-pill-row">${pillsHtml}</div>
+          </div>
+          <div class="field-group">
+            <label>当时的话或原因</label>
+            <textarea name="originQuote" required>${escapeHtml(item.originQuote)}</textarea>
+          </div>
+          <div class="form-grid">
+            <div class="field-group">
+              <label>补充或更换当年旧照片（可选）</label>
+              <input name="originPhoto" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+            </div>
+            ${
+              item.originMediaUrl
+                ? `<div class="field-group" style="justify-content:center;">
+                    <label style="display:inline-flex;align-items:center;gap:0.4rem;cursor:pointer;">
+                      <input name="clearOriginMedia" type="checkbox" />
+                      <span>移除当前旧照片</span>
+                    </label>
+                  </div>`
+                : ''
+            }
+          </div>
+          <div class="interceptor-alert hidden wb-error" role="alert"></div>
+          <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary">保存修改</button>
+            <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
 
   if (mode === 'spark') {
     const todayVal = item.presentDate || appState.serverToday;
     const lockedFirstStep = Boolean(item.sealHash);
     const lockedPresentDate = Boolean(item.presentDate);
+    const pillsHtml = Object.entries(EMOTION_META)
+      .map(
+        ([key, meta]) => `
+        <button type="button" class="emotion-pill ${item.emotionTag === key ? 'is-selected' : ''}" data-spark-emotion="${key}">${escapeHtml(meta.label)}</button>`
+      )
+      .join('');
+    const currentEmotionMeta = item.emotionTag ? EMOTION_META[item.emotionTag] : null;
+
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
         <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">今天就做第一步 · 打破拖延</h4>
-        <p class="field-hint" style="margin:0 0 0.85rem;">
-          只写一个<strong>今天 15 分钟内就能干完的具体动作</strong>（如果写“以后多努力、改天再弄”这类空话会被系统拦住）。干完后再回来写几句感受或传一张今天的图，就能生成前后对比图。
+        <p class="field-hint" style="margin:0 0 0.75rem;">
+          只写一个<strong>今天 15 分钟内就能干完的具体动作</strong>。保存后可直接启动 15 分钟破冰倒计时，做完回来写感受或传照片即可生成前后对比图。
         </p>
         <form class="form-workbench-spark" data-item-id="${escapeHtml(item.id)}" data-sealed="${lockedFirstStep ? '1' : '0'}" data-date-locked="${lockedPresentDate ? '1' : '0'}">
+          ${
+            !lockedFirstStep
+              ? `<div class="field-group">
+                  <label>如果现在觉得难开头，点一个卡点获取 15 分钟起步建议（可选）：</label>
+                  <input name="emotionTag" type="hidden" value="${escapeHtml(item.emotionTag || '')}" />
+                  <div class="emotion-pill-row">${pillsHtml}</div>
+                  <div class="spark-emotion-helper" style="display:flex;flex-wrap:wrap;align-items:center;gap:0.5rem;">
+                    <span class="field-hint spark-emotion-tip">${currentEmotionMeta ? escapeHtml(currentEmotionMeta.tip) : ''}</span>
+                    <button type="button" class="mini-chip btn-apply-microstep ${currentEmotionMeta ? '' : 'hidden'}">填入这条起步建议</button>
+                  </div>
+                </div>`
+              : ''
+          }
           <div class="field-group">
             <label>今天 15 分钟内能完成的具体第一步${lockedFirstStep ? '（已随字据锁定）' : ''}</label>
-            <input name="firstStepAction" type="text" ${lockedFirstStep ? 'readonly style="background:#eef1f5;color:#4a5970;"' : 'required'} value="${escapeHtml(item.firstStepAction || '')}" placeholder="例如：今晚 8 点打 5 分钟视频问清楚第一道步骤" />
+            <input name="firstStepAction" type="text" ${lockedFirstStep ? 'readonly style="background:#eef1f5;color:#4a5970;"' : 'required data-concrete-check="1"'} value="${escapeHtml(item.firstStepAction || '')}" placeholder="例如：今晚 8 点打 5 分钟视频问清楚第一道步骤" />
+            <span class="field-hint live-slogan-tip"></span>
           </div>
           <div class="form-grid">
             <div class="field-group">
-              <label>做完后的感受或进展（可选，做完随时回来补写）</label>
+              <label>做完后的感受或进展（如果还没做，先留空，保存后可立刻计时 15 分钟去做）</label>
               <textarea name="presentNote" placeholder="写下你真的迈出这一步之后发生了什么……">${escapeHtml(item.presentNote || '')}</textarea>
             </div>
             <div>
@@ -397,7 +837,40 @@ function buildWorkbenchHtml(item) {
           </div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary">保存进展并生成前后对比</button>
+            <button type="submit" class="btn btn-primary" data-launch-timer="1">保存并立刻开始 15 分钟破冰计时</button>
+            <button type="submit" class="btn" data-launch-timer="0">仅保存进展</button>
+            <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  if (mode === 'milestone') {
+    return `
+      <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">追加阶段进展节点（记录长期成长轨迹）</h4>
+        <p class="field-hint" style="margin:0 0 0.85rem;">
+          长期大事不止“开始”和“现在”两个点。每次有重要进展就追加一个带日期和照片的节点，之后可任选两个节点生成前后对比图。
+        </p>
+        <form class="form-workbench-milestone" data-item-id="${escapeHtml(item.id)}">
+          <div class="form-grid">
+            <div class="field-group">
+              <label>进展日期</label>
+              <input name="date" type="date" required value="${escapeHtml(appState.serverToday)}" />
+            </div>
+            <div class="field-group">
+              <label>附一张这一阶段的照片或截图（可选）</label>
+              <input name="media" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+            </div>
+          </div>
+          <div class="field-group">
+            <label>这一阶段完成了什么？</label>
+            <textarea name="note" required placeholder="例如：把第二章草稿写完并拿给两位同行提了意见……"></textarea>
+          </div>
+          <div class="interceptor-alert hidden wb-error" role="alert"></div>
+          <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+            <button type="submit" class="btn btn-primary">记入时间轴</button>
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
           </div>
         </form>
@@ -409,23 +882,16 @@ function buildWorkbenchHtml(item) {
     const rules = appState.rules || [];
     const defaultSlot = activeWorkbench.preferredSlot || item.slotIndex || '';
     const dueVal = item.reviewDueDate || defaultDueDatePlusDays(14);
-    const slotTitleNote = defaultSlot
-      ? `正在为第 #${String(defaultSlot).padStart(2, '0')} 号名额立字据`
-      : `将占用未来 ${appState.computation.totalOpusSlots} 个有限名额中的一个`;
-
     const rulesChecklist =
       rules.length === 0
-        ? `<p class="field-hint" style="margin:0;">你的「拖延自查表」目前是空的，可以直接提交。</p>`
+        ? `<p class="field-hint" style="margin:0;">你的「拖延自查表」目前是空的，可直接提交。</p>`
         : rules
             .map(
               (r) => `
             <label class="preflight-check-item">
               <input type="checkbox" name="ackRule" value="${escapeHtml(r.id)}" required />
-              <span>
-                <strong>我已留意旧借口「${escapeHtml(r.excusePattern)}」</strong> —— 如果发现 <em>${escapeHtml(r.redFlagSignal)}</em>，就立刻执行：${escapeHtml(r.hardInterceptor)}
-              </span>
-            </label>
-          `
+              <span><strong>留意借口「${escapeHtml(r.excusePattern)}」</strong> —— 如果发现 <em>${escapeHtml(r.redFlagSignal)}</em>，就立刻：${escapeHtml(r.hardInterceptor)}</span>
+            </label>`
             )
             .join('');
 
@@ -433,7 +899,7 @@ function buildWorkbenchHtml(item) {
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
         <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">占一个大事名额 · 立下不可改口的字据</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          ${escapeHtml(slotTitleNote)}。提交后会生成防篡改指纹锁定这份字据，以后不能偷偷改口，到期只能回来写复盘结果。
+          提交后会用 SHA-256 指纹锁定这份字据，以后不能偷偷改口，到期只能回来写复盘结果。
         </p>
         <form class="form-workbench-slot" data-item-id="${escapeHtml(item.id)}">
           <div class="preflight-box">
@@ -444,7 +910,8 @@ function buildWorkbenchHtml(item) {
           <div class="form-grid">
             <div class="field-group">
               <label>今天立刻动手的第一步是什么？</label>
-              <input name="firstStepAction" type="text" required value="${escapeHtml(item.firstStepAction || '')}" placeholder="写一个今晚就能干完的具体动作" />
+              <input name="firstStepAction" type="text" required data-concrete-check="1" value="${escapeHtml(item.firstStepAction || '')}" placeholder="写一个今晚就能干完的具体动作" />
+              <span class="field-hint live-slogan-tip"></span>
             </div>
             <div class="field-group">
               <label>放进第几个名额？（1 ~ ${appState.computation.totalOpusSlots}，留空自动分配）</label>
@@ -454,24 +921,42 @@ function buildWorkbenchHtml(item) {
 
           <div class="field-group">
             <label>为了腾出时间做它，我明确暂停或放弃哪件不重要的事？</label>
-            <input name="killList" type="text" required value="${escapeHtml(item.killList || '')}" placeholder="例如：停掉可有可无的支线任务，睡前两小时不再刷短视频" />
+            <input name="killList" type="text" required data-concrete-check="1" value="${escapeHtml(item.killList || '')}" placeholder="例如：停掉可有可无的支线任务，睡前两小时不再刷短视频" />
+            <span class="field-hint live-slogan-tip"></span>
           </div>
 
           <div class="field-group">
             <label>说句真话：我之前一直拖着它，心里到底在怕什么？</label>
-            <input name="fearTruth" type="text" required value="${escapeHtml(item.fearTruth || '')}" placeholder="例如：怕认真做完后发现结果一般，所以一直躲在“还没准备好”后面" />
+            <input name="fearTruth" type="text" required data-concrete-check="1" value="${escapeHtml(item.fearTruth || '')}" placeholder="例如：怕认真做完后发现结果一般，所以一直躲在“还没准备好”后面" />
+            <span class="field-hint live-slogan-tip"></span>
           </div>
 
           <div class="form-grid">
             <div class="field-group">
               <label>怎么算做成？（写一个到期看得见的验收标准）</label>
-              <input name="falsifiableMilestone" type="text" required value="${escapeHtml(item.falsifiableMilestone || '')}" placeholder="例如：14 天内做出能跑通的第一个版本并拿给别人试用" />
+              <input name="falsifiableMilestone" type="text" required data-concrete-check="1" value="${escapeHtml(item.falsifiableMilestone || '')}" placeholder="例如：14 天内做出能跑通的第一个版本并拿给别人试用" />
+              <span class="field-hint live-slogan-tip"></span>
             </div>
             <div class="field-group">
               <label>哪天回来验收？（保存后可导出手机日历提醒）</label>
               <input name="reviewDueDate" type="date" required value="${escapeHtml(dueVal)}" />
             </div>
           </div>
+
+          <details class="optional-details">
+            <summary>可选增强：自估把握度与止损触发线（防沉没成本死扛）</summary>
+            <div class="form-grid" style="margin-top:0.75rem;margin-bottom:0;">
+              <div class="field-group" style="margin-bottom:0;">
+                <label>此刻按期做成的把握度：<span class="mono-num conf-val-out">${item.confidencePercent ?? 60}%</span></label>
+                <input name="confidencePercent" type="range" min="10" max="90" step="5" value="${item.confidencePercent ?? 60}" class="conf-slider-live" />
+              </div>
+              <div class="field-group" style="margin-bottom:0;">
+                <label>止损触发线（留空则不设）</label>
+                <input name="killCriteria" type="text" data-concrete-check="1" value="${escapeHtml(item.killCriteria || '')}" placeholder="例如：如果到期仍未跑出第一组真实数据，就承认方向不对并止损" />
+                <span class="field-hint live-slogan-tip"></span>
+              </div>
+            </div>
+          </details>
 
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
@@ -539,23 +1024,12 @@ function buildWorkbenchHtml(item) {
 }
 
 function buildDiptychHtml(item) {
-  const showDiptych =
-    item.status === 'sparked' ||
-    Boolean(item.presentNote) ||
-    Boolean(item.presentMediaUrl) ||
-    Boolean(item.originMediaUrl);
+  const { nodes, left, right } = getSelectedPair(item);
+  const showDiptych = nodes.length >= 2 || Boolean(item.originMediaUrl);
   if (!showDiptych) return '';
 
-  const pastBgStyle = item.originMediaUrl
-    ? `background-image: url('${escapeHtml(item.originMediaUrl)}');`
-    : '';
-  const presentBgStyle = item.presentMediaUrl
-    ? `background-image: url('${escapeHtml(item.presentMediaUrl)}');`
-    : '';
-
-  const hasPresentSide = Boolean(item.presentNote || item.presentMediaUrl || item.status === 'sparked');
-
-  if (!hasPresentSide) {
+  if (!right) {
+    const pastBgStyle = left.mediaUrl ? `background-image: url('${escapeHtml(left.mediaUrl)}');` : '';
     return `
       <div class="diptych-frame">
         <div class="diptych-header">
@@ -565,9 +1039,9 @@ function buildDiptychHtml(item) {
         <div class="diptych-stage" style="height:200px;">
           <div class="diptych-layer diptych-past" style="${pastBgStyle}">
             <div class="diptych-overlay-scrim"></div>
-            <span class="diptych-stamp">当年 · ${escapeHtml(item.originDate)}</span>
+            <span class="diptych-stamp">${escapeHtml(left.stamp)}</span>
             <div class="diptych-layer-content">
-              <p class="diptych-caption">${escapeHtml(item.originQuote)}</p>
+              <p class="diptych-caption">${escapeHtml(left.text)}</p>
             </div>
           </div>
         </div>
@@ -575,37 +1049,55 @@ function buildDiptychHtml(item) {
     `;
   }
 
-  const presentText = item.presentNote || item.firstStepAction || '今天终于迈出了推迟已久的第一步。';
-  const { presentDateStr, spanDays: diptychDays } = resolveDiptychDates(item);
+  const pastBgStyle = left.mediaUrl ? `background-image: url('${escapeHtml(left.mediaUrl)}');` : '';
+  const presentBgStyle = right.mediaUrl ? `background-image: url('${escapeHtml(right.mediaUrl)}');` : '';
+  const spanDays = computeDaySpan(left.date, right.date.length === 10 ? right.date : appState.serverToday);
+  const isApprox = Boolean(left.isApprox);
+
+  const nodePickersHtml =
+    nodes.length > 2
+      ? `
+        <div class="diptych-node-pickers">
+          <span>任选两个时间点对比：</span>
+          <select class="diptych-select-left" data-item-id="${escapeHtml(item.id)}" aria-label="选择左侧对比节点">
+            ${nodes.map((n) => `<option value="${escapeHtml(n.key)}" ${n.key === left.key ? 'selected' : ''}>${escapeHtml(n.label)}</option>`).join('')}
+          </select>
+          <span>↔</span>
+          <select class="diptych-select-right" data-item-id="${escapeHtml(item.id)}" aria-label="选择右侧对比节点">
+            ${nodes.map((n) => `<option value="${escapeHtml(n.key)}" ${n.key === right.key ? 'selected' : ''}>${escapeHtml(n.label)}</option>`).join('')}
+          </select>
+        </div>`
+      : '';
 
   return `
     <div class="diptych-frame" data-diptych-id="${escapeHtml(item.id)}">
       <div class="diptych-header">
-        <span>前后对比 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${item.isApproximateElapsed ? '约 ' : ''}${diptychDays.toLocaleString('zh-CN')}</strong> 天</span>
-        <button type="button" class="btn btn-brass btn-print-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
-          保存前后对比图 (.PNG)
+        <span>前后对比 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${isApprox ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')}</strong> 天</span>
+        <button type="button" class="btn btn-brass btn-preview-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
+          预览并保存对比图 (.PNG)
         </button>
       </div>
+      ${nodePickersHtml}
       <div class="diptych-stage">
         <div class="diptych-layer diptych-past" style="${pastBgStyle}">
           <div class="diptych-overlay-scrim"></div>
-          <span class="diptych-stamp">当年 · ${escapeHtml(item.originDate)}</span>
+          <span class="diptych-stamp">${escapeHtml(left.stamp)}</span>
           <div class="diptych-layer-content">
-            <p class="diptych-caption">「${escapeHtml(item.originQuote)}」</p>
+            <p class="diptych-caption">${escapeHtml(left.text)}</p>
           </div>
         </div>
         <div class="diptych-layer diptych-present" style="${presentBgStyle} clip-path: inset(0 0 0 48%);">
           <div class="diptych-overlay-scrim" style="background:linear-gradient(180deg, rgba(14,35,31,0.48) 0%, rgba(11,26,23,0.86) 100%);"></div>
-          <span class="diptych-stamp" style="align-self:flex-end;">现在 · ${escapeHtml(presentDateStr)}</span>
+          <span class="diptych-stamp" style="align-self:flex-end;">${escapeHtml(right.stamp)}</span>
           <div class="diptych-layer-content" style="align-self:flex-end;text-align:right;">
-            <p class="diptych-caption">${escapeHtml(presentText)}</p>
+            <p class="diptych-caption">${escapeHtml(right.text)}</p>
           </div>
         </div>
       </div>
       <div class="diptych-slider-row">
-        <span>← 往左拖看当年</span>
-        <input type="range" class="diptych-curtain-range" min="0" max="100" value="52" aria-label="拖动对比当年与现在" />
-        <span>往右拖看现在 →</span>
+        <span>← 往左拖看前半段</span>
+        <input type="range" class="diptych-curtain-range" min="0" max="100" value="52" aria-label="拖动对比前后时间点" />
+        <span>往右拖看后半段 →</span>
       </div>
     </div>
   `;
@@ -616,9 +1108,18 @@ function renderLedger(items) {
   const hasSamples = items.some((it) => it.isSample) || (appState?.rules || []).some((r) => r.isSample);
   sampleBanner.classList.toggle('hidden', !hasSamples);
 
+  const driftingItems = items.filter((it) => it.status === 'drifting');
+  const driftingTotalDays = driftingItems.reduce((sum, it) => sum + (it.elapsedDays || 0), 0);
+  const calloutEl = document.getElementById('drifting-total-callout');
+  if (driftingItems.length > 0 && driftingTotalDays > 0) {
+    calloutEl.textContent = `一直拖着的 ${driftingItems.length} 件事，合计已在后台悬置 ${driftingTotalDays.toLocaleString('zh-CN')} 天`;
+    calloutEl.classList.remove('hidden');
+  } else {
+    calloutEl.classList.add('hidden');
+  }
+
   const filtered = currentFilter === 'all' ? items : items.filter((it) => it.status === currentFilter);
-  document.getElementById('ledger-stats-summary').textContent =
-    `共 ${items.length} 条记录 · 当前显示 ${filtered.length} 条`;
+  document.getElementById('ledger-stats-summary').textContent = `共 ${items.length} 条记录 · 显示 ${filtered.length} 条`;
 
   const listEl = document.getElementById('ledger-list');
   if (filtered.length === 0) {
@@ -629,10 +1130,7 @@ function renderLedger(items) {
         <button type="button" class="btn btn-primary" id="btn-empty-salvage">+ 记第一件拖延的事</button>
       </div>
     `;
-    const emptyBtn = document.getElementById('btn-empty-salvage');
-    if (emptyBtn) {
-      emptyBtn.addEventListener('click', () => openSalvageDrawer());
-    }
+    document.getElementById('btn-empty-salvage')?.addEventListener('click', () => openSalvageDrawer());
     return;
   }
 
@@ -643,57 +1141,65 @@ function renderLedger(items) {
         item.status === 'slotted' && item.slotIndex
           ? `<span class="status-tag tag-slotted mono-num">占名额 #${String(item.slotIndex).padStart(2, '0')}</span>`
           : '';
+      const emotionBadge =
+        item.emotionTag && EMOTION_META[item.emotionTag]
+          ? `<span class="emotion-badge">卡点：${escapeHtml(EMOTION_META[item.emotionTag].label)}</span>`
+          : '';
       const sampleBadge = item.isSample ? `<span class="sample-tag">示例</span>` : '';
 
       const covenantCells = [];
       if (item.firstStepAction) {
-        covenantCells.push(`
-          <div class="covenant-cell">
-            <strong>第一步具体行动</strong>
-            <span>${escapeHtml(item.firstStepAction)}</span>
-          </div>
-        `);
+        covenantCells.push(`<div class="covenant-cell"><strong>第一步具体行动</strong><span>${escapeHtml(item.firstStepAction)}</span></div>`);
       }
       if (item.killList) {
-        covenantCells.push(`
-          <div class="covenant-cell">
-            <strong>为了做它，明确放弃/暂停</strong>
-            <span>${escapeHtml(item.killList)}</span>
-          </div>
-        `);
+        covenantCells.push(`<div class="covenant-cell"><strong>为了做它，明确放弃/暂停</strong><span>${escapeHtml(item.killList)}</span></div>`);
       }
       if (item.fearTruth) {
-        covenantCells.push(`
-          <div class="covenant-cell">
-            <strong>心里真正害怕的事</strong>
-            <span>${escapeHtml(item.fearTruth)}</span>
-          </div>
-        `);
+        covenantCells.push(`<div class="covenant-cell"><strong>心里真正害怕的事</strong><span>${escapeHtml(item.fearTruth)}</span></div>`);
       }
       if (item.falsifiableMilestone) {
-        covenantCells.push(`
-          <div class="covenant-cell">
-            <strong>验收标准${item.reviewDueDate ? `（验收日 ${escapeHtml(item.reviewDueDate)}）` : ''}</strong>
-            <span>${escapeHtml(item.falsifiableMilestone)}</span>
-          </div>
-        `);
+        covenantCells.push(
+          `<div class="covenant-cell"><strong>验收标准${item.reviewDueDate ? `（验收日 ${escapeHtml(item.reviewDueDate)}）` : ''}</strong><span>${escapeHtml(item.falsifiableMilestone)}</span></div>`
+        );
+      }
+      if (item.confidencePercent != null) {
+        covenantCells.push(`<div class="covenant-cell"><strong>立据时自估把握度</strong><span class="mono-num">${item.confidencePercent}%</span></div>`);
+      }
+      if (item.killCriteria) {
+        covenantCells.push(`<div class="covenant-cell"><strong>止损触发线</strong><span>${escapeHtml(item.killCriteria)}</span></div>`);
       }
       if (item.status === 'released' && item.releaseNote) {
-        covenantCells.push(`
-          <div class="covenant-cell">
-            <strong>放下理由${item.releasedAt ? ` · ${escapeHtml(item.releasedAt.slice(0, 10))}` : ''}</strong>
-            <span>${escapeHtml(item.releaseNote)}</span>
-          </div>
-        `);
+        covenantCells.push(
+          `<div class="covenant-cell"><strong>放下理由${item.releasedAt ? ` · ${escapeHtml(item.releasedAt.slice(0, 10))}` : ''}</strong><span>${escapeHtml(item.releaseNote)}</span></div>`
+        );
       }
+
+      const milestonesHtml =
+        item.milestones && item.milestones.length > 0
+          ? `
+            <div class="milestone-timeline">
+              <strong style="font-size:0.82rem;color:var(--ink-secondary);">阶段进展时间轴（${item.milestones.length} 个节点）：</strong>
+              <div class="milestone-timeline-list">
+                ${item.milestones
+                  .map(
+                    (m) => `
+                  <div class="milestone-node">
+                    <div class="milestone-node-date">${escapeHtml(m.date)}</div>
+                    <div>${escapeHtml(m.note)}</div>
+                    ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="阶段进展配图" />` : ''}
+                  </div>`
+                  )
+                  .join('')}
+              </div>
+            </div>`
+          : '';
 
       const sealBarHtml = item.sealHash
         ? `
           <div class="seal-stamp-bar">
             <span class="seal-wax-mark">字据已锁定 · 原文不可偷改</span>
             <span class="seal-hash-code">防篡改指纹 SHA-256: ${escapeHtml(item.sealHash)}</span>
-          </div>
-        `
+          </div>`
         : '';
 
       const verdictsHtml =
@@ -711,15 +1217,16 @@ function renderLedger(items) {
                     </div>
                     <div style="margin:0.2rem 0;">${escapeHtml(v.reflection)}</div>
                     <div class="seal-hash-code" style="font-size:0.7rem;">校验指纹: ${escapeHtml(v.entryHash.slice(0, 24))}…</div>
-                  </div>
-                `
+                  </div>`
                 )
                 .join('')}
-            </div>
-          `
+            </div>`
           : '';
 
       const isSealed = Boolean(item.sealHash);
+      const canEditDraft = item.status === 'drifting' && !isSealed && !item.presentDate;
+      const canAddMilestone = item.status === 'sparked' || item.status === 'slotted';
+      const canRunFocusTimer = item.status !== 'released' && Boolean(item.firstStepAction);
       const nextStepHint =
         item.status === 'drifting'
           ? '给这件事选一条出路：'
@@ -736,6 +1243,7 @@ function renderLedger(items) {
               <span class="status-tag ${tagClass}">${escapeHtml(STATUS_LABELS[item.status] || item.status)}</span>
               ${slotBadge}
               <span class="category-label">${escapeHtml(CATEGORY_LABELS[item.category] || item.category)}</span>
+              ${emotionBadge}
               ${sampleBadge}
             </div>
             <div class="elapsed-banner">
@@ -752,9 +1260,8 @@ function renderLedger(items) {
           </blockquote>
 
           ${buildDiptychHtml(item)}
-
           ${covenantCells.length > 0 ? `<div class="covenant-grid">${covenantCells.join('')}</div>` : ''}
-
+          ${milestonesHtml}
           ${sealBarHtml}
           ${verdictsHtml}
 
@@ -764,24 +1271,35 @@ function renderLedger(items) {
             ${
               item.status !== 'released'
                 ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">
-                    ${item.status === 'sparked' ? '补充今天的进展与照片' : '今天就做第一步'}
+                    ${item.status === 'sparked' ? '补充首次进展与照片' : '今天就做第一步'}
                   </button>`
                 : ''
             }
             ${
+              canRunFocusTimer
+                ? `<button type="button" class="btn btn-open-focus" data-id="${escapeHtml(item.id)}">15 分钟破冰计时</button>`
+                : ''
+            }
+            ${
+              canAddMilestone
+                ? `<button type="button" class="btn btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">+ 追加阶段进展</button>`
+                : ''
+            }
+            ${
               !isSealed && item.status !== 'released'
-                ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">
-                    占一个名额 · 立字据
-                  </button>`
+                ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">占一个名额 · 立字据</button>`
                 : isSealed
-                  ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">
-                      到期对照复盘
-                    </button>`
+                  ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">到期对照复盘</button>`
                   : ''
             }
             ${
               item.reviewDueDate || isSealed
                 ? `<a class="btn" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>导出日历提醒 (.ics)</a>`
+                : ''
+            }
+            ${
+              canEditDraft
+                ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改草稿</button>`
                 : ''
             }
             ${
@@ -803,23 +1321,13 @@ function renderLedger(items) {
     .join('');
 }
 
-// ----------------------------------------------------------------------------
-// Render Rules (我的拖延自查表)
-// ----------------------------------------------------------------------------
-
 function renderRules(rules) {
   document.getElementById('nav-rule-count').textContent = String(rules.length);
   const grid = document.getElementById('rules-grid');
-
   if (rules.length === 0) {
-    grid.innerHTML = `
-      <div class="empty-ledger-box">
-        <p style="margin:0;">自查表目前是空的。在上面写一条你最常用来拖延的借口，以后立大目标前会自动弹出来提醒你。</p>
-      </div>
-    `;
+    grid.innerHTML = `<div class="empty-ledger-box"><p style="margin:0;">自查表目前是空的。在上面写一条你最常用来拖延的借口，以后立大目标前会自动弹出来提醒你。</p></div>`;
     return;
   }
-
   grid.innerHTML = rules
     .map(
       (r) => `
@@ -828,24 +1336,99 @@ function renderRules(rules) {
           <h3>常见借口：「${escapeHtml(r.excusePattern)}」</h3>
           ${r.isSample ? '<span class="sample-tag">示例</span>' : ''}
         </div>
-        <div class="rule-arrow-step">
-          <strong>警惕迹象：</strong>${escapeHtml(r.redFlagSignal)}
-        </div>
-        <div class="rule-arrow-step is-hard">
-          <strong>立刻打断动作：</strong>${escapeHtml(r.hardInterceptor)}
-        </div>
+        <div class="rule-arrow-step"><strong>警惕迹象：</strong>${escapeHtml(r.redFlagSignal)}</div>
+        <div class="rule-arrow-step is-hard"><strong>立刻打断动作：</strong>${escapeHtml(r.hardInterceptor)}</div>
         <div style="margin-top:0.9rem;display:flex;justify-content:space-between;align-items:center;">
           <span class="field-hint mono-num">记于 ${escapeHtml(r.createdAt.slice(0, 10))}</span>
           <button type="button" class="btn btn-quiet btn-delete-rule" data-rule-id="${escapeHtml(r.id)}" style="padding:0.25rem 0.65rem;font-size:0.78rem;">删除</button>
         </div>
-      </article>
-    `
+      </article>`
     )
     .join('');
 }
 
 // ----------------------------------------------------------------------------
-// High-DPI Dual-Time Diptych Canvas Printer (1600 x 1000 PNG)
+// P1-1: Quiet 5 / 15 / 25-Min Break-the-Ice Focus Timer + Soft Synthesized Chime
+// ----------------------------------------------------------------------------
+
+function playGentleChime() {
+  if (!document.getElementById('chk-focus-sound')?.checked) return;
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99].forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.001, now + idx * 0.14);
+      gain.gain.exponentialRampToValueAtTime(0.12, now + idx * 0.14 + 0.04);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + idx * 0.14 + 1.1);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.14);
+      osc.stop(now + idx * 0.14 + 1.2);
+    });
+  } catch { /* audio optional */ }
+}
+
+function renderFocusTimer() {
+  const mins = String(Math.floor(focusTimer.remainingSec / 60)).padStart(2, '0');
+  const secs = String(focusTimer.remainingSec % 60).padStart(2, '0');
+  document.getElementById('focus-countdown-readout').textContent = `${mins}:${secs}`;
+  const pct = focusTimer.totalSec > 0 ? ((focusTimer.totalSec - focusTimer.remainingSec) / focusTimer.totalSec) * 100 : 0;
+  document.getElementById('focus-progress-fill').style.width = `${Math.min(100, Math.max(0, pct))}%`;
+  document.getElementById('btn-focus-toggle').textContent = focusTimer.running ? '暂停计时' : '开始计时';
+}
+
+function stopFocusInterval() {
+  if (focusTimer.intervalId) {
+    clearInterval(focusTimer.intervalId);
+    focusTimer.intervalId = null;
+  }
+  focusTimer.running = false;
+}
+
+function openFocusTimer(item, minutes = 15, autoStart = false) {
+  stopFocusInterval();
+  focusTimer.itemId = item.id;
+  focusTimer.totalSec = minutes * 60;
+  focusTimer.remainingSec = minutes * 60;
+  document.getElementById('focus-modal-title').textContent = item.title;
+  document.getElementById('focus-action-text').textContent = `当下只做这一件事：${item.firstStepAction || '迈出推迟已久的第一步'}`;
+  document.querySelectorAll('[data-focus-min]').forEach((b) => {
+    b.classList.toggle('is-active', Number(b.dataset.focusMin) === minutes);
+  });
+  renderFocusTimer();
+  document.getElementById('focus-timer-modal').classList.remove('hidden');
+  if (autoStart) toggleFocusTimerRunning();
+}
+
+function toggleFocusTimerRunning() {
+  if (focusTimer.running) {
+    stopFocusInterval();
+    renderFocusTimer();
+    return;
+  }
+  if (focusTimer.remainingSec <= 0) focusTimer.remainingSec = focusTimer.totalSec;
+  focusTimer.running = true;
+  renderFocusTimer();
+  focusTimer.intervalId = setInterval(() => {
+    focusTimer.remainingSec = Math.max(0, focusTimer.remainingSec - 1);
+    renderFocusTimer();
+    if (focusTimer.remainingSec <= 0) {
+      stopFocusInterval();
+      renderFocusTimer();
+      playGentleChime();
+      showToast('破冰计时完成！点「我做完了，立刻记下进展」写下此刻感受吧。');
+    }
+  }, 1000);
+}
+
+// ----------------------------------------------------------------------------
+// P1-4: High-DPI Diptych Preview Modal (Landscape 16:10 / Portrait 9:16 + Privacy Mask)
 // ----------------------------------------------------------------------------
 
 function loadImageElement(src) {
@@ -897,17 +1480,27 @@ function drawCoverImage(ctx, img, x, y, w, h) {
   ctx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
 }
 
-async function printDiptychPng(item) {
+async function renderDiptychCanvas() {
+  const item = appState?.items.find((it) => it.id === previewState.itemId);
+  if (!item) return null;
+  const { left, right } = getSelectedPair(item);
+  if (!right) return null;
+
   const canvas = document.getElementById('diptych-print-canvas');
   const ctx = canvas.getContext('2d');
-  const W = 1600;
-  const H = 1000;
+  const isPortrait = previewState.ratio === 'portrait';
+  const hidePrivate = previewState.privacyMask;
+  const W = isPortrait ? 1080 : 1600;
+  const H = isPortrait ? 1920 : 1000;
   canvas.width = W;
   canvas.height = H;
 
+  const spanDays = computeDaySpan(left.date, right.date.length === 10 ? right.date : appState.serverToday);
+  const daysText = `${left.isApprox ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`;
+  const [pastImg, presentImg] = await Promise.all([loadImageElement(left.mediaUrl), loadImageElement(right.mediaUrl)]);
+
   ctx.fillStyle = '#0f1828';
   ctx.fillRect(0, 0, W, H);
-
   ctx.strokeStyle = '#a67c2e';
   ctx.lineWidth = 3;
   ctx.strokeRect(32, 32, W - 64, H - 64);
@@ -917,114 +1510,215 @@ async function printDiptychPng(item) {
   ctx.fillText('REMAINDER // 跨时空前后对比纪念卡', 68, 92);
 
   ctx.fillStyle = '#eef2f7';
-  ctx.font = '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
-  drawWrappedText(ctx, item.title, 68, 152, W - 136, 54, 2);
+  ctx.font = isPortrait
+    ? '700 44px "Noto Serif SC", "Songti SC", Georgia, serif'
+    : '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
+  drawWrappedText(ctx, item.title, 68, 154, W - 136, 56, 2);
 
-  const panelY = 225;
-  const panelH = 640;
-  const panelW = 706;
-  const leftX = 68;
-  const rightX = 826;
+  const drawPanel = (img, x, y, w, h, fillBg, borderCol, scrimCol, stamp, captionText) => {
+    ctx.fillStyle = fillBg;
+    ctx.fillRect(x, y, w, h);
+    if (img) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.clip();
+      drawCoverImage(ctx, img, x, y, w, h);
+      ctx.fillStyle = scrimCol;
+      ctx.fillRect(x, y, w, h);
+      ctx.restore();
+    }
+    ctx.strokeStyle = borderCol;
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
 
-  const [pastImg, presentImg] = await Promise.all([
-    loadImageElement(item.originMediaUrl),
-    loadImageElement(item.presentMediaUrl),
-  ]);
+    ctx.fillStyle = '#d4a953';
+    ctx.font = '600 23px Consolas, monospace';
+    ctx.fillText(stamp, x + 34, y + 50);
 
-  ctx.fillStyle = '#182338';
-  ctx.fillRect(leftX, panelY, panelW, panelH);
-  if (pastImg) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(leftX, panelY, panelW, panelH);
-    ctx.clip();
-    drawCoverImage(ctx, pastImg, leftX, panelY, panelW, panelH);
-    ctx.fillStyle = 'rgba(12, 18, 30, 0.68)';
-    ctx.fillRect(leftX, panelY, panelW, panelH);
-    ctx.restore();
+    if (!hidePrivate) {
+      ctx.fillStyle = '#f2f6fb';
+      ctx.font = '400 30px "Noto Serif SC", "Songti SC", Georgia, serif';
+      drawWrappedText(ctx, captionText, x + 34, y + h - 220, w - 68, 46, 4);
+    }
+  };
+
+  if (isPortrait) {
+    const px = 68;
+    const pw = W - 136;
+    const ph = 680;
+    drawPanel(pastImg, px, 270, pw, ph, '#182338', '#314566', 'rgba(12,18,30,0.58)', left.stamp, left.text);
+    drawPanel(presentImg, px, 1080, pw, ph, '#142b27', '#d4a953', 'rgba(11,27,24,0.56)', right.stamp, right.text);
+
+    // Center horizontal time-bridge band
+    const bx = 290;
+    const by = 970;
+    const bw = 500;
+    const bh = 90;
+    ctx.fillStyle = '#0f1828';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#d4a953';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9fb0c9';
+    ctx.font = '500 20px sans-serif';
+    ctx.fillText('跨 越 时 间 差', W / 2, by + 33);
+    ctx.fillStyle = '#d4a953';
+    ctx.font = '700 32px Consolas, monospace';
+    ctx.fillText(daysText, W / 2, by + 72);
+    ctx.textAlign = 'left';
+  } else {
+    const panelY = 225;
+    const panelH = 640;
+    const panelW = 706;
+    drawPanel(pastImg, 68, panelY, panelW, panelH, '#182338', '#314566', 'rgba(12,18,30,0.62)', left.stamp, left.text);
+    drawPanel(presentImg, 826, panelY, panelW, panelH, '#142b27', '#d4a953', 'rgba(11,27,24,0.60)', right.stamp, right.text);
+
+    const bw = 240;
+    const bh = 86;
+    const bx = (W - bw) / 2;
+    const by = panelY + panelH / 2 - bh / 2;
+    ctx.fillStyle = '#0f1828';
+    ctx.fillRect(bx, by, bw, bh);
+    ctx.strokeStyle = '#d4a953';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(bx, by, bw, bh);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#9fb0c9';
+    ctx.font = '500 18px sans-serif';
+    ctx.fillText('跨 越 时 间 差', W / 2, by + 30);
+    ctx.fillStyle = '#d4a953';
+    ctx.font = '700 28px Consolas, monospace';
+    ctx.fillText(daysText, W / 2, by + 66);
+    ctx.textAlign = 'left';
   }
-  ctx.strokeStyle = '#314566';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(leftX, panelY, panelW, panelH);
-
-  ctx.fillStyle = '#d4a953';
-  ctx.font = '600 22px Consolas, monospace';
-  ctx.fillText(`当年 · ${item.originDate}`, leftX + 36, panelY + 52);
-
-  ctx.fillStyle = '#e5ebf5';
-  ctx.font = '400 30px "Noto Serif SC", "Songti SC", Georgia, serif';
-  drawWrappedText(ctx, `「${item.originQuote}」`, leftX + 36, panelY + 410, panelW - 72, 46, 5);
-
-  ctx.fillStyle = '#142b27';
-  ctx.fillRect(rightX, panelY, panelW, panelH);
-  if (presentImg) {
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(rightX, panelY, panelW, panelH);
-    ctx.clip();
-    drawCoverImage(ctx, presentImg, rightX, panelY, panelW, panelH);
-    ctx.fillStyle = 'rgba(11, 27, 24, 0.66)';
-    ctx.fillRect(rightX, panelY, panelW, panelH);
-    ctx.restore();
-  }
-  ctx.strokeStyle = '#d4a953';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(rightX, panelY, panelW, panelH);
-
-  const { presentDateStr, spanDays } = resolveDiptychDates(item);
-  ctx.fillStyle = '#d4a953';
-  ctx.font = '600 22px Consolas, monospace';
-  ctx.fillText(`现在 · ${presentDateStr}`, rightX + 36, panelY + 52);
-
-  const presentBody = item.presentNote || item.firstStepAction || '那句推迟已久的改天，在今天终于开始了。';
-  ctx.fillStyle = '#f5fbf9';
-  ctx.font = '400 30px "Noto Serif SC", "Songti SC", Georgia, serif';
-  drawWrappedText(ctx, presentBody, rightX + 36, panelY + 410, panelW - 72, 46, 5);
-
-  const bridgeW = 230;
-  const bridgeH = 84;
-  const bridgeX = (W - bridgeW) / 2;
-  const bridgeY = panelY + panelH / 2 - bridgeH / 2;
-  ctx.fillStyle = '#0f1828';
-  ctx.fillRect(bridgeX, bridgeY, bridgeW, bridgeH);
-  ctx.strokeStyle = '#d4a953';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(bridgeX, bridgeY, bridgeW, bridgeH);
-
-  ctx.fillStyle = '#9fb0c9';
-  ctx.font = '500 18px sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText('跨 越 时 间 差', W / 2, bridgeY + 30);
-  ctx.fillStyle = '#d4a953';
-  ctx.font = '700 28px Consolas, monospace';
-  ctx.fillText(`${item.isApproximateElapsed ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`, W / 2, bridgeY + 66);
-  ctx.textAlign = 'left';
 
   ctx.fillStyle = '#9fb0c9';
   ctx.font = '400 20px Consolas, monospace';
-  const sealFooter = item.sealHash
-    ? `SHA-256 SEAL: ${item.sealHash.slice(0, 32)}…`
-    : `ARCHIVE ID: ${item.id}`;
-  ctx.fillText(sealFooter, 68, 926);
-  ctx.fillText(`保存于 ${appState.serverToday} · 剩下的额度 REMAINDER`, 980, 926);
+  const footerY = H - 72;
+  const leftFooter = hidePrivate
+    ? '剩下的额度 · REMAINDER（隐私脱敏分享版）'
+    : item.sealHash
+      ? `SHA-256: ${item.sealHash.slice(0, 32)}…`
+      : `ARCHIVE: ${item.id.slice(0, 18)}`;
+  ctx.fillText(leftFooter, 68, footerY);
+  if (!isPortrait) {
+    ctx.fillText(`保存于 ${appState.serverToday}`, 1320, footerY);
+  }
+  return { canvas, filename: `REMAINDER-对比-${left.date}-至-${right.date}-${previewState.ratio}.png` };
+}
 
-  const dataUrl = canvas.toDataURL('image/png');
-  const link = document.createElement('a');
-  link.href = dataUrl;
-  link.download = `REMAINDER-前后对比-${item.originDate}-至-${presentDateStr}.png`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  showToast('前后对比图 (.PNG) 已保存。');
+async function openDiptychPreview(itemId) {
+  previewState.itemId = itemId;
+  document.getElementById('diptych-preview-modal').classList.remove('hidden');
+  await renderDiptychCanvas();
 }
 
 // ----------------------------------------------------------------------------
-// State & Events
+// P2-2: 5-Minute Gentle Clearing Ritual Modal
+// ----------------------------------------------------------------------------
+
+function renderRitualBody() {
+  const body = document.getElementById('ritual-body');
+  const prog = document.getElementById('ritual-progress-label');
+  const total = ritualState.queue.length;
+  if (ritualState.index >= total) {
+    prog.textContent = `清理完成 · 共过目 ${total} 件`;
+    body.innerHTML = `
+      <h2 id="ritual-modal-title" style="font-family:var(--font-serif);margin:0 0 0.6rem;">这轮悬置清理已完成</h2>
+      <p class="section-subnote">该放下的放下，该留着的留着——大脑后台不再被模糊的愧疚占满。</p>
+      <button type="button" id="btn-ritual-finish" class="btn btn-primary">回到我的清单</button>
+    `;
+    document.getElementById('btn-ritual-finish')?.addEventListener('click', () => {
+      document.getElementById('ritual-modal').classList.add('hidden');
+    });
+    return;
+  }
+
+  const itemId = ritualState.queue[ritualState.index];
+  const item = appState?.items.find((it) => it.id === itemId);
+  if (!item || item.status !== 'drifting') {
+    ritualState.index++;
+    renderRitualBody();
+    return;
+  }
+
+  prog.textContent = `5 分钟温和清理 · 第 ${ritualState.index + 1} / ${total} 件`;
+  body.innerHTML = `
+    <p class="field-hint" style="margin:0 0 0.25rem;">距 ${escapeHtml(item.originDate)} 已在后台悬置 <strong style="color:var(--cinnabar);">${escapeHtml(formatDaysHuman(item.elapsedDays, item.isApproximateElapsed))}</strong></p>
+    <h2 id="ritual-modal-title" style="font-family:var(--font-serif);margin:0 0 0.75rem;font-size:1.4rem;">${escapeHtml(item.title)}</h2>
+    <blockquote class="origin-quote-box" style="margin-bottom:1.1rem;">${escapeHtml(item.originQuote)}</blockquote>
+    ${
+      ritualState.releasing
+        ? `<form id="form-ritual-release" data-item-id="${escapeHtml(item.id)}">
+            <div class="field-group">
+              <label>写一句简短的告别理由，正式释放心理内存：</label>
+              <textarea name="releaseNote" required placeholder="例如：时过境迁，这件事已经不再适合现在的我，今天正式放下。"></textarea>
+            </div>
+            <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+              <button type="submit" class="btn btn-primary">确认放下并看下一件</button>
+              <button type="button" id="btn-ritual-cancel-rel" class="btn btn-quiet">返回选择</button>
+            </div>
+          </form>`
+        : `<div style="display:flex;flex-wrap:wrap;gap:0.6rem;">
+            <button type="button" id="btn-ritual-act" class="btn btn-primary" data-id="${escapeHtml(item.id)}">今天就干 5 分钟第一步</button>
+            <button type="button" id="btn-ritual-keep" class="btn">先留着，看下一件</button>
+            <button type="button" id="btn-ritual-release-step" class="btn btn-quiet">正式放下，卸载负担</button>
+          </div>`
+    }
+  `;
+
+  document.getElementById('btn-ritual-keep')?.addEventListener('click', () => {
+    ritualState.index++;
+    ritualState.releasing = false;
+    renderRitualBody();
+  });
+  document.getElementById('btn-ritual-release-step')?.addEventListener('click', () => {
+    ritualState.releasing = true;
+    renderRitualBody();
+  });
+  document.getElementById('btn-ritual-cancel-rel')?.addEventListener('click', () => {
+    ritualState.releasing = false;
+    renderRitualBody();
+  });
+  document.getElementById('btn-ritual-act')?.addEventListener('click', (e) => {
+    const id = e.currentTarget.dataset.id;
+    document.getElementById('ritual-modal').classList.add('hidden');
+    switchWorkspace('pane-ledger');
+    activeWorkbench = { itemId: id, mode: 'spark' };
+    renderLedger(appState.items);
+    document.getElementById(`item-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+  document.getElementById('form-ritual-release')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = e.currentTarget.dataset.itemId;
+    const note = e.currentTarget.elements.namedItem('releaseNote').value.trim();
+    try {
+      const nextState = await apiRequest(`/api/items/${encodeURIComponent(id)}/release`, {
+        method: 'POST',
+        body: { releaseNote: note },
+      });
+      applyState(nextState);
+      ritualState.index++;
+      ritualState.releasing = false;
+      renderRitualBody();
+      showToast('已正式放下并归档。');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+}
+
+// ----------------------------------------------------------------------------
+// State Orchestration & Event Wiring
 // ----------------------------------------------------------------------------
 
 function applyState(nextState) {
   appState = nextState;
   renderObservatory(appState.profile, appState.computation, appState.items);
+  renderTopReminders(appState.items, appState.serverToday);
+  renderSlotPickerDrawer();
   renderLedger(appState.items);
   renderRules(appState.rules);
 }
@@ -1041,6 +1735,8 @@ function switchWorkspace(paneId) {
 }
 
 function openSalvageDrawer() {
+  activeSlotPicker = null;
+  renderSlotPickerDrawer();
   switchWorkspace('pane-ledger');
   const drawer = document.getElementById('salvage-drawer');
   drawer.classList.remove('hidden');
@@ -1051,14 +1747,10 @@ function openSalvageDrawer() {
 function scheduleProfileSave(draftProfile) {
   const preview = computePreviewLocally(draftProfile, appState.computation.occupiedSlots);
   renderObservatory(draftProfile, preview, appState.items);
-
   if (profileSaveTimer) clearTimeout(profileSaveTimer);
   profileSaveTimer = setTimeout(async () => {
     try {
-      const updated = await apiRequest('/api/profile', {
-        method: 'PUT',
-        body: draftProfile,
-      });
+      const updated = await apiRequest('/api/profile', { method: 'PUT', body: draftProfile });
       applyState(updated);
     } catch (err) {
       showToast(err.message, true);
@@ -1070,9 +1762,7 @@ function scheduleProfileSave(draftProfile) {
 function readDraftProfileFromDom() {
   let sleep = Number(document.getElementById('input-sleep').value);
   let obligation = Number(document.getElementById('input-obligation').value);
-  if (sleep + obligation > 23.5) {
-    obligation = Math.max(0, 23.5 - sleep);
-  }
+  if (sleep + obligation > 23.5) obligation = Math.max(0, 23.5 - sleep);
   return {
     ...appState.profile,
     horizonYears: Number(document.getElementById('input-horizon').value),
@@ -1085,51 +1775,89 @@ function readDraftProfileFromDom() {
 
 function setSalvageDateYearsAgo(yearsAgo) {
   const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
-  const [y, m, d] = todayStr.split('-').map(Number);
+  const [y, m] = todayStr.split('-').map(Number);
   const dateInput = document.getElementById('salvage-date');
   if (!dateInput) return;
-  if (yearsAgo === 0) {
-    dateInput.value = todayStr;
-  } else {
-    const targetYear = Math.max(1950, y - yearsAgo);
-    dateInput.value = `${targetYear}-${String(m).padStart(2, '0')}`;
-  }
+  dateInput.value = yearsAgo === 0 ? todayStr : `${Math.max(1950, y - yearsAgo)}-${String(m).padStart(2, '0')}`;
   document.getElementById('salvage-date-preview').textContent = previewOriginDateGap(dateInput.value);
 }
 
-function bindEvents() {
-  // Quickstart guide restore & dismiss
-  const guideEl = document.getElementById('quickstart-guide');
-  try {
-    if (localStorage.getItem(GUIDE_STORAGE_KEY) === '1') {
-      guideEl?.classList.add('hidden');
-    }
-  } catch { /* ignore private mode */ }
+function selectSalvageEmotion(key) {
+  const hidden = document.getElementById('salvage-emotion');
+  const nextVal = hidden.value === key ? '' : key;
+  hidden.value = nextVal;
+  document.querySelectorAll('#salvage-emotion-pills .emotion-pill').forEach((btn) => {
+    btn.classList.toggle('is-selected', btn.dataset.emotion === nextVal);
+  });
+  document.getElementById('salvage-emotion-tip').textContent = nextVal && EMOTION_META[nextVal] ? EMOTION_META[nextVal].tip : '';
+}
 
-  document.getElementById('btn-dismiss-guide')?.addEventListener('click', () => {
-    guideEl?.classList.add('hidden');
-    try {
-      localStorage.setItem(GUIDE_STORAGE_KEY, '1');
-    } catch { /* ignore */ }
+function bindEvents() {
+  // Global live anti-slogan & confidence slider listener
+  document.addEventListener('input', (e) => {
+    const target = e.target;
+    if (target instanceof HTMLElement && target.dataset.concreteCheck === '1') {
+      const tip = target.closest('.field-group')?.querySelector('.live-slogan-tip');
+      if (tip) tip.textContent = checkVaguePhrasesLocally(target.value);
+    }
+    if (target instanceof HTMLInputElement && target.classList.contains('conf-slider-live')) {
+      const out = target.closest('.field-group')?.querySelector('.conf-val-out');
+      if (out) out.textContent = `${target.value}%`;
+    }
   });
 
-  // 3 Quickstart cards direct jumps
+  // Quickstart guide
+  const guideEl = document.getElementById('quickstart-guide');
+  try {
+    if (localStorage.getItem(GUIDE_STORAGE_KEY) === '1') guideEl?.classList.add('hidden');
+  } catch { /* ignore */ }
+  document.getElementById('btn-dismiss-guide')?.addEventListener('click', () => {
+    guideEl?.classList.add('hidden');
+    try { localStorage.setItem(GUIDE_STORAGE_KEY, '1'); } catch { /* ignore */ }
+  });
   document.getElementById('qstep-add')?.addEventListener('click', () => openSalvageDrawer());
   document.getElementById('qstep-choose')?.addEventListener('click', () => {
     switchWorkspace('pane-ledger');
     const firstCard = document.querySelector('.ledger-sheet');
-    if (firstCard) {
-      firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      showToast('每条记录底部都有 3 个按钮：今天就做第一步 / 占名额立字据 / 正式放下。');
-    } else {
-      openSalvageDrawer();
-    }
+    if (firstCard) firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    else openSalvageDrawer();
   });
-  document.getElementById('qstep-archive')?.addEventListener('click', () => {
-    switchWorkspace('pane-vault');
+  document.getElementById('qstep-archive')?.addEventListener('click', () => switchWorkspace('pane-vault'));
+
+  // Due & Anniversary banner jumps
+  document.getElementById('due-reminder-banner').addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-jump-verdict');
+    if (!btn) return;
+    currentFilter = 'all';
+    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
+    activeWorkbench = { itemId: btn.dataset.id, mode: 'verdict' };
+    renderLedger(appState.items);
+    document.getElementById(`item-card-${btn.dataset.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
   });
 
-  // Collapsible作息滑块 toggle
+  document.getElementById('anniversary-banner').addEventListener('click', (e) => {
+    const btn = e.target.closest('.btn-jump-card');
+    if (!btn) return;
+    currentFilter = 'all';
+    document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
+    renderLedger(appState.items);
+    document.getElementById(`item-card-${btn.dataset.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  });
+
+  // 5-Min Clearing Ritual open/close
+  document.getElementById('btn-open-ritual').addEventListener('click', () => {
+    if (!appState) return;
+    const queue = appState.items.filter((it) => it.status === 'drifting').map((it) => it.id);
+    if (queue.length === 0) return;
+    ritualState = { queue, index: 0, releasing: false };
+    renderRitualBody();
+    document.getElementById('ritual-modal').classList.remove('hidden');
+  });
+  document.getElementById('btn-close-ritual').addEventListener('click', () => {
+    document.getElementById('ritual-modal').classList.add('hidden');
+  });
+
+  // Collapsible sliders
   document.getElementById('btn-toggle-sieve')?.addEventListener('click', (e) => {
     const box = document.getElementById('sieve-sliders-box');
     const expanded = box.classList.contains('hidden');
@@ -1143,78 +1871,129 @@ function bindEvents() {
     tab.addEventListener('click', () => switchWorkspace(tab.dataset.pane));
   });
 
-  // Horizon presets
-  document.querySelectorAll('.preset-btn').forEach((btn) => {
+  // Horizon presets & sliders
+  document.querySelectorAll('.preset-btn[data-horizon]').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!appState) return;
       document.getElementById('input-horizon').value = btn.dataset.horizon;
       scheduleProfileSave(readDraftProfileFromDom());
     });
   });
-
-  // Sieve sliders
   ['input-horizon', 'input-sleep', 'input-obligation', 'input-frag', 'input-opus-cost'].forEach((id) => {
-    const el = document.getElementById(id);
-    el?.addEventListener('input', () => {
+    document.getElementById(id)?.addEventListener('input', () => {
       if (!appState) return;
       scheduleProfileSave(readDraftProfileFromDom());
     });
   });
 
-  // Monolith slab clicks
+  // Monolith grid clicks (P0-4 dual choice for empty slot!)
   document.getElementById('monolith-grid').addEventListener('click', (e) => {
     const btn = e.target.closest('button');
     if (!btn || !appState) return;
-
     if (btn.dataset.jumpItem) {
       switchWorkspace('pane-ledger');
       currentFilter = 'all';
-      document.querySelectorAll('.filter-pill').forEach((p) =>
-        p.classList.toggle('is-active', p.dataset.filter === 'all')
-      );
+      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
       renderLedger(appState.items);
-      const card = document.getElementById(`item-card-${btn.dataset.jumpItem}`);
-      card?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.getElementById(`item-card-${btn.dataset.jumpItem}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       return;
     }
-
     if (btn.dataset.claimSlot) {
       const slotNum = Number(btn.dataset.claimSlot);
       switchWorkspace('pane-ledger');
-      const candidate = appState.items.find((it) => it.status === 'drifting' || it.status === 'sparked');
-      if (candidate) {
-        currentFilter = 'all';
-        document.querySelectorAll('.filter-pill').forEach((p) =>
-          p.classList.toggle('is-active', p.dataset.filter === 'all')
-        );
-        activeWorkbench = { itemId: candidate.id, mode: 'slot', preferredSlot: slotNum };
-        renderLedger(appState.items);
-        document.getElementById(`item-card-${candidate.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        showToast(`已打开第 #${String(slotNum).padStart(2, '0')} 号名额立字据窗口。`);
-      } else {
-        openSalvageDrawer();
-        showToast(`先记下这件大事，再把它放进第 #${String(slotNum).padStart(2, '0')} 号名额。`);
-      }
+      document.getElementById('salvage-drawer').classList.add('hidden');
+      const hasCandidates = appState.items.some((it) => !it.sealHash && (it.status === 'drifting' || it.status === 'sparked'));
+      activeSlotPicker = { slotIndex: slotNum, tab: hasCandidates ? 'existing' : 'create' };
+      renderSlotPickerDrawer();
+      document.getElementById('slot-picker-drawer')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   });
 
-  // Salvage drawer toggles & presets
+  // Slot picker drawer interactions
+  const slotPickerEl = document.getElementById('slot-picker-drawer');
+  slotPickerEl.addEventListener('click', (e) => {
+    if (e.target.closest('.btn-close-slot-picker')) {
+      activeSlotPicker = null;
+      renderSlotPickerDrawer();
+      return;
+    }
+    const tabBtn = e.target.closest('[data-slot-tab]');
+    if (tabBtn && activeSlotPicker) {
+      activeSlotPicker.tab = tabBtn.dataset.slotTab;
+      renderSlotPickerDrawer();
+      return;
+    }
+    const pickBtn = e.target.closest('[data-pick-existing]');
+    if (pickBtn) {
+      const itemId = pickBtn.dataset.pickExisting;
+      const targetSlot = Number(pickBtn.dataset.targetSlot);
+      activeSlotPicker = null;
+      renderSlotPickerDrawer();
+      currentFilter = 'all';
+      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
+      activeWorkbench = { itemId, mode: 'slot', preferredSlot: targetSlot };
+      renderLedger(appState.items);
+      document.getElementById(`item-card-${itemId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  });
+
+  slotPickerEl.addEventListener('submit', async (e) => {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement) || form.id !== 'form-create-and-slot') return;
+    e.preventDefault();
+    const errBox = form.querySelector('.wb-error');
+    if (errBox) errBox.classList.add('hidden');
+    try {
+      const ackBoxes = form.querySelectorAll('input[name="ackRule"]:checked');
+      const acknowledgedRuleIds = Array.from(ackBoxes).map((cb) => cb.value);
+      const rawKillCriteria = form.elements.namedItem('killCriteria')?.value?.trim() || '';
+      const rawConf = form.elements.namedItem('confidencePercent')?.value;
+      const detailsOpen = form.querySelector('.optional-details')?.open;
+
+      const nextState = await apiRequest('/api/items/create-and-slot', {
+        method: 'POST',
+        body: {
+          title: form.elements.namedItem('title').value.trim(),
+          category: form.elements.namedItem('category').value,
+          originDate: form.elements.namedItem('originDate').value.trim(),
+          originQuote: form.elements.namedItem('originQuote').value.trim(),
+          slotIndex: Number(form.dataset.targetSlot),
+          firstStepAction: form.elements.namedItem('firstStepAction').value.trim(),
+          killList: form.elements.namedItem('killList').value.trim(),
+          fearTruth: form.elements.namedItem('fearTruth').value.trim(),
+          falsifiableMilestone: form.elements.namedItem('falsifiableMilestone').value.trim(),
+          reviewDueDate: form.elements.namedItem('reviewDueDate').value,
+          ...(detailsOpen && rawConf ? { confidencePercent: Number(rawConf) } : {}),
+          ...(rawKillCriteria ? { killCriteria: rawKillCriteria } : {}),
+          acknowledgedRuleIds,
+          sealNow: true,
+        },
+      });
+      activeSlotPicker = null;
+      applyState(nextState);
+      showToast(`已一步创建并占入第 #${String(form.dataset.targetSlot).padStart(2, '0')} 号名额！`);
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      } else showToast(err.message, true);
+    }
+  });
+
+  // Salvage drawer toggles, emotion pills, inspiration chips & submit
   document.getElementById('btn-toggle-salvage').addEventListener('click', () => {
     const drawer = document.getElementById('salvage-drawer');
-    if (drawer.classList.contains('hidden')) {
-      openSalvageDrawer();
-    } else {
-      drawer.classList.add('hidden');
-    }
+    if (drawer.classList.contains('hidden')) openSalvageDrawer();
+    else drawer.classList.add('hidden');
   });
-  document.getElementById('btn-cancel-salvage').addEventListener('click', () => {
-    document.getElementById('salvage-drawer').classList.add('hidden');
-  });
-  document.getElementById('btn-cancel-salvage-bottom')?.addEventListener('click', () => {
-    document.getElementById('salvage-drawer').classList.add('hidden');
+  document.getElementById('btn-cancel-salvage').addEventListener('click', () => document.getElementById('salvage-drawer').classList.add('hidden'));
+  document.getElementById('btn-cancel-salvage-bottom')?.addEventListener('click', () => document.getElementById('salvage-drawer').classList.add('hidden'));
+
+  document.getElementById('salvage-emotion-pills')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-emotion]');
+    if (btn) selectSalvageEmotion(btn.dataset.emotion);
   });
 
-  // Inspiration chips
   document.querySelectorAll('.chip-btn[data-preset]').forEach((chip) => {
     chip.addEventListener('click', () => {
       const preset = INSPIRATION_PRESETS[chip.dataset.preset];
@@ -1223,11 +2002,12 @@ function bindEvents() {
       document.getElementById('salvage-title').value = preset.title;
       document.getElementById('salvage-quote').value = preset.quote;
       setSalvageDateYearsAgo(preset.yearsAgo);
+      document.getElementById('salvage-emotion').value = '';
+      if (preset.emotion) selectSalvageEmotion(preset.emotion);
       document.getElementById('salvage-title').focus();
     });
   });
 
-  // Date quick chips + live date-gap preview
   document.querySelectorAll('.mini-chip[data-years-ago]').forEach((chip) => {
     chip.addEventListener('click', () => setSalvageDateYearsAgo(Number(chip.dataset.yearsAgo)));
   });
@@ -1235,7 +2015,6 @@ function bindEvents() {
     document.getElementById('salvage-date-preview').textContent = previewOriginDateGap(e.target.value);
   });
 
-  // Salvage form submit
   document.getElementById('form-salvage').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errBox = document.getElementById('salvage-error');
@@ -1243,6 +2022,7 @@ function bindEvents() {
     try {
       const photoFile = document.getElementById('salvage-photo').files?.[0] || null;
       const originMediaDataUrl = await readFileAsDataUrl(photoFile);
+      const emotionTag = document.getElementById('salvage-emotion').value || null;
       const nextState = await apiRequest('/api/items', {
         method: 'POST',
         body: {
@@ -1250,16 +2030,18 @@ function bindEvents() {
           category: document.getElementById('salvage-category').value,
           originDate: document.getElementById('salvage-date').value.trim(),
           originQuote: document.getElementById('salvage-quote').value.trim(),
+          ...(emotionTag ? { emotionTag } : {}),
           ...(originMediaDataUrl ? { originMediaDataUrl } : {}),
         },
       });
       e.target.reset();
+      document.getElementById('salvage-emotion').value = '';
+      document.querySelectorAll('#salvage-emotion-pills .emotion-pill').forEach((b) => b.classList.remove('is-selected'));
+      document.getElementById('salvage-emotion-tip').textContent = '';
       document.getElementById('salvage-date-preview').textContent = previewOriginDateGap('');
       document.getElementById('salvage-drawer').classList.add('hidden');
       currentFilter = 'all';
-      document.querySelectorAll('.filter-pill').forEach((p) =>
-        p.classList.toggle('is-active', p.dataset.filter === 'all')
-      );
+      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p.dataset.filter === 'all'));
       applyState(nextState);
       const createdItem = nextState.items[nextState.items.length - 1];
       if (createdItem) {
@@ -1272,11 +2054,14 @@ function bindEvents() {
     }
   });
 
-  // Clear sample entries
-  document.getElementById('btn-clear-samples').addEventListener('click', async () => {
+  // Clear samples (P0-2 inline 2-step confirmation)
+  document.getElementById('btn-clear-samples').addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    if (!requireSecondClick(btn, '再点一次确认清空全部示例')) return;
     try {
       const nextState = await apiRequest('/api/samples', { method: 'DELETE' });
       activeWorkbench = null;
+      activeSlotPicker = null;
       applyState(nextState);
       showToast('示例已全部清空，现在可以放心记录自己的事了。');
     } catch (err) {
@@ -1285,38 +2070,84 @@ function bindEvents() {
   });
 
   // Filter pills
-  document.querySelectorAll('.filter-pill').forEach((pill) => {
+  document.querySelectorAll('.filter-pill[data-filter]').forEach((pill) => {
     pill.addEventListener('click', () => {
       currentFilter = pill.dataset.filter;
-      document.querySelectorAll('.filter-pill').forEach((p) => p.classList.toggle('is-active', p === pill));
+      document.querySelectorAll('.filter-pill[data-filter]').forEach((p) => p.classList.toggle('is-active', p === pill));
       if (appState) renderLedger(appState.items);
     });
   });
 
-  // Delegated events inside ledger list
+  // Ledger delegated events
   const ledgerList = document.getElementById('ledger-list');
 
   ledgerList.addEventListener('input', (e) => {
     if (e.target.classList.contains('diptych-curtain-range')) {
       const frame = e.target.closest('.diptych-frame');
       const presentLayer = frame?.querySelector('.diptych-present');
-      if (presentLayer) {
-        const val = 100 - Number(e.target.value);
-        presentLayer.style.clipPath = `inset(0 0 0 ${val}%)`;
-      }
+      if (presentLayer) presentLayer.style.clipPath = `inset(0 0 0 ${100 - Number(e.target.value)}%)`;
+    }
+  });
+
+  ledgerList.addEventListener('change', (e) => {
+    if (e.target.classList.contains('diptych-select-left') || e.target.classList.contains('diptych-select-right')) {
+      const itemId = e.target.dataset.itemId;
+      const frame = e.target.closest('.diptych-frame');
+      const leftKey = frame.querySelector('.diptych-select-left')?.value;
+      const rightKey = frame.querySelector('.diptych-select-right')?.value;
+      diptychNodeSelection.set(itemId, { leftKey, rightKey });
+      renderLedger(appState.items);
     }
   });
 
   ledgerList.addEventListener('click', async (e) => {
+    // Emotion pills inside edit workbench
+    const wbEmo = e.target.closest('[data-wb-emotion]');
+    if (wbEmo) {
+      const form = wbEmo.closest('form');
+      const hidden = form.elements.namedItem('emotionTag');
+      const nextVal = hidden.value === wbEmo.dataset.wbEmotion ? '' : wbEmo.dataset.wbEmotion;
+      hidden.value = nextVal;
+      form.querySelectorAll('[data-wb-emotion]').forEach((b) => b.classList.toggle('is-selected', b.dataset.wbEmotion === nextVal));
+      return;
+    }
+
+    // Emotion pills inside spark workbench + apply suggestion
+    const sparkEmo = e.target.closest('[data-spark-emotion]');
+    if (sparkEmo) {
+      const form = sparkEmo.closest('form');
+      const hidden = form.elements.namedItem('emotionTag');
+      const nextVal = hidden.value === sparkEmo.dataset.sparkEmotion ? '' : sparkEmo.dataset.sparkEmotion;
+      hidden.value = nextVal;
+      form.querySelectorAll('[data-spark-emotion]').forEach((b) => b.classList.toggle('is-selected', b.dataset.sparkEmotion === nextVal));
+      const tip = form.querySelector('.spark-emotion-tip');
+      const applyBtn = form.querySelector('.btn-apply-microstep');
+      if (nextVal && EMOTION_META[nextVal]) {
+        if (tip) tip.textContent = EMOTION_META[nextVal].tip;
+        applyBtn?.classList.remove('hidden');
+      } else {
+        if (tip) tip.textContent = '';
+        applyBtn?.classList.add('hidden');
+      }
+      return;
+    }
+
+    if (e.target.closest('.btn-apply-microstep')) {
+      const form = e.target.closest('form');
+      const emo = form?.elements.namedItem('emotionTag')?.value;
+      if (emo && EMOTION_META[emo]) {
+        const input = form.elements.namedItem('firstStepAction');
+        input.value = EMOTION_META[emo].suggestion;
+        input.focus();
+      }
+      return;
+    }
+
     const openBtn = e.target.closest('.btn-open-wb');
     if (openBtn) {
       const itemId = openBtn.dataset.id;
       const mode = openBtn.dataset.mode;
-      if (activeWorkbench && activeWorkbench.itemId === itemId && activeWorkbench.mode === mode) {
-        activeWorkbench = null;
-      } else {
-        activeWorkbench = { itemId, mode };
-      }
+      activeWorkbench = activeWorkbench?.itemId === itemId && activeWorkbench?.mode === mode ? null : { itemId, mode };
       renderLedger(appState.items);
       return;
     }
@@ -1327,19 +2158,24 @@ function bindEvents() {
       return;
     }
 
-    const printBtn = e.target.closest('.btn-print-diptych');
-    if (printBtn) {
-      const item = appState.items.find((it) => it.id === printBtn.dataset.printId);
-      if (item) await printDiptychPng(item);
+    const focusBtn = e.target.closest('.btn-open-focus');
+    if (focusBtn) {
+      const item = appState.items.find((it) => it.id === focusBtn.dataset.id);
+      if (item) openFocusTimer(item, 15, false);
+      return;
+    }
+
+    const previewBtn = e.target.closest('.btn-preview-diptych');
+    if (previewBtn) {
+      await openDiptychPreview(previewBtn.dataset.printId);
       return;
     }
 
     const delBtn = e.target.closest('.btn-delete-item');
     if (delBtn) {
+      if (!requireSecondClick(delBtn, '再点一次确认删除')) return;
       try {
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(delBtn.dataset.id)}`, {
-          method: 'DELETE',
-        });
+        const nextState = await apiRequest(`/api/items/${encodeURIComponent(delBtn.dataset.id)}`, { method: 'DELETE' });
         if (activeWorkbench?.itemId === delBtn.dataset.id) activeWorkbench = null;
         applyState(nextState);
         showToast('已删除这条记录。');
@@ -1349,7 +2185,7 @@ function bindEvents() {
     }
   });
 
-  // Workbench Form Submissions
+  // Ledger Workbench Form Submits
   ledgerList.addEventListener('submit', async (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
@@ -1359,17 +2195,41 @@ function bindEvents() {
     const itemId = form.dataset.itemId;
 
     try {
+      if (form.classList.contains('form-workbench-edit')) {
+        const photoFile = form.elements.namedItem('originPhoto')?.files?.[0] || null;
+        const clearOrigin = Boolean(form.elements.namedItem('clearOriginMedia')?.checked);
+        const originMediaDataUrl = photoFile ? await readFileAsDataUrl(photoFile) : clearOrigin ? null : undefined;
+        const emotionVal = form.elements.namedItem('emotionTag').value || null;
+        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}`, {
+          method: 'PATCH',
+          body: {
+            title: form.elements.namedItem('title').value.trim(),
+            category: form.elements.namedItem('category').value,
+            originDate: form.elements.namedItem('originDate').value.trim(),
+            originQuote: form.elements.namedItem('originQuote').value.trim(),
+            emotionTag: emotionVal,
+            ...(originMediaDataUrl !== undefined ? { originMediaDataUrl } : {}),
+          },
+        });
+        activeWorkbench = null;
+        applyState(nextState);
+        showToast('草稿修改已保存。');
+        return;
+      }
+
       if (form.classList.contains('form-workbench-spark')) {
-        const photoInput = form.elements.namedItem('presentPhoto');
-        const file = photoInput?.files?.[0] || null;
+        const launchTimer = e.submitter?.dataset?.launchTimer === '1';
+        const file = form.elements.namedItem('presentPhoto')?.files?.[0] || null;
         const presentMediaDataUrl = await readFileAsDataUrl(file);
         const isSealed = form.dataset.sealed === '1';
         const isDateLocked = form.dataset.dateLocked === '1';
         const rawDate = form.elements.namedItem('presentDate').value;
+        const emoVal = form.elements.namedItem('emotionTag')?.value;
         const sparkBody = {
           ...(isSealed ? {} : { firstStepAction: form.elements.namedItem('firstStepAction').value.trim() }),
           presentNote: form.elements.namedItem('presentNote').value.trim() || null,
           ...(!isDateLocked && rawDate ? { presentDate: rawDate } : {}),
+          ...(!isSealed && emoVal !== undefined ? { emotionTag: emoVal || null } : {}),
           ...(presentMediaDataUrl ? { presentMediaDataUrl } : {}),
         };
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
@@ -1378,7 +2238,29 @@ function bindEvents() {
         });
         activeWorkbench = null;
         applyState(nextState);
-        showToast('第一步已记录，前后对比区域已更新。');
+        const updatedItem = nextState.items.find((it) => it.id === itemId);
+        if (launchTimer && updatedItem) {
+          openFocusTimer(updatedItem, 15, true);
+        } else {
+          showToast('进展已记录，前后对比已更新。');
+        }
+        return;
+      }
+
+      if (form.classList.contains('form-workbench-milestone')) {
+        const file = form.elements.namedItem('media')?.files?.[0] || null;
+        const mediaDataUrl = await readFileAsDataUrl(file);
+        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/milestones`, {
+          method: 'POST',
+          body: {
+            date: form.elements.namedItem('date').value,
+            note: form.elements.namedItem('note').value.trim(),
+            ...(mediaDataUrl ? { mediaDataUrl } : {}),
+          },
+        });
+        activeWorkbench = null;
+        applyState(nextState);
+        showToast('阶段进展已追加到时间轴，现在可在对比区任选两个时间点对照。');
         return;
       }
 
@@ -1387,6 +2269,9 @@ function bindEvents() {
         const acknowledgedRuleIds = Array.from(ackBoxes).map((cb) => cb.value);
         const rawSlot = form.elements.namedItem('slotIndex').value.trim();
         const slotIndex = rawSlot ? Number(rawSlot) : undefined;
+        const rawKillCriteria = form.elements.namedItem('killCriteria')?.value?.trim() || '';
+        const rawConf = form.elements.namedItem('confidencePercent')?.value;
+        const detailsOpen = form.querySelector('.optional-details')?.open;
 
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/slot`, {
           method: 'POST',
@@ -1397,6 +2282,8 @@ function bindEvents() {
             fearTruth: form.elements.namedItem('fearTruth').value.trim(),
             falsifiableMilestone: form.elements.namedItem('falsifiableMilestone').value.trim(),
             reviewDueDate: form.elements.namedItem('reviewDueDate').value,
+            ...(detailsOpen && rawConf ? { confidencePercent: Number(rawConf) } : {}),
+            ...(rawKillCriteria ? { killCriteria: rawKillCriteria } : {}),
             acknowledgedRuleIds,
             sealNow: true,
           },
@@ -1404,8 +2291,7 @@ function bindEvents() {
         activeWorkbench = null;
         applyState(nextState);
         const slottedItem = nextState.items.find((it) => it.id === itemId);
-        const slotStr = String(slottedItem?.slotIndex ?? '').padStart(2, '0');
-        showToast(`已占入第 #${slotStr} 号大事名额并锁定字据。`);
+        showToast(`已占入第 #${String(slottedItem?.slotIndex ?? '').padStart(2, '0')} 号大事名额并锁定字据。`);
         return;
       }
 
@@ -1426,9 +2312,7 @@ function bindEvents() {
       if (form.classList.contains('form-workbench-release')) {
         const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/release`, {
           method: 'POST',
-          body: {
-            releaseNote: form.elements.namedItem('releaseNote').value.trim(),
-          },
+          body: { releaseNote: form.elements.namedItem('releaseNote').value.trim() },
         });
         activeWorkbench = null;
         applyState(nextState);
@@ -1438,13 +2322,82 @@ function bindEvents() {
       if (errBox) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
-      } else {
-        showToast(err.message, true);
-      }
+      } else showToast(err.message, true);
     }
   });
 
-  // Rule form submit
+  // Focus Timer Modal controls
+  document.getElementById('btn-close-focus').addEventListener('click', () => {
+    stopFocusInterval();
+    document.getElementById('focus-timer-modal').classList.add('hidden');
+  });
+  document.getElementById('btn-focus-toggle').addEventListener('click', () => toggleFocusTimerRunning());
+  document.querySelectorAll('[data-focus-min]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      stopFocusInterval();
+      const mins = Number(btn.dataset.focusMin);
+      focusTimer.totalSec = mins * 60;
+      focusTimer.remainingSec = mins * 60;
+      document.querySelectorAll('[data-focus-min]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      renderFocusTimer();
+    });
+  });
+  document.getElementById('btn-focus-done').addEventListener('click', () => {
+    stopFocusInterval();
+    const id = focusTimer.itemId;
+    document.getElementById('focus-timer-modal').classList.add('hidden');
+    if (!id || !appState) return;
+    const item = appState.items.find((it) => it.id === id);
+    if (!item) return;
+    switchWorkspace('pane-ledger');
+    activeWorkbench = { itemId: id, mode: item.presentNote ? 'milestone' : 'spark' };
+    renderLedger(appState.items);
+    document.getElementById(`item-card-${id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    showToast('干得漂亮！写两句刚做完的感受或传一张照片，生成你的前后对比图吧。');
+  });
+
+  // Diptych Preview Modal controls
+  document.getElementById('btn-close-preview').addEventListener('click', () => {
+    document.getElementById('diptych-preview-modal').classList.add('hidden');
+  });
+  document.querySelectorAll('[data-print-ratio]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      previewState.ratio = btn.dataset.printRatio;
+      document.querySelectorAll('[data-print-ratio]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      await renderDiptychCanvas();
+    });
+  });
+  document.getElementById('chk-privacy-mask').addEventListener('change', async (e) => {
+    previewState.privacyMask = e.target.checked;
+    await renderDiptychCanvas();
+  });
+  document.getElementById('btn-download-png').addEventListener('click', async () => {
+    const rendered = await renderDiptychCanvas();
+    if (!rendered) return;
+    const link = document.createElement('a');
+    link.href = rendered.canvas.toDataURL('image/png');
+    link.download = rendered.filename;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast('高清前后对比图 (.PNG) 已下载。');
+  });
+  document.getElementById('btn-copy-png').addEventListener('click', async () => {
+    const rendered = await renderDiptychCanvas();
+    if (!rendered) return;
+    try {
+      const blob = await new Promise((res) => rendered.canvas.toBlob(res, 'image/png'));
+      if (!blob || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('当前浏览器不支持直接复制图片，请点右侧下载 PNG。');
+      }
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      showToast('已复制到剪贴板，可直接粘贴发送给家人或朋友。');
+    } catch (err) {
+      showToast(err.message || '复制失败，请点击下载 PNG。', true);
+    }
+  });
+
+  // Rules form & 2-step delete
   document.getElementById('form-rule').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errBox = document.getElementById('rule-error');
@@ -1459,6 +2412,8 @@ function bindEvents() {
         },
       });
       e.target.reset();
+      const tip = document.querySelector('#form-rule .live-slogan-tip');
+      if (tip) tip.textContent = '';
       applyState(nextState);
       showToast('已加入拖延自查表，下次立字据前会自动提醒你打勾核对。');
     } catch (err) {
@@ -1467,14 +2422,12 @@ function bindEvents() {
     }
   });
 
-  // Delete rule
   document.getElementById('rules-grid').addEventListener('click', async (e) => {
     const btn = e.target.closest('.btn-delete-rule');
     if (!btn) return;
+    if (!requireSecondClick(btn, '再点一次确认删除')) return;
     try {
-      const nextState = await apiRequest(`/api/rules/${encodeURIComponent(btn.dataset.ruleId)}`, {
-        method: 'DELETE',
-      });
+      const nextState = await apiRequest(`/api/rules/${encodeURIComponent(btn.dataset.ruleId)}`, { method: 'DELETE' });
       applyState(nextState);
       showToast('已从自查表移除。');
     } catch (err) {
@@ -1482,25 +2435,67 @@ function bindEvents() {
     }
   });
 
-  // Restore JSON backup
+  // P2-1: Export local Markdown folder (Obsidian-ready)
+  document.getElementById('btn-export-md-folder').addEventListener('click', async () => {
+    try {
+      const res = await apiRequest('/api/export/markdown', { method: 'POST', body: {} });
+      const out = document.getElementById('md-export-result');
+      out.textContent = `已导出 ${res.fileCount} 个文件至：${res.exportDir}`;
+      out.classList.remove('hidden');
+      showToast(`已生成 Obsidian 兼容 Markdown 文件夹（共 ${res.fileCount} 个文件）。`);
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  // P0-2: 2-step Confirmed JSON Backup Restore
+  const restoreBox = document.getElementById('restore-confirm-box');
   document.getElementById('input-restore-backup').addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const rawText = await file.text();
-      const bundle = JSON.parse(rawText);
-      const nextState = await apiRequest('/api/import/backup', {
-        method: 'POST',
-        body: bundle,
-      });
-      activeWorkbench = null;
-      applyState(nextState);
-      switchWorkspace('pane-ledger');
-      showToast('备份校验通过，全部记录和原图已恢复。');
+      const bundle = JSON.parse(await file.text());
+      pendingRestoreBundle = bundle;
+      const itemCnt = Array.isArray(bundle.items) ? bundle.items.length : 0;
+      const ruleCnt = Array.isArray(bundle.rules) ? bundle.rules.length : 0;
+      restoreBox.innerHTML = `
+        <div style="margin-bottom:0.55rem;">即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 <strong>${itemCnt}</strong> 条记录与 <strong>${ruleCnt}</strong> 条自查规则（当前未锁定内容将被备份覆盖）。确认执行恢复吗？</div>
+        <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+          <button type="button" id="btn-confirm-restore" class="btn btn-cinnabar">确认恢复备份</button>
+          <button type="button" id="btn-cancel-restore" class="btn btn-quiet">取消</button>
+        </div>
+      `;
+      restoreBox.classList.remove('hidden');
     } catch (err) {
-      showToast(`恢复备份失败：${err.message}`, true);
+      pendingRestoreBundle = null;
+      showToast(`读取备份文件失败：${err.message}`, true);
     } finally {
       e.target.value = '';
+    }
+  });
+
+  restoreBox.addEventListener('click', async (e) => {
+    if (e.target.closest('#btn-cancel-restore')) {
+      pendingRestoreBundle = null;
+      restoreBox.classList.add('hidden');
+      return;
+    }
+    if (e.target.closest('#btn-confirm-restore') && pendingRestoreBundle) {
+      try {
+        const nextState = await apiRequest('/api/import/backup', {
+          method: 'POST',
+          body: pendingRestoreBundle,
+        });
+        pendingRestoreBundle = null;
+        restoreBox.classList.add('hidden');
+        activeWorkbench = null;
+        activeSlotPicker = null;
+        applyState(nextState);
+        switchWorkspace('pane-ledger');
+        showToast('备份校验通过，全部记录和原图已无损恢复。');
+      } catch (err) {
+        showToast(`恢复备份失败：${err.message}`, true);
+      }
     }
   });
 }
