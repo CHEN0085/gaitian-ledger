@@ -1,26 +1,49 @@
 // ============================================================================
-// 剩下的额度 · REMAINDER — Frontend Sovereign Controller (Zero Build / Native ESM)
+// 剩下的额度 · REMAINDER — Frontend Controller (Plain-Language Guided UX)
 // ============================================================================
 
 const CATEGORY_LABELS = {
-  kinship: '亲情旧诺',
-  opus: '毕生作品',
-  self: '自我心愿',
-  bond: '故人与远方',
+  kinship: '家人与亲情',
+  opus: '想做成的作品/大事',
+  self: '个人心愿与爱好',
+  bond: '朋友与远方',
 };
 
 const STATUS_LABELS = {
-  drifting: '悬置在「改天」',
-  sparked: '今日已破冰 · 双面显影',
-  slotted: '已铸入主权席位',
-  released: '已庄重释怀',
+  drifting: '一直拖着',
+  sparked: '已迈出第一步',
+  slotted: '已立字据 · 占名额',
+  released: '已正式放下',
 };
 
 const VERDICT_LABELS = {
-  fulfilled: '如期兑现',
-  pivoted: '证伪转向',
-  honest_miss: '诚实认输（未达成）',
+  fulfilled: '按约做到了',
+  pivoted: '方向有变，清醒调整',
+  honest_miss: '没做到，如实记录原因',
 };
+
+const INSPIRATION_PRESETS = {
+  kinship: {
+    category: 'kinship',
+    title: '答应爸妈一直没兑现的那顿饭或那趟旅行',
+    yearsAgo: 3,
+    quote: '每次打电话都说“等这阵子忙完、下次放假一定回去”，结果一年又一年过去了。',
+  },
+  opus: {
+    category: 'opus',
+    title: '一直说“等准备充分就动手”的个人作品',
+    yearsAgo: 2,
+    quote: '总觉得还得再看点资料、再打磨一下工具，其实一直没敢真正交出第一版。',
+  },
+  bond: {
+    category: 'bond',
+    title: '说过“改天一定聚”却好久没联系的老朋友',
+    yearsAgo: 4,
+    quote: '上次分开时说“回头有空约顿饭”，后来连朋友圈都很少点开问候一句。',
+  },
+};
+
+const GUIDE_STORAGE_KEY = 'remainder_quickstart_dismissed_v1';
 
 let appState = null;
 let currentFilter = 'all';
@@ -71,7 +94,7 @@ function resolveDiptychDates(item) {
 
 function formatDaysHuman(days, isApprox) {
   const prefix = isApprox ? '约 ' : '';
-  if (days <= 0) return `${prefix}今天刚刚写下`;
+  if (days <= 0) return `${prefix}今天刚刚记下`;
   const years = Math.floor(days / 365.2425);
   const remMonths = Math.floor((days - years * 365.2425) / 30.437);
   if (years > 0 && remMonths > 0) {
@@ -81,6 +104,33 @@ function formatDaysHuman(days, isApprox) {
     return `${prefix}${days.toLocaleString('zh-CN')} 天（整 ${years} 年）`;
   }
   return `${prefix}${days.toLocaleString('zh-CN')} 天`;
+}
+
+function previewOriginDateGap(rawDateStr) {
+  const trimmed = String(rawDateStr || '').trim();
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  if (!trimmed) {
+    return '只记得年份或年月也没关系，系统会标注“约多少天”';
+  }
+  if (!/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(trimmed)) {
+    return '格式示例：2021、2021-06 或 2019-12-25';
+  }
+  const precision = trimmed.length === 4 ? 'year' : trimmed.length === 7 ? 'month' : 'day';
+  let norm = trimmed + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
+  if (precision !== 'day' && todayStr.startsWith(trimmed) && norm > todayStr) {
+    norm = todayStr;
+  }
+  const [y, m, d] = norm.split('-').map(Number);
+  const checkDt = new Date(0);
+  checkDt.setUTCFullYear(y, m - 1, d);
+  if (!y || checkDt.toISOString().slice(0, 10) !== norm) {
+    return '这个日期在日历上不存在，请检查月份和天数';
+  }
+  const diff = Math.round((utcMidnightMs(todayStr) - checkDt.getTime()) / 86400000);
+  if (diff < 0) {
+    return '不能晚于今天，请填过去已经发生或开始拖延的日期';
+  }
+  return `→ 算了一下：这件事距今已经过去 ${formatDaysHuman(diff, precision !== 'day')}`;
 }
 
 function defaultDueDatePlusDays(days = 14) {
@@ -150,12 +200,11 @@ async function apiRequest(path, options = {}) {
 }
 
 // ----------------------------------------------------------------------------
-// Live Session Entropy Chronometer
+// Live Session Chronometer
 // ----------------------------------------------------------------------------
 
 function startLiveChronometer() {
   const clockEl = document.getElementById('live-elapsed-clock');
-  const blockPctEl = document.getElementById('live-block-pct');
   const opusPctEl = document.getElementById('live-opus-pct');
 
   const tick = () => {
@@ -165,9 +214,7 @@ function startLiveChronometer() {
     const secs = String(Math.floor(elapsedSec % 60)).padStart(2, '0');
     if (clockEl) clockEl.textContent = `${hrs}:${mins}:${secs}`;
 
-    const secPerBlock = appState?.computation?.secondsPerBlock || 9000;
     const secPerOpus = appState?.computation?.secondsPerOpus || 1980000;
-    if (blockPctEl) blockPctEl.textContent = `${((elapsedSec / secPerBlock) * 100).toFixed(2)}%`;
     if (opusPctEl) opusPctEl.textContent = `${((elapsedSec / secPerOpus) * 100).toFixed(4)}%`;
   };
 
@@ -176,7 +223,7 @@ function startLiveChronometer() {
 }
 
 // ----------------------------------------------------------------------------
-// Render Observatory Hero (Sieve + Opus Monolith Matrix)
+// Render Observatory Hero (Summary + Collapsible Sliders + Finite Slot Grid)
 // ----------------------------------------------------------------------------
 
 function computePreviewLocally(profile, occupiedSlots) {
@@ -203,7 +250,6 @@ function computePreviewLocally(profile, occupiedSlots) {
 }
 
 function renderObservatory(profile, computation, items) {
-  // Sync slider inputs
   const horizonInput = document.getElementById('input-horizon');
   const sleepInput = document.getElementById('input-sleep');
   const obligationInput = document.getElementById('input-obligation');
@@ -220,13 +266,18 @@ function renderObservatory(profile, computation, items) {
   document.getElementById('val-sleep').textContent = `${profile.sleepAndSurvivalHoursPerDay} 小时/天`;
   document.getElementById('val-obligation').textContent = `${profile.obligationHoursPerDay} 小时/天`;
   document.getElementById('val-frag').textContent = `${profile.fragmentationTaxPercent}%`;
-  document.getElementById('val-opus-cost').textContent = `${profile.blocksPerOpus} 块`;
+  document.getElementById('val-opus-cost').textContent = `${profile.blocksPerOpus} 个`;
+
+  document.getElementById('summary-sleep').textContent = `${profile.sleepAndSurvivalHoursPerDay}h`;
+  document.getElementById('summary-obligation').textContent = `${profile.obligationHoursPerDay}h`;
+  document.getElementById('summary-frag').textContent = `${profile.fragmentationTaxPercent}%`;
+  document.getElementById('summary-opus-cost').textContent = String(profile.blocksPerOpus);
 
   document.querySelectorAll('.preset-btn').forEach((btn) => {
     btn.classList.toggle('is-active', Number(btn.dataset.horizon) === Number(profile.horizonYears));
   });
 
-  // Update 24-hour anatomy bar
+  // Update 24-hour bar
   const sleepHours = Math.min(24, Math.max(0, profile.sleepAndSurvivalHoursPerDay));
   const obHours = Math.min(24 - sleepHours, Math.max(0, profile.obligationHoursPerDay));
   const rawFree = Math.max(0, 24 - sleepHours - obHours);
@@ -239,15 +290,15 @@ function renderObservatory(profile, computation, items) {
   document.getElementById('bar-sovereign').style.width = `${(sovHours / 24) * 100}%`;
 
   document.getElementById('readout-daily-hours').textContent = `${computation.sovereignHoursPerDay.toFixed(2)} 小时`;
-  document.getElementById('readout-weekly-blocks').textContent = `${computation.sovereignBlocksPerWeek.toFixed(1)} 块`;
-  document.getElementById('readout-total-blocks').textContent = `${computation.totalSovereignBlocks.toLocaleString('zh-CN')} 块`;
+  document.getElementById('readout-weekly-blocks').textContent = computation.sovereignBlocksPerWeek.toFixed(1);
+  document.getElementById('readout-total-blocks').textContent = computation.totalSovereignBlocks.toLocaleString('zh-CN');
 
   document.getElementById('readout-slot-ratio').textContent =
-    `已铸 ${computation.occupiedSlots} / 总计 ${computation.totalOpusSlots} 席（余 ${computation.freeSlots} 席）`;
+    `已占 ${computation.occupiedSlots} / 共 ${computation.totalOpusSlots} 个名额（还剩 ${computation.freeSlots} 个）`;
   document.getElementById('truth-years').textContent = String(profile.horizonYears);
   document.getElementById('truth-slots').textContent = String(computation.totalOpusSlots);
 
-  // Render Monolith Slabs (cap visual individual slabs at 48 with summary if user drags extreme values)
+  // Render slot grid (render 1..48 plus any occupied slots > 48)
   const gridEl = document.getElementById('monolith-grid');
   const slottedByIndex = new Map();
   for (const item of items) {
@@ -262,28 +313,29 @@ function renderObservatory(profile, computation, items) {
   for (const occupiedIdx of [...slottedByIndex.keys()].sort((a, b) => a - b)) {
     if (occupiedIdx > maxVisualSlabs) indicesToRender.push(occupiedIdx);
   }
+
   const htmlParts = [];
   for (const idx of indicesToRender) {
     const occupant = slottedByIndex.get(idx);
     const numStr = String(idx).padStart(2, '0');
     if (occupant) {
       htmlParts.push(`
-        <button type="button" role="listitem" class="monolith-slab is-occupied" data-jump-item="${escapeHtml(occupant.id)}" title="点击检视第 ${numStr} 号主权碑：${escapeHtml(occupant.title)}">
+        <button type="button" role="listitem" class="monolith-slab is-occupied" data-jump-item="${escapeHtml(occupant.id)}" title="点击查看第 ${numStr} 号名额：${escapeHtml(occupant.title)}">
           <span class="slab-top">
             <span>#${numStr}</span>
-            <span class="slab-seal-dot">${occupant.sealHash ? '● 已封印' : '已占席'}</span>
+            <span class="slab-seal-dot">${occupant.sealHash ? '● 已立字据' : '已占用'}</span>
           </span>
           <span class="slab-title">${escapeHtml(occupant.title)}</span>
         </button>
       `);
     } else {
       htmlParts.push(`
-        <button type="button" role="listitem" class="monolith-slab" data-claim-slot="${idx}" title="空置席位 #${numStr}：点击将一件推迟的事铸入此碑">
+        <button type="button" role="listitem" class="monolith-slab" data-claim-slot="${idx}" title="第 #${numStr} 号空名额：点击放进一件大事">
           <span class="slab-top">
             <span>#${numStr}</span>
-            <span>待铸</span>
+            <span>空名额</span>
           </span>
-          <span class="slab-title">空置主权席位</span>
+          <span class="slab-title">点击放进大事</span>
         </button>
       `);
     }
@@ -292,8 +344,8 @@ function renderObservatory(profile, computation, items) {
   if (hiddenEmptyCount > 0) {
     htmlParts.push(`
       <div class="monolith-slab" style="justify-content:center;align-items:center;text-align:center;">
-        <span class="mono-num">+${hiddenEmptyCount} 席</span>
-        <span style="font-size:0.75rem;">其余空置配额</span>
+        <span class="mono-num">+${hiddenEmptyCount} 个</span>
+        <span style="font-size:0.75rem;">其余空名额</span>
       </div>
     `);
   }
@@ -301,7 +353,7 @@ function renderObservatory(profile, computation, items) {
 }
 
 // ----------------------------------------------------------------------------
-// Render Ledger Items & Workbenches
+// Render Ledger Items & Plain-Language Workbenches
 // ----------------------------------------------------------------------------
 
 function buildWorkbenchHtml(item) {
@@ -318,34 +370,34 @@ function buildWorkbenchHtml(item) {
     const lockedPresentDate = Boolean(item.presentDate);
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
-        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">今天破冰 · 让过去重新进入现实</h4>
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">今天就做第一步 · 打破拖延</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          不许写“以后多联系、改天再努力”这类模糊口号（会被系统直接退回）。只写一个<strong>今天关机前 15 分钟内就能完成</strong>的真实动作；完成后补上今天的回响或照片，即可冲印跨时空双面作品。
+          只写一个<strong>今天 15 分钟内就能干完的具体动作</strong>（如果写“以后多努力、改天再弄”这类空话会被系统拦住）。干完后再回来写几句感受或传一张今天的图，就能生成前后对比图。
         </p>
         <form class="form-workbench-spark" data-item-id="${escapeHtml(item.id)}" data-sealed="${lockedFirstStep ? '1' : '0'}" data-date-locked="${lockedPresentDate ? '1' : '0'}">
           <div class="field-group">
-            <label>今天就能完成的最小现实动作${lockedFirstStep ? '（已随 SHA-256 封印锁定）' : '（受防自欺守卫校验）'}</label>
-            <input name="firstStepAction" type="text" ${lockedFirstStep ? 'readonly style="background:#eef1f5;color:#4a5970;"' : 'required'} value="${escapeHtml(item.firstStepAction || '')}" placeholder="例如：今晚 20:30 打视频电话问清第一道工序并记在备忘录" />
+            <label>今天 15 分钟内能完成的具体第一步${lockedFirstStep ? '（已随字据锁定）' : ''}</label>
+            <input name="firstStepAction" type="text" ${lockedFirstStep ? 'readonly style="background:#eef1f5;color:#4a5970;"' : 'required'} value="${escapeHtml(item.firstStepAction || '')}" placeholder="例如：今晚 8 点打 5 分钟视频问清楚第一道步骤" />
           </div>
           <div class="form-grid">
             <div class="field-group">
-              <label>今天的回响与后续记录（可选，完成后随时补写）</label>
-              <textarea name="presentNote" placeholder="写下你真的去做之后发生了什么……">${escapeHtml(item.presentNote || '')}</textarea>
+              <label>做完后的感受或进展（可选，做完随时回来补写）</label>
+              <textarea name="presentNote" placeholder="写下你真的迈出这一步之后发生了什么……">${escapeHtml(item.presentNote || '')}</textarea>
             </div>
             <div>
               <div class="field-group">
-                <label>${lockedPresentDate ? '首次破冰日期（已固定）' : '行动日期'}</label>
+                <label>${lockedPresentDate ? '首次行动日期（已固定记录）' : '行动日期'}</label>
                 <input name="presentDate" type="date" ${lockedPresentDate ? 'readonly style="background:#eef1f5;color:#4a5970;"' : ''} value="${escapeHtml(todayVal)}" />
               </div>
               <div class="field-group">
-                <label>上传今天的新照片或截图（可选，合成双面显影卡）</label>
+                <label>上传今天的新照片或截图（可选，用来生成前后对比图）</label>
                 <input name="presentPhoto" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
               </div>
             </div>
           </div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary">保存行动并显影双面档案</button>
+            <button type="submit" class="btn btn-primary">保存进展并生成前后对比</button>
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
           </div>
         </form>
@@ -357,16 +409,20 @@ function buildWorkbenchHtml(item) {
     const rules = appState.rules || [];
     const defaultSlot = activeWorkbench.preferredSlot || item.slotIndex || '';
     const dueVal = item.reviewDueDate || defaultDueDatePlusDays(14);
+    const slotTitleNote = defaultSlot
+      ? `正在为第 #${String(defaultSlot).padStart(2, '0')} 号名额立字据`
+      : `将占用未来 ${appState.computation.totalOpusSlots} 个有限名额中的一个`;
+
     const rulesChecklist =
       rules.length === 0
-        ? `<p class="field-hint" style="margin:0;">当前暂无自定义防自欺守卫规则，可直接落印铸碑。</p>`
+        ? `<p class="field-hint" style="margin:0;">你的「拖延自查表」目前是空的，可以直接提交。</p>`
         : rules
             .map(
               (r) => `
             <label class="preflight-check-item">
               <input type="checkbox" name="ackRule" value="${escapeHtml(r.id)}" required />
               <span>
-                <strong>警惕「${escapeHtml(r.excusePattern)}」</strong> — 一旦出现 <em>${escapeHtml(r.redFlagSignal)}</em>，我将执行：${escapeHtml(r.hardInterceptor)}
+                <strong>我已留意旧借口「${escapeHtml(r.excusePattern)}」</strong> —— 如果发现 <em>${escapeHtml(r.redFlagSignal)}</em>，就立刻执行：${escapeHtml(r.hardInterceptor)}
               </span>
             </label>
           `
@@ -375,51 +431,51 @@ function buildWorkbenchHtml(item) {
 
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
-        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">铸入稀缺主权席位 · 落盖 SHA-256 不可篡改封印</h4>
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">占一个大事名额 · 立下不可改口的字据</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          占用未来仅剩的 ${appState.computation.totalOpusSlots} 枚主权席位之一。一旦落印封存，此刻写下的恐惧、断舍离声明与证伪死线将被计算为密码学指纹永久锁定，未来只能追加裁决，无法事后粉饰记忆。
+          ${escapeHtml(slotTitleNote)}。提交后会生成防篡改指纹锁定这份字据，以后不能偷偷改口，到期只能回来写复盘结果。
         </p>
         <form class="form-workbench-slot" data-item-id="${escapeHtml(item.id)}">
           <div class="preflight-box">
-            <strong style="font-size:0.84rem;display:block;margin-bottom:0.35rem;">准入拦截检查（必须逐条确认你亲手编译的防自欺守卫）：</strong>
+            <strong style="font-size:0.84rem;display:block;margin-bottom:0.35rem;">开干前先打勾自查（来自你的「拖延自查表」）：</strong>
             ${rulesChecklist}
           </div>
 
           <div class="form-grid">
             <div class="field-group">
-              <label>今天立刻启动的第一步动作</label>
-              <input name="firstStepAction" type="text" required value="${escapeHtml(item.firstStepAction || '')}" placeholder="今天关机前要落地的具体第一步" />
+              <label>今天立刻动手的第一步是什么？</label>
+              <input name="firstStepAction" type="text" required value="${escapeHtml(item.firstStepAction || '')}" placeholder="写一个今晚就能干完的具体动作" />
             </div>
             <div class="field-group">
-              <label>指定席位编号（1 ~ ${appState.computation.totalOpusSlots}，留空自动分配空席）</label>
-              <input name="slotIndex" type="text" value="${escapeHtml(defaultSlot)}" placeholder="自动分配首个空置席位" />
+              <label>放进第几个名额？（1 ~ ${appState.computation.totalOpusSlots}，留空自动分配）</label>
+              <input name="slotIndex" type="text" value="${escapeHtml(defaultSlot)}" placeholder="留空自动选第一个空名额" />
             </div>
           </div>
 
           <div class="field-group">
-            <label>断舍离墓志铭（为了给它腾出这枚席位，我明确停止/拒绝哪条双写退路？）</label>
-            <input name="killList" type="text" required value="${escapeHtml(item.killList || '')}" placeholder="例如：彻底关停不痛不痒的支线项目 B，停止在核心验证前折腾外围配置" />
+            <label>为了腾出时间做它，我明确暂停或放弃哪件不重要的事？</label>
+            <input name="killList" type="text" required value="${escapeHtml(item.killList || '')}" placeholder="例如：停掉可有可无的支线任务，睡前两小时不再刷短视频" />
           </div>
 
           <div class="field-group">
-            <label>此刻心底的真实恐惧（直面你此前一直推迟它的真正原因）</label>
-            <input name="fearTruth" type="text" required value="${escapeHtml(item.fearTruth || '')}" placeholder="例如：害怕真刀真枪做完后发现自己没有想象中那么厉害" />
+            <label>说句真话：我之前一直拖着它，心里到底在怕什么？</label>
+            <input name="fearTruth" type="text" required value="${escapeHtml(item.fearTruth || '')}" placeholder="例如：怕认真做完后发现结果一般，所以一直躲在“还没准备好”后面" />
           </div>
 
           <div class="form-grid">
             <div class="field-group">
-              <label>可证伪里程碑（到期用什么可观测事实检验成败？）</label>
-              <input name="falsifiableMilestone" type="text" required value="${escapeHtml(item.falsifiableMilestone || '')}" placeholder="例如：14 天内跑出完整基线对比数据并交付首个可用版本" />
+              <label>怎么算做成？（写一个到期看得见的验收标准）</label>
+              <input name="falsifiableMilestone" type="text" required value="${escapeHtml(item.falsifiableMilestone || '')}" placeholder="例如：14 天内做出能跑通的第一个版本并拿给别人试用" />
             </div>
             <div class="field-group">
-              <label>时间胶囊唤醒与复核死线（可导出 .ics 日历提醒）</label>
+              <label>哪天回来验收？（保存后可导出手机日历提醒）</label>
               <input name="reviewDueDate" type="date" required value="${escapeHtml(dueVal)}" />
             </div>
           </div>
 
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-cinnabar">占席并落盖 SHA-256 封印</button>
+            <button type="submit" class="btn btn-cinnabar">确认占名额并锁定字据</button>
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
           </div>
         </form>
@@ -430,26 +486,26 @@ function buildWorkbenchHtml(item) {
   if (mode === 'verdict') {
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
-        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">追加现实裁决（哈希链见证）</h4>
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">到期对照复盘</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          原始封印一字不改；当前裁决将携带上一枚 SHA-256 指纹写入不可篡改的复盘链。
+          当初立下的字据原封不动保留；这里追加你今天的真实检验结果，留给未来的自己对照。
         </p>
         <form class="form-workbench-verdict" data-item-id="${escapeHtml(item.id)}">
           <div class="field-group">
-            <label>现实检验结果</label>
+            <label>最后结果怎么样？</label>
             <select name="outcome">
-              <option value="fulfilled">如期兑现（做到了当初封印的承诺）</option>
-              <option value="pivoted">证伪转向（核心假设被现实证伪，清醒转向）</option>
-              <option value="honest_miss">诚实认输（未达成，承认当时的自欺并提炼教训）</option>
+              <option value="fulfilled">按约做到了</option>
+              <option value="pivoted">方向有变，清醒调整</option>
+              <option value="honest_miss">没做到，如实记录原因</option>
             </select>
           </div>
           <div class="field-group">
-            <label>对照当年证词的真实复盘</label>
-            <textarea name="reflection" required placeholder="面对过去写下的恐惧与预测，今天真实的结局是什么？"></textarea>
+            <label>对照当时写下的恐惧和标准，现在的真实复盘</label>
+            <textarea name="reflection" required placeholder="做到了什么？卡在了哪里？如果重来一次会怎么改？"></textarea>
           </div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary">写入哈希链裁决</button>
+            <button type="submit" class="btn btn-primary">记入复盘记录</button>
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
           </div>
         </form>
@@ -460,18 +516,18 @@ function buildWorkbenchHtml(item) {
   if (mode === 'release') {
     return `
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
-        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">庄重释怀 · 与不再适合的过去和解</h4>
+        <h4 style="margin:0 0 0.45rem;font-family:var(--font-serif);">正式放下，不再内耗</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          不是每一句“改天”都必须硬着头皮完成。正式承认它已经时过境迁、或本就不属于你，腾出被内耗占用的心力与主权席位。
+          不是每一句“改天”都非做不可。承认它已经不再适合现在的自己，把被占用的心力和名额腾出来。
         </p>
         <form class="form-workbench-release" data-item-id="${escapeHtml(item.id)}">
           <div class="field-group">
-            <label>写一句释怀结语</label>
-            <textarea name="releaseNote" required placeholder="例如：那是二十岁时的执念，谢谢它陪我走过那几年，今天正式放下。">${escapeHtml(item.releaseNote || '')}</textarea>
+            <label>写一句告别的理由</label>
+            <textarea name="releaseNote" required placeholder="例如：那是前几年的执念，谢谢它陪过我一阵子，今天正式放下。">${escapeHtml(item.releaseNote || '')}</textarea>
           </div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-            <button type="submit" class="btn btn-primary">正式封存释怀</button>
+            <button type="submit" class="btn btn-primary">确认放下并归档</button>
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
           </div>
         </form>
@@ -500,17 +556,16 @@ function buildDiptychHtml(item) {
   const hasPresentSide = Boolean(item.presentNote || item.presentMediaUrl || item.status === 'sparked');
 
   if (!hasPresentSide) {
-    // Only past media exists so far
     return `
       <div class="diptych-frame">
         <div class="diptych-header">
-          <span>当年底片 · ${escapeHtml(item.originDate)}</span>
-          <span>等待今日现实回响以合成双面作品</span>
+          <span>当年的记录底片 · ${escapeHtml(item.originDate)}</span>
+          <span>点下方「今天就做第一步」并补上今天的进展后，可生成前后对比图</span>
         </div>
-        <div class="diptych-stage" style="height:220px;">
+        <div class="diptych-stage" style="height:200px;">
           <div class="diptych-layer diptych-past" style="${pastBgStyle}">
             <div class="diptych-overlay-scrim"></div>
-            <span class="diptych-stamp">过去 · ${escapeHtml(item.originDate)}</span>
+            <span class="diptych-stamp">当年 · ${escapeHtml(item.originDate)}</span>
             <div class="diptych-layer-content">
               <p class="diptych-caption">${escapeHtml(item.originQuote)}</p>
             </div>
@@ -526,9 +581,9 @@ function buildDiptychHtml(item) {
   return `
     <div class="diptych-frame" data-diptych-id="${escapeHtml(item.id)}">
       <div class="diptych-header">
-        <span>跨时空双面显影 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${item.isApproximateElapsed ? '约 ' : ''}${diptychDays.toLocaleString('zh-CN')}</strong> 天</span>
+        <span>前后对比 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${item.isApproximateElapsed ? '约 ' : ''}${diptychDays.toLocaleString('zh-CN')}</strong> 天</span>
         <button type="button" class="btn btn-brass btn-print-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
-          冲印高清双面纪念卡 (.PNG)
+          保存前后对比图 (.PNG)
         </button>
       </div>
       <div class="diptych-stage">
@@ -541,16 +596,16 @@ function buildDiptychHtml(item) {
         </div>
         <div class="diptych-layer diptych-present" style="${presentBgStyle} clip-path: inset(0 0 0 48%);">
           <div class="diptych-overlay-scrim" style="background:linear-gradient(180deg, rgba(14,35,31,0.48) 0%, rgba(11,26,23,0.86) 100%);"></div>
-          <span class="diptych-stamp" style="align-self:flex-end;">后来 · ${escapeHtml(presentDateStr)}</span>
+          <span class="diptych-stamp" style="align-self:flex-end;">现在 · ${escapeHtml(presentDateStr)}</span>
           <div class="diptych-layer-content" style="align-self:flex-end;text-align:right;">
             <p class="diptych-caption">${escapeHtml(presentText)}</p>
           </div>
         </div>
       </div>
       <div class="diptych-slider-row">
-        <span>← 全部显影当年</span>
-        <input type="range" class="diptych-curtain-range" min="0" max="100" value="52" aria-label="拖动对比当年与今日" />
-        <span>全部显影今日 →</span>
+        <span>← 往左拖看当年</span>
+        <input type="range" class="diptych-curtain-range" min="0" max="100" value="52" aria-label="拖动对比当年与现在" />
+        <span>往右拖看现在 →</span>
       </div>
     </div>
   `;
@@ -563,15 +618,15 @@ function renderLedger(items) {
 
   const filtered = currentFilter === 'all' ? items : items.filter((it) => it.status === currentFilter);
   document.getElementById('ledger-stats-summary').textContent =
-    `共 ${items.length} 份档案 · 当前显示 ${filtered.length} 份`;
+    `共 ${items.length} 条记录 · 当前显示 ${filtered.length} 条`;
 
   const listEl = document.getElementById('ledger-list');
   if (filtered.length === 0) {
     listEl.innerHTML = `
       <div class="empty-ledger-box">
-        <p style="font-family:var(--font-serif);font-size:1.15rem;margin:0 0 0.5rem;">此处尚无档案记录</p>
-        <p class="field-hint" style="margin:0 0 1rem;">把脑海里那句说了很久的「改天、下次、等准备好了再做」打捞出来，看看它已经静默流走了多少天。</p>
-        <button type="button" class="btn btn-primary" id="btn-empty-salvage">打捞第一件往事或作品</button>
+        <p style="font-family:var(--font-serif);font-size:1.15rem;margin:0 0 0.5rem;">这里还是空的</p>
+        <p class="field-hint" style="margin:0 0 1rem;">把脑海里那件老说“改天再做”的事写下来，看看它其实已经悬着多少天了。</p>
+        <button type="button" class="btn btn-primary" id="btn-empty-salvage">+ 记第一件拖延的事</button>
       </div>
     `;
     const emptyBtn = document.getElementById('btn-empty-salvage');
@@ -586,15 +641,15 @@ function renderLedger(items) {
       const tagClass = `tag-${item.status}`;
       const slotBadge =
         item.status === 'slotted' && item.slotIndex
-          ? `<span class="status-tag tag-slotted mono-num">主权碑 #${String(item.slotIndex).padStart(2, '0')}</span>`
+          ? `<span class="status-tag tag-slotted mono-num">占名额 #${String(item.slotIndex).padStart(2, '0')}</span>`
           : '';
-      const sampleBadge = item.isSample ? `<span class="sample-tag">示例档案</span>` : '';
+      const sampleBadge = item.isSample ? `<span class="sample-tag">示例</span>` : '';
 
       const covenantCells = [];
       if (item.firstStepAction) {
         covenantCells.push(`
           <div class="covenant-cell">
-            <strong>最小破冰行动</strong>
+            <strong>第一步具体行动</strong>
             <span>${escapeHtml(item.firstStepAction)}</span>
           </div>
         `);
@@ -602,7 +657,7 @@ function renderLedger(items) {
       if (item.killList) {
         covenantCells.push(`
           <div class="covenant-cell">
-            <strong>断舍离声明（拒绝双写）</strong>
+            <strong>为了做它，明确放弃/暂停</strong>
             <span>${escapeHtml(item.killList)}</span>
           </div>
         `);
@@ -610,7 +665,7 @@ function renderLedger(items) {
       if (item.fearTruth) {
         covenantCells.push(`
           <div class="covenant-cell">
-            <strong>直面的真实恐惧</strong>
+            <strong>心里真正害怕的事</strong>
             <span>${escapeHtml(item.fearTruth)}</span>
           </div>
         `);
@@ -618,7 +673,7 @@ function renderLedger(items) {
       if (item.falsifiableMilestone) {
         covenantCells.push(`
           <div class="covenant-cell">
-            <strong>可证伪里程碑${item.reviewDueDate ? `（死线 ${escapeHtml(item.reviewDueDate)}）` : ''}</strong>
+            <strong>验收标准${item.reviewDueDate ? `（验收日 ${escapeHtml(item.reviewDueDate)}）` : ''}</strong>
             <span>${escapeHtml(item.falsifiableMilestone)}</span>
           </div>
         `);
@@ -626,7 +681,7 @@ function renderLedger(items) {
       if (item.status === 'released' && item.releaseNote) {
         covenantCells.push(`
           <div class="covenant-cell">
-            <strong>释怀结语${item.releasedAt ? ` · ${escapeHtml(item.releasedAt.slice(0, 10))}` : ''}</strong>
+            <strong>放下理由${item.releasedAt ? ` · ${escapeHtml(item.releasedAt.slice(0, 10))}` : ''}</strong>
             <span>${escapeHtml(item.releaseNote)}</span>
           </div>
         `);
@@ -635,8 +690,8 @@ function renderLedger(items) {
       const sealBarHtml = item.sealHash
         ? `
           <div class="seal-stamp-bar">
-            <span class="seal-wax-mark">印鉴已封存 · 原文不可篡改</span>
-            <span class="seal-hash-code">SHA-256: ${escapeHtml(item.sealHash)}</span>
+            <span class="seal-wax-mark">字据已锁定 · 原文不可偷改</span>
+            <span class="seal-hash-code">防篡改指纹 SHA-256: ${escapeHtml(item.sealHash)}</span>
           </div>
         `
         : '';
@@ -645,7 +700,7 @@ function renderLedger(items) {
         item.verdicts && item.verdicts.length > 0
           ? `
             <div class="verdict-history">
-              <strong style="font-size:0.8rem;color:var(--ink-secondary);">现实裁决链（${item.verdicts.length} 条）：</strong>
+              <strong style="font-size:0.8rem;color:var(--ink-secondary);">到期复盘记录（${item.verdicts.length} 条）：</strong>
               ${item.verdicts
                 .map(
                   (v) => `
@@ -655,7 +710,7 @@ function renderLedger(items) {
                       <span class="mono-num field-hint"> · ${escapeHtml(v.createdAt.slice(0, 10))}</span>
                     </div>
                     <div style="margin:0.2rem 0;">${escapeHtml(v.reflection)}</div>
-                    <div class="seal-hash-code" style="font-size:0.7rem;">链指纹: ${escapeHtml(v.entryHash.slice(0, 24))}…</div>
+                    <div class="seal-hash-code" style="font-size:0.7rem;">校验指纹: ${escapeHtml(v.entryHash.slice(0, 24))}…</div>
                   </div>
                 `
                 )
@@ -665,6 +720,14 @@ function renderLedger(items) {
           : '';
 
       const isSealed = Boolean(item.sealHash);
+      const nextStepHint =
+        item.status === 'drifting'
+          ? '给这件事选一条出路：'
+          : item.status === 'sparked'
+            ? '继续推进，或升级成占名额的长期大事：'
+            : item.status === 'slotted'
+              ? '这件大事已占一个名额：'
+              : '';
 
       return `
         <article id="item-card-${escapeHtml(item.id)}" class="ledger-sheet status-${escapeHtml(item.status)}">
@@ -676,7 +739,7 @@ function renderLedger(items) {
               ${sampleBadge}
             </div>
             <div class="elapsed-banner">
-              <span class="field-hint">距 ${escapeHtml(item.originDate)} 已过去</span>
+              <span class="field-hint">从 ${escapeHtml(item.originDate)} 到今天已过去</span>
               <span class="elapsed-days-num">${escapeHtml(formatDaysHuman(item.elapsedDays, item.isApproximateElapsed))}</span>
             </div>
           </div>
@@ -695,38 +758,40 @@ function renderLedger(items) {
           ${sealBarHtml}
           ${verdictsHtml}
 
-          <div class="sheet-actions">
+          ${nextStepHint ? `<p class="sheet-next-hint">${nextStepHint}</p>` : ''}
+
+          <div class="sheet-actions" style="${nextStepHint ? 'margin-top:0.35rem;border-top:none;padding-top:0;' : ''}">
             ${
               item.status !== 'released'
                 ? `<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="spark">
-                    ${item.status === 'sparked' ? '更新今日回响与照片' : '今天破冰 · 续写后来'}
+                    ${item.status === 'sparked' ? '补充今天的进展与照片' : '今天就做第一步'}
                   </button>`
                 : ''
             }
             ${
               !isSealed && item.status !== 'released'
                 ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="slot">
-                    ${item.status === 'slotted' ? '完善并落印主权席位' : '铸入主权席位'}
+                    占一个名额 · 立字据
                   </button>`
                 : isSealed
                   ? `<button type="button" class="btn btn-brass btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="verdict">
-                      签署现实裁决
+                      到期对照复盘
                     </button>`
                   : ''
             }
             ${
               item.reviewDueDate || isSealed
-                ? `<a class="btn" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>导出日历唤醒 (.ics)</a>`
+                ? `<a class="btn" href="/api/items/${encodeURIComponent(item.id)}/wakeup.ics" download>导出日历提醒 (.ics)</a>`
                 : ''
             }
             ${
               item.status !== 'released'
-                ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">庄重释怀放下</button>`
+                ? `<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">正式放下，不再内耗</button>`
                 : ''
             }
             ${
               !isSealed || item.isSample
-                ? `<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">移除</button>`
+                ? `<button type="button" class="btn btn-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除</button>`
                 : ''
             }
           </div>
@@ -739,7 +804,7 @@ function renderLedger(items) {
 }
 
 // ----------------------------------------------------------------------------
-// Render Anti-Self-Deception Compiler (Rule-to-Check)
+// Render Rules (我的拖延自查表)
 // ----------------------------------------------------------------------------
 
 function renderRules(rules) {
@@ -749,7 +814,7 @@ function renderRules(rules) {
   if (rules.length === 0) {
     grid.innerHTML = `
       <div class="empty-ledger-box">
-        <p style="margin:0;">尚未编译防自欺守卫规则。在上方把你最熟悉的一个拖延借口编译成机械拦截器吧。</p>
+        <p style="margin:0;">自查表目前是空的。在上面写一条你最常用来拖延的借口，以后立大目标前会自动弹出来提醒你。</p>
       </div>
     `;
     return;
@@ -760,18 +825,18 @@ function renderRules(rules) {
       (r) => `
       <article class="rule-plate">
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:0.5rem;">
-          <h3>拦截借口：「${escapeHtml(r.excusePattern)}」</h3>
+          <h3>常见借口：「${escapeHtml(r.excusePattern)}」</h3>
           ${r.isSample ? '<span class="sample-tag">示例</span>' : ''}
         </div>
         <div class="rule-arrow-step">
-          <strong>危险信号：</strong>${escapeHtml(r.redFlagSignal)}
+          <strong>警惕迹象：</strong>${escapeHtml(r.redFlagSignal)}
         </div>
         <div class="rule-arrow-step is-hard">
-          <strong>强制硬动作：</strong>${escapeHtml(r.hardInterceptor)}
+          <strong>立刻打断动作：</strong>${escapeHtml(r.hardInterceptor)}
         </div>
         <div style="margin-top:0.9rem;display:flex;justify-content:space-between;align-items:center;">
-          <span class="field-hint mono-num">编译于 ${escapeHtml(r.createdAt.slice(0, 10))}</span>
-          <button type="button" class="btn btn-quiet btn-delete-rule" data-rule-id="${escapeHtml(r.id)}" style="padding:0.25rem 0.65rem;font-size:0.78rem;">移除规则</button>
+          <span class="field-hint mono-num">记于 ${escapeHtml(r.createdAt.slice(0, 10))}</span>
+          <button type="button" class="btn btn-quiet btn-delete-rule" data-rule-id="${escapeHtml(r.id)}" style="padding:0.25rem 0.65rem;font-size:0.78rem;">删除</button>
         </div>
       </article>
     `
@@ -840,7 +905,6 @@ async function printDiptychPng(item) {
   canvas.width = W;
   canvas.height = H;
 
-  // Outer archival border
   ctx.fillStyle = '#0f1828';
   ctx.fillRect(0, 0, W, H);
 
@@ -848,10 +912,9 @@ async function printDiptychPng(item) {
   ctx.lineWidth = 3;
   ctx.strokeRect(32, 32, W - 64, H - 64);
 
-  // Header
   ctx.fillStyle = '#d4a953';
   ctx.font = '600 24px Consolas, monospace';
-  ctx.fillText('REMAINDER // 跨时空双面显影档案', 68, 92);
+  ctx.fillText('REMAINDER // 跨时空前后对比纪念卡', 68, 92);
 
   ctx.fillStyle = '#eef2f7';
   ctx.font = '700 42px "Noto Serif SC", "Songti SC", Georgia, serif';
@@ -868,7 +931,6 @@ async function printDiptychPng(item) {
     loadImageElement(item.presentMediaUrl),
   ]);
 
-  // Left Panel (Past)
   ctx.fillStyle = '#182338';
   ctx.fillRect(leftX, panelY, panelW, panelH);
   if (pastImg) {
@@ -893,7 +955,6 @@ async function printDiptychPng(item) {
   ctx.font = '400 30px "Noto Serif SC", "Songti SC", Georgia, serif';
   drawWrappedText(ctx, `「${item.originQuote}」`, leftX + 36, panelY + 410, panelW - 72, 46, 5);
 
-  // Right Panel (Present)
   ctx.fillStyle = '#142b27';
   ctx.fillRect(rightX, panelY, panelW, panelH);
   if (presentImg) {
@@ -913,14 +974,13 @@ async function printDiptychPng(item) {
   const { presentDateStr, spanDays } = resolveDiptychDates(item);
   ctx.fillStyle = '#d4a953';
   ctx.font = '600 22px Consolas, monospace';
-  ctx.fillText(`后来 · ${presentDateStr}`, rightX + 36, panelY + 52);
+  ctx.fillText(`现在 · ${presentDateStr}`, rightX + 36, panelY + 52);
 
-  const presentBody = item.presentNote || item.firstStepAction || '那句推迟已久的改天，在今天重新进入了现实。';
+  const presentBody = item.presentNote || item.firstStepAction || '那句推迟已久的改天，在今天终于开始了。';
   ctx.fillStyle = '#f5fbf9';
   ctx.font = '400 30px "Noto Serif SC", "Songti SC", Georgia, serif';
   drawWrappedText(ctx, presentBody, rightX + 36, panelY + 410, panelW - 72, 46, 5);
 
-  // Center Elapsed Bridge Badge
   const bridgeW = 230;
   const bridgeH = 84;
   const bridgeX = (W - bridgeW) / 2;
@@ -940,27 +1000,26 @@ async function printDiptychPng(item) {
   ctx.fillText(`${item.isApproximateElapsed ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')} 天`, W / 2, bridgeY + 66);
   ctx.textAlign = 'left';
 
-  // Footer
   ctx.fillStyle = '#9fb0c9';
   ctx.font = '400 20px Consolas, monospace';
   const sealFooter = item.sealHash
     ? `SHA-256 SEAL: ${item.sealHash.slice(0, 32)}…`
     : `ARCHIVE ID: ${item.id}`;
   ctx.fillText(sealFooter, 68, 926);
-  ctx.fillText(`冲印于 ${appState.serverToday} · 剩下的额度 REMAINDER`, 980, 926);
+  ctx.fillText(`保存于 ${appState.serverToday} · 剩下的额度 REMAINDER`, 980, 926);
 
   const dataUrl = canvas.toDataURL('image/png');
   const link = document.createElement('a');
   link.href = dataUrl;
-  link.download = `REMAINDER-双面显影-${item.originDate}-至-${presentDateStr}.png`;
+  link.download = `REMAINDER-前后对比-${item.originDate}-至-${presentDateStr}.png`;
   document.body.appendChild(link);
   link.click();
   link.remove();
-  showToast('已冲印高清跨时空双面纪念卡 (.PNG)。');
+  showToast('前后对比图 (.PNG) 已保存。');
 }
 
 // ----------------------------------------------------------------------------
-// Full Render & Event Delegation
+// State & Events
 // ----------------------------------------------------------------------------
 
 function applyState(nextState) {
@@ -985,6 +1044,7 @@ function openSalvageDrawer() {
   switchWorkspace('pane-ledger');
   const drawer = document.getElementById('salvage-drawer');
   drawer.classList.remove('hidden');
+  drawer.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   document.getElementById('salvage-title')?.focus();
 }
 
@@ -1023,13 +1083,67 @@ function readDraftProfileFromDom() {
   };
 }
 
+function setSalvageDateYearsAgo(yearsAgo) {
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const [y, m, d] = todayStr.split('-').map(Number);
+  const dateInput = document.getElementById('salvage-date');
+  if (!dateInput) return;
+  if (yearsAgo === 0) {
+    dateInput.value = todayStr;
+  } else {
+    const targetYear = Math.max(1950, y - yearsAgo);
+    dateInput.value = `${targetYear}-${String(m).padStart(2, '0')}`;
+  }
+  document.getElementById('salvage-date-preview').textContent = previewOriginDateGap(dateInput.value);
+}
+
 function bindEvents() {
+  // Quickstart guide restore & dismiss
+  const guideEl = document.getElementById('quickstart-guide');
+  try {
+    if (localStorage.getItem(GUIDE_STORAGE_KEY) === '1') {
+      guideEl?.classList.add('hidden');
+    }
+  } catch { /* ignore private mode */ }
+
+  document.getElementById('btn-dismiss-guide')?.addEventListener('click', () => {
+    guideEl?.classList.add('hidden');
+    try {
+      localStorage.setItem(GUIDE_STORAGE_KEY, '1');
+    } catch { /* ignore */ }
+  });
+
+  // 3 Quickstart cards direct jumps
+  document.getElementById('qstep-add')?.addEventListener('click', () => openSalvageDrawer());
+  document.getElementById('qstep-choose')?.addEventListener('click', () => {
+    switchWorkspace('pane-ledger');
+    const firstCard = document.querySelector('.ledger-sheet');
+    if (firstCard) {
+      firstCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      showToast('每条记录底部都有 3 个按钮：今天就做第一步 / 占名额立字据 / 正式放下。');
+    } else {
+      openSalvageDrawer();
+    }
+  });
+  document.getElementById('qstep-archive')?.addEventListener('click', () => {
+    switchWorkspace('pane-vault');
+  });
+
+  // Collapsible作息滑块 toggle
+  document.getElementById('btn-toggle-sieve')?.addEventListener('click', (e) => {
+    const box = document.getElementById('sieve-sliders-box');
+    const expanded = box.classList.contains('hidden');
+    box.classList.toggle('hidden', !expanded);
+    e.currentTarget.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    e.currentTarget.textContent = expanded ? '收起作息微调' : '按我的真实作息微调参数';
+  });
+
   // Workspace tabs
   document.querySelectorAll('.workspace-tab').forEach((tab) => {
     tab.addEventListener('click', () => switchWorkspace(tab.dataset.pane));
   });
 
-  // Horizon quick presets
+  // Horizon presets
   document.querySelectorAll('.preset-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       if (!appState) return;
@@ -1076,15 +1190,15 @@ function bindEvents() {
         activeWorkbench = { itemId: candidate.id, mode: 'slot', preferredSlot: slotNum };
         renderLedger(appState.items);
         document.getElementById(`item-card-${candidate.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        showToast(`已为你打开第 #${String(slotNum).padStart(2, '0')} 号空置席位铸碑台。`);
+        showToast(`已打开第 #${String(slotNum).padStart(2, '0')} 号名额立字据窗口。`);
       } else {
         openSalvageDrawer();
-        showToast(`先打捞一件真正重要的事，再将它铸入第 #${String(slotNum).padStart(2, '0')} 号主权席位。`);
+        showToast(`先记下这件大事，再把它放进第 #${String(slotNum).padStart(2, '0')} 号名额。`);
       }
     }
   });
 
-  // Salvage drawer toggles
+  // Salvage drawer toggles & presets
   document.getElementById('btn-toggle-salvage').addEventListener('click', () => {
     const drawer = document.getElementById('salvage-drawer');
     if (drawer.classList.contains('hidden')) {
@@ -1095,6 +1209,30 @@ function bindEvents() {
   });
   document.getElementById('btn-cancel-salvage').addEventListener('click', () => {
     document.getElementById('salvage-drawer').classList.add('hidden');
+  });
+  document.getElementById('btn-cancel-salvage-bottom')?.addEventListener('click', () => {
+    document.getElementById('salvage-drawer').classList.add('hidden');
+  });
+
+  // Inspiration chips
+  document.querySelectorAll('.chip-btn[data-preset]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      const preset = INSPIRATION_PRESETS[chip.dataset.preset];
+      if (!preset) return;
+      document.getElementById('salvage-category').value = preset.category;
+      document.getElementById('salvage-title').value = preset.title;
+      document.getElementById('salvage-quote').value = preset.quote;
+      setSalvageDateYearsAgo(preset.yearsAgo);
+      document.getElementById('salvage-title').focus();
+    });
+  });
+
+  // Date quick chips + live date-gap preview
+  document.querySelectorAll('.mini-chip[data-years-ago]').forEach((chip) => {
+    chip.addEventListener('click', () => setSalvageDateYearsAgo(Number(chip.dataset.yearsAgo)));
+  });
+  document.getElementById('salvage-date')?.addEventListener('input', (e) => {
+    document.getElementById('salvage-date-preview').textContent = previewOriginDateGap(e.target.value);
   });
 
   // Salvage form submit
@@ -1116,6 +1254,7 @@ function bindEvents() {
         },
       });
       e.target.reset();
+      document.getElementById('salvage-date-preview').textContent = previewOriginDateGap('');
       document.getElementById('salvage-drawer').classList.add('hidden');
       currentFilter = 'all';
       document.querySelectorAll('.filter-pill').forEach((p) =>
@@ -1124,7 +1263,7 @@ function bindEvents() {
       applyState(nextState);
       const createdItem = nextState.items[nextState.items.length - 1];
       if (createdItem) {
-        showToast(`已显影时间差：距今 ${formatDaysHuman(createdItem.elapsedDays, createdItem.isApproximateElapsed)}。`);
+        showToast(`已存入清单：距今已经过去 ${formatDaysHuman(createdItem.elapsedDays, createdItem.isApproximateElapsed)}。`);
         document.getElementById(`item-card-${createdItem.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
     } catch (err) {
@@ -1139,7 +1278,7 @@ function bindEvents() {
       const nextState = await apiRequest('/api/samples', { method: 'DELETE' });
       activeWorkbench = null;
       applyState(nextState);
-      showToast('全部示例已清空，现在这是一本完全属于你自己的私人账本。');
+      showToast('示例已全部清空，现在可以放心记录自己的事了。');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1154,7 +1293,7 @@ function bindEvents() {
     });
   });
 
-  // Delegated events inside ledger list (sliders, workbenches, print, delete)
+  // Delegated events inside ledger list
   const ledgerList = document.getElementById('ledger-list');
 
   ledgerList.addEventListener('input', (e) => {
@@ -1198,12 +1337,12 @@ function bindEvents() {
     const delBtn = e.target.closest('.btn-delete-item');
     if (delBtn) {
       try {
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(delBtn.dataset.id)}?confirmSealed=true`, {
+        const nextState = await apiRequest(`/api/items/${encodeURIComponent(delBtn.dataset.id)}`, {
           method: 'DELETE',
         });
         if (activeWorkbench?.itemId === delBtn.dataset.id) activeWorkbench = null;
         applyState(nextState);
-        showToast('档案已移除。');
+        showToast('已删除这条记录。');
       } catch (err) {
         showToast(err.message, true);
       }
@@ -1239,7 +1378,7 @@ function bindEvents() {
         });
         activeWorkbench = null;
         applyState(nextState);
-        showToast('破冰行动已记录，跨时空双面显影已生成。');
+        showToast('第一步已记录，前后对比区域已更新。');
         return;
       }
 
@@ -1266,7 +1405,7 @@ function bindEvents() {
         applyState(nextState);
         const slottedItem = nextState.items.find((it) => it.id === itemId);
         const slotStr = String(slottedItem?.slotIndex ?? '').padStart(2, '0');
-        showToast(`已铸入第 #${slotStr} 号主权席位并完成 SHA-256 封印。`);
+        showToast(`已占入第 #${slotStr} 号大事名额并锁定字据。`);
         return;
       }
 
@@ -1280,7 +1419,7 @@ function bindEvents() {
         });
         activeWorkbench = null;
         applyState(nextState);
-        showToast('现实裁决已追加至 SHA-256 哈希见证链。');
+        showToast('复盘结果已保存。');
         return;
       }
 
@@ -1293,7 +1432,7 @@ function bindEvents() {
         });
         activeWorkbench = null;
         applyState(nextState);
-        showToast('已庄重封存释怀，腾出的心力与席位归还给你的余生。');
+        showToast('已正式放下并归档，心力和名额已腾出。');
       }
     } catch (err) {
       if (errBox) {
@@ -1305,7 +1444,7 @@ function bindEvents() {
     }
   });
 
-  // Rule-to-Check compiler form
+  // Rule form submit
   document.getElementById('form-rule').addEventListener('submit', async (e) => {
     e.preventDefault();
     const errBox = document.getElementById('rule-error');
@@ -1321,7 +1460,7 @@ function bindEvents() {
       });
       e.target.reset();
       applyState(nextState);
-      showToast('新的防自欺机械守卫已编译生效，将在下次开启主权席位前强制拦截核对。');
+      showToast('已加入拖延自查表，下次立字据前会自动提醒你打勾核对。');
     } catch (err) {
       errBox.textContent = err.message;
       errBox.classList.remove('hidden');
@@ -1337,7 +1476,7 @@ function bindEvents() {
         method: 'DELETE',
       });
       applyState(nextState);
-      showToast('防自欺规则已移除。');
+      showToast('已从自查表移除。');
     } catch (err) {
       showToast(err.message, true);
     }
@@ -1357,7 +1496,7 @@ function bindEvents() {
       activeWorkbench = null;
       applyState(nextState);
       switchWorkspace('pane-ledger');
-      showToast('备份校验通过，全部主权档案与原图已无损恢复。');
+      showToast('备份校验通过，全部记录和原图已恢复。');
     } catch (err) {
       showToast(`恢复备份失败：${err.message}`, true);
     } finally {
@@ -1377,7 +1516,7 @@ async function boot() {
     const initial = await apiRequest('/api/state');
     applyState(initial);
   } catch (err) {
-    showToast(`连接本地账本服务失败：${err.message}`, true);
+    showToast(`连接本地服务失败：${err.message}`, true);
   }
 }
 

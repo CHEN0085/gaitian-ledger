@@ -7,263 +7,316 @@
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- 顶部天文主权铸碑盘 -->
+  <!-- 顶部总览：少占屏，一眼看清“未来能做成几件大事” -->
   <header class="observatory-hero">
     <div class="observatory-inner">
       <div class="origin-header">
         <div class="origin-title-block">
           <h1>剩下的额度</h1>
-          <p class="origin-provenance">诞生于 e:\antigravity\waste · 本地零云端主权账本</p>
+          <p class="origin-subtitle">专治“老说改天，结果一拖好几年”的本地私人记事本 · 数据仅保存在本机，永不上传</p>
         </div>
         <div class="live-pulse-strip" aria-live="off">
-          <span>本次打开已流逝 <strong id="live-elapsed-clock">00:00:00</strong></span>
-          <span>相当于当前深潜块的 <strong id="live-block-pct">0.00%</strong> · 一件余生作品的 <strong id="live-opus-pct">0.0000%</strong></span>
+          <span>本次停留 <strong id="live-elapsed-clock">00:00:00</strong></span>
+          <span>相当于 1 件大事进度的 <strong id="live-opus-pct">0.0000%</strong></span>
         </div>
       </div>
 
-      <p class="prologue-prose">
-        你建了一个叫 <code>waste</code> 的文件夹，想在清零前把“剩下的额度”花掉。可软件的额度下个周期还会刷新；人生真正不可再生的那笔额度，正被一句又一句的「改天、下次、等准备充分」，静默写进真正的 <code>waste</code> 里。
-      </p>
-
-      <div class="foundry-grid">
-        <!-- 左：24小时与未来主权深潜剥离器 -->
-        <section class="sieve-panel" aria-labelledby="sieve-title">
+      <!-- 精简主栏：左侧核心结论 + 24小时条，右侧有限名额格子 -->
+      <div class="hero-compact-grid">
+        <section class="quota-summary-panel" aria-labelledby="quota-summary-title">
           <div class="panel-heading-row">
-            <h2 id="sieve-title">真额度剥离器</h2>
+            <h2 id="quota-summary-title">算清未来还能做成几件大事</h2>
             <div class="horizon-presets" role="group" aria-label="规划年限预设">
-              <button type="button" class="preset-btn" data-horizon="10">未来 10 年</button>
-              <button type="button" class="preset-btn is-active" data-horizon="15">未来 15 年</button>
-              <button type="button" class="preset-btn" data-horizon="30">未来 30 年</button>
+              <button type="button" class="preset-btn" data-horizon="10">10 年</button>
+              <button type="button" class="preset-btn is-active" data-horizon="15">15 年</button>
+              <button type="button" class="preset-btn" data-horizon="30">30 年</button>
             </div>
           </div>
 
+          <p class="quota-plain-verdict">
+            扣掉睡觉吃饭（<span class="mono-num" id="summary-sleep">11.5h</span>）、上班杂事（<span class="mono-num" id="summary-obligation">7.5h</span>）和疲惫分心（<span class="mono-num" id="summary-frag">65%</span>），每天真正属于你静下心做事的时间约 <strong class="mono-num" id="readout-daily-hours">1.75 小时</strong>。按做成一件大事需要 <span class="mono-num" id="summary-opus-cost">220</span> 个 2.5 小时深度时段算——
+            未来 <strong id="truth-years">15</strong> 年，你一共只够完整做成 <strong class="quota-big-num" id="truth-slots">17</strong> 件大事。
+          </p>
+
           <div class="day-anatomy">
-            <div class="day-bar" role="img" aria-label="每日 24 小时去向比例条">
+            <div class="day-bar" role="img" aria-label="每天 24 小时时间分配条">
               <div id="bar-sleep" class="day-seg-sleep" style="width: 48%"></div>
               <div id="bar-obligation" class="day-seg-obligation" style="width: 31%"></div>
               <div id="bar-frag" class="day-seg-frag" style="width: 14%"></div>
               <div id="bar-sovereign" class="day-seg-sovereign" style="width: 7%"></div>
             </div>
             <div class="day-legend">
-              <span><i class="legend-dot day-seg-sleep"></i>睡眠与维持</span>
-              <span><i class="legend-dot day-seg-obligation"></i>外部义务</span>
-              <span><i class="legend-dot day-seg-frag"></i>碎片损耗</span>
-              <span><i class="legend-dot day-seg-sovereign"></i>主权深潜</span>
+              <span><i class="legend-dot day-seg-sleep"></i>睡觉与日常</span>
+              <span><i class="legend-dot day-seg-obligation"></i>上班与杂事</span>
+              <span><i class="legend-dot day-seg-frag"></i>疲惫与分心</span>
+              <span><i class="legend-dot day-seg-sovereign"></i>真正属于你的深度时间</span>
             </div>
           </div>
 
-          <div class="slider-stack">
-            <div class="slider-field">
-              <label for="input-horizon">
-                <span>清醒创造视野</span>
-                <span class="mono-num" id="val-horizon">15 年</span>
-              </label>
-              <input id="input-horizon" type="range" min="1" max="50" step="1" value="15" />
-            </div>
-
-            <div class="slider-field">
-              <label for="input-sleep">
-                <span>睡眠、饮食、通勤与日常维持</span>
-                <span class="mono-num" id="val-sleep">11.5 小时/天</span>
-              </label>
-              <input id="input-sleep" type="range" min="6" max="16" step="0.5" value="11.5" />
-            </div>
-
-            <div class="slider-field">
-              <label for="input-obligation">
-                <span>应付外部事务与不得不履行的义务</span>
-                <span class="mono-num" id="val-obligation">7.5 小时/天</span>
-              </label>
-              <input id="input-obligation" type="range" min="0" max="14" step="0.5" value="7.5" />
-            </div>
-
-            <div class="slider-field">
-              <label for="input-frag">
-                <span>注意力切换、疲惫恢复与碎片折旧率</span>
-                <span class="mono-num" id="val-frag">65%</span>
-              </label>
-              <input id="input-frag" type="range" min="10" max="90" step="5" value="65" />
-            </div>
-
-            <div class="slider-field">
-              <label for="input-opus-cost">
-                <span>做成一件真正作品或深层心愿所需深潜块（每块 2.5 小时）</span>
-                <span class="mono-num" id="val-opus-cost">220 块</span>
-              </label>
-              <input id="input-opus-cost" type="range" min="40" max="500" step="10" value="220" />
-            </div>
+          <div class="sieve-toggle-row">
+            <button type="button" id="btn-toggle-sieve" class="btn-outline-light" aria-expanded="false" aria-controls="sieve-sliders-box">
+              按我的真实作息微调参数
+            </button>
+            <span class="sieve-mini-meta mono-num">
+              每周约 <span id="readout-weekly-blocks">4.9</span> 个深度时段 · 共 <span id="readout-total-blocks">3,835</span> 个
+            </span>
           </div>
 
-          <div class="sieve-equation">
-            <span>每天真正属于你：<strong class="mono-num" id="readout-daily-hours">1.75 小时</strong></span>
-            <span>每周深潜：<strong class="mono-num" id="readout-weekly-blocks">4.9 块</strong></span>
-            <span>总深潜额度：<strong class="mono-num" id="readout-total-blocks">3,835 块</strong></span>
+          <!-- 默认折叠的详细作息滑块，不挡视线 -->
+          <div id="sieve-sliders-box" class="slider-drawer hidden">
+            <div class="slider-stack">
+              <div class="slider-field">
+                <label for="input-horizon">
+                  <span>打算规划未来多少年</span>
+                  <span class="mono-num" id="val-horizon">15 年</span>
+                </label>
+                <input id="input-horizon" type="range" min="1" max="50" step="1" value="15" />
+              </div>
+
+              <div class="slider-field">
+                <label for="input-sleep">
+                  <span>每天睡觉、吃饭、通勤与日常打理</span>
+                  <span class="mono-num" id="val-sleep">11.5 小时/天</span>
+                </label>
+                <input id="input-sleep" type="range" min="6" max="16" step="0.5" value="11.5" />
+              </div>
+
+              <div class="slider-field">
+                <label for="input-obligation">
+                  <span>每天上班、开会与应付外部事务</span>
+                  <span class="mono-num" id="val-obligation">7.5 小时/天</span>
+                </label>
+                <input id="input-obligation" type="range" min="0" max="14" step="0.5" value="7.5" />
+              </div>
+
+              <div class="slider-field">
+                <label for="input-frag">
+                  <span>剩下的空闲里，因疲惫、刷手机与被打断损耗掉的比例</span>
+                  <span class="mono-num" id="val-frag">65%</span>
+                </label>
+                <input id="input-frag" type="range" min="10" max="90" step="5" value="65" />
+              </div>
+
+              <div class="slider-field">
+                <label for="input-opus-cost">
+                  <span>做成一件真正满意的大事，大概需要多少个 2.5 小时深度时段</span>
+                  <span class="mono-num" id="val-opus-cost">220 个</span>
+                </label>
+                <input id="input-opus-cost" type="range" min="40" max="500" step="10" value="220" />
+              </div>
+            </div>
           </div>
         </section>
 
-        <!-- 右：有限的主权作品碑矩阵 -->
+        <!-- 右：有限大事名额格子 -->
         <section class="monolith-panel" aria-labelledby="monolith-title">
           <div class="monolith-summary">
-            <h2 id="monolith-title" class="monolith-headline">主权席位碑阵</h2>
-            <span class="monolith-count-readout" id="readout-slot-ratio">已铸 1 / 仅剩 17 席</span>
+            <h2 id="monolith-title" class="monolith-headline">未来大事名额</h2>
+            <span class="monolith-count-readout" id="readout-slot-ratio">已占 1 / 共 17 个名额（还剩 16 个）</span>
           </div>
 
           <div id="monolith-grid" class="monolith-grid" role="list"></div>
 
-          <p class="monolith-truth-note" id="monolith-truth-text">
-            剥离睡眠、义务与碎片损耗后，未来 <strong id="truth-years">15</strong> 年只够完整做成 <strong id="truth-slots">17</strong> 件事。想塞进新执念，必须先占用一枚真实席位；席位满额时，必须先亲手放下一件旧事。
+          <p class="monolith-truth-note">
+            点击<strong>已占格子</strong>可查看立下的字据；点击<strong>空名额</strong>可把一件拖延的大事放进来。名额满了想加新事，必须先正式放下一件旧事。
           </p>
         </section>
       </div>
     </div>
   </header>
 
-  <!-- 档案工作台切换栏 -->
-  <nav class="register-nav" aria-label="主工作区切换">
+  <!-- 清晰导航栏 -->
+  <nav class="register-nav" aria-label="功能切换">
     <div class="register-nav-inner">
       <div class="workspace-tabs" role="tablist">
         <button type="button" role="tab" aria-selected="true" class="workspace-tab is-active" data-pane="pane-ledger">
-          打捞「改天」与显影册
+          我的“改天”清单
         </button>
         <button type="button" role="tab" aria-selected="false" class="workspace-tab" data-pane="pane-rules">
-          防自欺编译器 (<span id="nav-rule-count">0</span>)
+          我的拖延自查表 (<span id="nav-rule-count">0</span>)
         </button>
         <button type="button" role="tab" aria-selected="false" class="workspace-tab" data-pane="pane-vault">
-          五十年离线时间胶囊
+          备份与离线存档
         </button>
       </div>
 
       <div class="quick-actions-bar">
-        <button type="button" id="btn-toggle-salvage" class="btn btn-primary">打捞一件推迟的事</button>
-        <a href="/api/export/capsule.html" class="btn btn-brass" download>铸造 50 年离线胶囊</a>
+        <button type="button" id="btn-toggle-salvage" class="btn btn-primary">+ 记一件拖延的事</button>
+        <a href="/api/export/capsule.html" class="btn btn-brass" download>导出离线网页存档</a>
       </div>
     </div>
   </nav>
 
   <main class="archival-main">
-    <!-- 工作区一：打捞改天与私人后来显影册 -->
+    <!-- 工作区一：我的“改天”清单 -->
     <section id="pane-ledger" class="workspace-pane is-active" role="tabpanel">
+      <!-- 10 秒上手 3 步指引条（可收起） -->
+      <section id="quickstart-guide" class="quickstart-guide" aria-label="三步上手指南">
+        <div class="quickstart-head">
+          <strong>第一次打开？照这 3 步用，1 分钟上手：</strong>
+          <button type="button" id="btn-dismiss-guide" class="btn-text-link">我知道了，收起指引</button>
+        </div>
+        <div class="quickstart-steps">
+          <button type="button" class="qstep-card" id="qstep-add">
+            <span class="qstep-num">第 1 步</span>
+            <strong>记一件你老说“改天”的事</strong>
+            <span>填下那件事和大概年份，立刻算清它已经拖了多少天。</span>
+          </button>
+          <button type="button" class="qstep-card" id="qstep-choose">
+            <span class="qstep-num">第 2 步</span>
+            <strong>只选一条出路，不再干耗</strong>
+            <span>今天干完 15 分钟第一步、占一个名额立字据，或者干脆正式放下。</span>
+          </button>
+          <button type="button" class="qstep-card" id="qstep-archive">
+            <span class="qstep-num">第 3 步</span>
+            <strong>留存对比图与日历提醒</strong>
+            <span>生成当年与现在的前后对比图，或存成断网也能打开的离线网页。</span>
+          </button>
+        </div>
+      </section>
+
+      <!-- 示例提示条 -->
       <div id="sample-banner" class="sample-banner hidden">
         <div>
-          <strong>序章体验样本已载入：</strong>当前包含标注为「示例」的虚构往事，供你直接拖动双面时间滑块、测试防自欺拦截与封印。准备好记录自己的真实往事时，可一键清空全部示例。
+          <strong>下面 3 条是帮你熟悉玩法的示例</strong>（可以试试拖动第 3 条的前后对比滑块、点点底部按钮）。准备好记自己的事时，点右侧一键清空示例即可。
         </div>
-        <button type="button" id="btn-clear-samples" class="btn btn-quiet">清空示例，开启私人账本</button>
+        <button type="button" id="btn-clear-samples" class="btn btn-quiet">清空示例，开始记自己的事</button>
       </div>
 
-      <!-- 打捞新条目抽屉 -->
+      <!-- 新建“拖延的事”表单抽屉 -->
       <section id="salvage-drawer" class="salvage-drawer hidden" aria-labelledby="salvage-form-heading">
-        <h2 id="salvage-form-heading">从「改天」里打捞一件真事</h2>
-        <p class="section-subnote">
-          可以是一句多年前随口答应家人的“下次”，一个一直借口“还没准备充分”的作品，或一段悬而未决的遗憾。如果不记得具体哪一天，填年月（如 <code>2021-06</code>）或年份（如 <code>2019</code>）即可。
-        </p>
+        <div class="drawer-head-row">
+          <div>
+            <h2 id="salvage-form-heading">记一件你一直说“改天”的事</h2>
+            <p class="section-subnote" style="margin-bottom:0;">
+              比如答应家人一直没兑现的事、想做却总觉得“还没准备好”的作品、或者好久没联系的人。
+            </p>
+          </div>
+          <button type="button" id="btn-cancel-salvage" class="btn btn-quiet">收起</button>
+        </div>
+
+        <!-- 灵感快填示例，避免面对空白发呆 -->
+        <div class="inspiration-row">
+          <span class="field-hint">不知道怎么写？点一个模板试试：</span>
+          <button type="button" class="chip-btn" data-preset="kinship">答应家人的事</button>
+          <button type="button" class="chip-btn" data-preset="opus">想做很久的作品</button>
+          <button type="button" class="chip-btn" data-preset="bond">好久没见的朋友</button>
+        </div>
+
         <form id="form-salvage">
           <div class="form-grid">
             <div class="field-group">
-              <label for="salvage-title">那件事或那句话</label>
-              <input id="salvage-title" type="text" required maxlength="120" placeholder="例如：「爸，下次休假回来陪你去趟西北」" />
+              <label for="salvage-title">这件事是什么？</label>
+              <input id="salvage-title" type="text" required maxlength="120" placeholder="例如：陪爸妈去一趟一直说要去的云南" />
             </div>
             <div class="field-group">
-              <label for="salvage-category">所属切面</label>
+              <label for="salvage-category">属于哪一类</label>
               <select id="salvage-category">
-                <option value="kinship">亲情旧诺</option>
-                <option value="opus">毕生作品</option>
-                <option value="self">自我心愿</option>
-                <option value="bond">故人与远方</option>
+                <option value="kinship">家人与亲情</option>
+                <option value="opus">想做成的作品/大事</option>
+                <option value="self">个人心愿与爱好</option>
+                <option value="bond">朋友与远方</option>
               </select>
             </div>
             <div class="field-group">
-              <label for="salvage-date">当时的日期（年月日 / 年月 / 年份）</label>
-              <input id="salvage-date" type="text" required placeholder="例如 2019-12-25 或 2021-08 或 2018" />
-              <span class="field-hint">系统将真实显影它至今悬置了多少天</span>
+              <label for="salvage-date">大概什么时候起拖着的？</label>
+              <input id="salvage-date" type="text" required placeholder="填 2021-06 或 2019 或 2019-12-25 都行" />
+              <div class="date-quick-chips">
+                <button type="button" class="mini-chip" data-years-ago="1">1 年前</button>
+                <button type="button" class="mini-chip" data-years-ago="3">3 年前</button>
+                <button type="button" class="mini-chip" data-years-ago="5">5 年前</button>
+                <button type="button" class="mini-chip" data-years-ago="0">今天</button>
+              </div>
+              <span id="salvage-date-preview" class="field-hint live-date-preview">只记得年份或年月也没关系，系统会标注“约多少天”</span>
             </div>
           </div>
 
           <div class="field-group">
-            <label for="salvage-quote">当时的情境，或你对自己说的那句借口</label>
-            <textarea id="salvage-quote" required placeholder="写下当时的真实细节。唯有具体，时间才不会模糊成一团雾。"></textarea>
+            <label for="salvage-quote">当时怎么说的，或者一直没做的真实原因</label>
+            <textarea id="salvage-quote" required placeholder="写几句真话，比如：那年过年说等明年不忙就去，结果一晃好几年。"></textarea>
           </div>
 
           <div class="field-group">
-            <label for="salvage-photo">附一张当时的旧照片或截图（可选，仅保存在本机 data/media）</label>
+            <label for="salvage-photo">传一张当时的旧照片或聊天截图（可选，只保存在你电脑本地）</label>
             <input id="salvage-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
           </div>
 
           <div id="salvage-error" class="interceptor-alert hidden" role="alert"></div>
 
           <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
-            <button type="submit" class="btn btn-primary">显影时间差并存入账本</button>
-            <button type="button" id="btn-cancel-salvage" class="btn btn-quiet">收起</button>
+            <button type="submit" class="btn btn-primary">存进清单，看看拖了多少天</button>
+            <button type="button" id="btn-cancel-salvage-bottom" class="btn btn-quiet">取消</button>
           </div>
         </form>
       </section>
 
-      <!-- 过滤条 -->
+      <!-- 状态筛选条 -->
       <div class="filter-strip">
-        <div class="filter-pills" role="group" aria-label="状态筛选">
-          <button type="button" class="filter-pill is-active" data-filter="all">全部档案</button>
-          <button type="button" class="filter-pill" data-filter="drifting">悬置在「改天」</button>
-          <button type="button" class="filter-pill" data-filter="sparked">今日已破冰 · 双面显影</button>
-          <button type="button" class="filter-pill" data-filter="slotted">已铸入主权席位</button>
-          <button type="button" class="filter-pill" data-filter="released">已庄重释怀</button>
+        <div class="filter-pills" role="group" aria-label="按状态筛选">
+          <button type="button" class="filter-pill is-active" data-filter="all">全部</button>
+          <button type="button" class="filter-pill" data-filter="drifting">一直拖着</button>
+          <button type="button" class="filter-pill" data-filter="sparked">已迈出第一步</button>
+          <button type="button" class="filter-pill" data-filter="slotted">已立字据 · 占名额</button>
+          <button type="button" class="filter-pill" data-filter="released">已正式放下</button>
         </div>
         <span id="ledger-stats-summary" class="field-hint mono-num"></span>
       </div>
 
-      <!-- 档案列表容器 -->
+      <!-- 清单列表容器 -->
       <div id="ledger-list" class="ledger-list"></div>
     </section>
 
-    <!-- 工作区二：人生防自欺编译器 (Life Rule-to-Check) -->
+    <!-- 工作区二：我的拖延自查表 -->
     <section id="pane-rules" class="workspace-pane" role="tabpanel">
       <div class="salvage-drawer">
-        <h2>防自欺编译器（Life Rule-to-Check）</h2>
+        <h2>我的拖延自查表（以后立大目标前自动提醒自己）</h2>
         <p class="section-subnote">
-          人在后悔时最擅长写“下次更努力、保持专注、调整心态”这类毫无约束力的口号——本编译器会直接退回空洞词汇。把每次浪费额度的教训编译成「惯用借口 → 可观测危险信号 → 强制硬动作」后，你此后每次开启新的主权席位，都必须先逐条通过自己立下的准入拦截检查。
+          人后悔时爱写“下次一定更努力、调整心态”这类没用的空话——这里会直接拦住空话。把你最熟悉的拖延套路写下来，以后每次点「占一个名额 · 立字据」前，系统都会把你写的这几条弹出来让你逐条打勾自查。
         </p>
         <form id="form-rule">
           <div class="form-grid">
             <div class="field-group">
-              <label for="rule-excuse">我当时骗自己的惯用借口</label>
+              <label for="rule-excuse">我最常用什么借口拖延？</label>
               <input id="rule-excuse" type="text" required placeholder="例如：等把参考资料全部看完再动手写第一版" />
             </div>
             <div class="field-group">
-              <label for="rule-signal">可观测的危险信号（出现即报警）</label>
-              <input id="rule-signal" type="text" required placeholder="例如：收藏夹新增超过 10 篇但正文还是 0 字" />
+              <label for="rule-signal">出现什么具体迹象，说明我又在逃避了？</label>
+              <input id="rule-signal" type="text" required placeholder="例如：收藏夹加了 10 篇文章，正文还是 0 字" />
             </div>
           </div>
           <div class="field-group">
-            <label for="rule-action">强制机械拦截动作（禁写“更努力/调整心态”等空话）</label>
-            <input id="rule-action" type="text" required placeholder="例如：立刻关掉浏览器检索页，2 小时内写出带缺陷的 500 字最小草稿" />
+            <label for="rule-action">抓到自己时，立刻做什么动作打断？（别写“更努力/调整心态”这类空话）</label>
+            <input id="rule-action" type="text" required placeholder="例如：立刻关掉搜索页面，2 小时内先写出 500 字粗糙草稿" />
           </div>
           <div id="rule-error" class="interceptor-alert hidden" role="alert"></div>
-          <button type="submit" class="btn btn-primary">编译并写入准入守卫</button>
+          <button type="submit" class="btn btn-primary">加入我的自查表</button>
         </form>
       </div>
 
       <div id="rules-grid" class="rules-grid"></div>
     </section>
 
-    <!-- 工作区三：五十年离线时间胶囊与数据主权 -->
+    <!-- 工作区三：备份与离线存档 -->
     <section id="pane-vault" class="workspace-pane" role="tabpanel">
       <div class="salvage-drawer">
-        <h2>五十年跨世代存活与数据主权</h2>
+        <h2>备份、换电脑迁移与长期离线存档</h2>
         <p class="section-subnote">
-          云服务会停运，重前端框架三年就会过时，唯独零外部依赖的纯文本标准与密码学哈希能陪你走完余生。本账本所有文字与原图仅存放在本机 <code>e:\antigravity\waste\data</code> 目录（服务仅监听 <code>127.0.0.1</code> 回环地址，绝不外传）。
+          你的所有记录和照片都只存放在这台电脑的 <code>e:\antigravity\waste\data</code> 文件夹里，不连云端、不上传任何服务器。下面两个功能保证你十年、几十年后依然能打开这些记录。
         </p>
 
         <div class="vault-grid">
           <div class="vault-plate">
-            <h3>铸造 50 年离线单文件胶囊 (.HTML)</h3>
+            <h3>导出单个离线网页存档 (.HTML)</h3>
             <p class="section-subnote">
-              将当前所有主权席位、跨时空双面照片（内嵌原图编码）、SHA-256 封印证词与浏览器原生 WebCrypto 验签器封装进<strong>单个零外部依赖的 HTML 文件</strong>。哪怕到了 2056 年断网、无 Node 环境，双击即可完整检视并验算每一枚封印是否被篡改。
+              把当前全部文字、前后对比照片、立下的字据和防篡改校验功能，全部打包进<strong>一个独立的 HTML 文件</strong>。以后哪怕换设备、断网、不再启动本程序，双击这个文件就能直接翻看，还能一键验证字据有没有被改过。
             </p>
-            <a href="/api/export/capsule.html" class="btn btn-brass" download>下载单文件时间胶囊 (.HTML)</a>
+            <a href="/api/export/capsule.html" class="btn btn-brass" download>下载离线网页存档 (.HTML)</a>
           </div>
 
           <div class="vault-plate">
-            <h3>完整无损冷备份与迁移 (.JSON)</h3>
+            <h3>整库备份与换机恢复 (.JSON)</h3>
             <p class="section-subnote">
-              导出包含 SQLite 全部记录、哈希链裁决与内嵌媒体文件字节的完整 JSON 档案包（附整包 SHA-256 校验和）。十年后换新电脑时，一键无损恢复。
+              导出包含所有记录和原图的完整备份包。换新电脑或重装系统后，点右侧按钮选回这个文件就能无损还原全部内容。
             </p>
             <div style="display: flex; gap: 0.6rem; flex-wrap: wrap; align-items: center;">
               <a href="/api/export/backup.json" class="btn btn-primary" download>导出完整备份 (.JSON)</a>
@@ -278,7 +331,7 @@
     </section>
   </main>
 
-  <!-- 隐藏高清双面显影冲印画布 -->
+  <!-- 隐藏高清前后对比图画布 -->
   <canvas id="diptych-print-canvas" width="1600" height="1000" class="hidden"></canvas>
 
   <!-- 全局轻提示 -->
