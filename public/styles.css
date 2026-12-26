@@ -2204,16 +2204,18 @@ button:active:not(:disabled) {
 
 .today-card-head {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.45rem 0.65rem;
   margin-bottom: 0.75rem;
 }
 
 .today-card-title-wrap {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.48rem;
+  flex-shrink: 0;
 }
 
 .today-card-title-wrap h2,
@@ -2223,15 +2225,21 @@ button:active:not(:disabled) {
   font-size: 1.06rem;
   font-weight: 700;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .today-count-pill {
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 700;
   color: var(--pine);
   background: var(--pine-wash);
-  padding: 0.12rem 0.52rem;
+  padding: 0.12rem 0.5rem;
   border-radius: 999px;
+  white-space: nowrap;
+}
+
+.today-card-head .text-link-quiet {
+  white-space: nowrap;
 }
 
 .wish-picker-panel {
@@ -2502,7 +2510,7 @@ button:active:not(:disabled) {
   border: none;
   background: transparent;
   resize: vertical;
-  min-height: 58px;
+  min-height: 70px;
   max-height: 260px;
   padding: 0.15rem 0;
   font-size: 0.95rem;

@@ -2043,7 +2043,7 @@ function renderTodayView() {
     pulseEl.textContent =
       parts.length > 0
         ? parts.join(' · ')
-        : '先把今天最想做成的 3 件事放进来，想到什么随时记一笔。';
+        : '定下今天最重要的 3 件事，想到什么随手记一笔。';
   }
   const winPill = document.getElementById('today-win-pill');
   if (winPill) {
@@ -2070,8 +2070,8 @@ function renderTodayView() {
   if (countEl) {
     countEl.textContent =
       donePriorities.length > 0 && openPriorities.length === 0
-        ? `已全部完成 (${donePriorities.length})`
-        : `${openPriorities.length} / 3 进行中${donePriorities.length > 0 ? ` · 已完成 ${donePriorities.length}` : ''}`;
+        ? `全部完成 (${donePriorities.length})`
+        : `${openPriorities.length}/3${donePriorities.length > 0 ? ` · 完成 ${donePriorities.length}` : ''}`;
   }
   const prioListEl = document.getElementById('today-priority-list');
   if (prioListEl) {
