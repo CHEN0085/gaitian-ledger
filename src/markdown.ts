@@ -73,8 +73,35 @@ function itemMarkdown(i: RemainderItem, folder: boolean) {
   return lines.join('\n') + '\n';
 }
 
+function dailyMarkdown(state: LedgerStateResponse, folder: boolean) {
+  const notes = state.notes || [];
+  const tasks = state.dailyTasks || [];
+  if (!notes.length && !tasks.length) return '';
+  const lines = ['# 日常闪念与每日待办'];
+  if (notes.length) {
+    lines.push('', '## 日常闪念与回声（' + notes.length + '）', '');
+    for (const n of notes.toSorted((a, b) => b.createdAt.localeCompare(a.createdAt))) {
+      const tags = n.tags.length ? ' [' + n.tags.map(t => '#' + t).join(' ') + ']' : '';
+      lines.push('- **' + n.date + '**' + (n.pinned ? ' 📌' : '') + tags + ' · ' + text(n.content || '（配图闪念）'));
+      if (folder && n.mediaUrl) lines.push('', '![闪念配图](assets/' + n.mediaUrl.split('/').at(-1) + ')', '');
+    }
+  }
+  if (tasks.length) {
+    lines.push('', '## 每日待办与完成记录（' + tasks.length + '）', '');
+    for (const t of tasks) {
+      const mark = t.completedAt ? '[x]' : '[ ]';
+      const meta = [t.completedDate || t.scheduledDate || '收件箱', t.focusMinutes > 0 ? '专注 ' + t.focusMinutes + ' 分钟' : ''].filter(Boolean).join(' · ');
+      lines.push('- ' + mark + ' ' + text(t.title) + '（' + meta + '）');
+    }
+  }
+  return lines.join('\n') + '\n';
+}
+
 export function singleMarkdown(state: LedgerStateResponse) {
-  return [overview(state), ...state.items.map(i => itemMarkdown(i, false)), rulesMarkdown(state)].join('\n---\n\n');
+  const daily = dailyMarkdown(state, false);
+  const parts = [overview(state), ...state.items.map(i => itemMarkdown(i, false)), rulesMarkdown(state)];
+  if (daily) parts.push(daily);
+  return parts.join('\n---\n\n');
 }
 
 function itemFilename(item: RemainderItem, index: number) {
@@ -106,6 +133,8 @@ export function writeMarkdownFolder(base: string, now: Date, state: LedgerStateR
     write('00-总览与未来大事名额.md', overview(state, links));
     state.items.forEach((item, k) => write(links[k], itemMarkdown(item, true)));
     write('99-我的拖延自查表.md', rulesMarkdown(state));
+    const dailyMd = dailyMarkdown(state, true);
+    if (dailyMd) write('98-日常闪念与每日待办.md', dailyMd);
     mkdirSync(join(exportDir, 'assets'));
     for (const filename of media) write('assets/' + filename, read(filename));
     return { exportDir, fileCount: files.length, files };

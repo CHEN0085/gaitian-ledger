@@ -592,6 +592,7 @@
       <span class="toolbar-brand">改天 · 私人纪念册</span>
       <select id="sel-book-scope" class="toolbar-select" aria-label="选择收录范围">
         <option value="all">全部记录</option>
+        <option value="notes">只印日常闪念</option>
         <option value="completed">只印已做到</option>
         <option value="active">只印待结清</option>
       </select>
@@ -756,12 +757,19 @@
       document.getElementById('book-print-alert')?.classList.add('hidden');
 
       const baseItems = (hideSamples ? fullState.items.filter((i) => !i.isSample) : fullState.items).map(softenSample);
-      const scopedItems = baseItems.filter((it) => {
-        const st = getStage(it);
-        if (scope === 'completed') return st === 'completed';
-        if (scope === 'active') return st === 'in_progress' || st === 'pending';
-        return true;
-      });
+      const scopedItems =
+        scope === 'notes'
+          ? []
+          : baseItems.filter((it) => {
+              const st = getStage(it);
+              if (scope === 'completed') return st === 'completed';
+              if (scope === 'active') return st === 'in_progress' || st === 'pending';
+              return true;
+            });
+      const scopedNotes =
+        scope === 'all' || scope === 'notes'
+          ? [...(fullState.notes || [])].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+          : [];
 
       const completed = scopedItems.filter((i) => getStage(i) === 'completed');
       const inProgress = scopedItems.filter((i) => getStage(i) === 'in_progress');
@@ -771,13 +779,15 @@
       const completedSpanTotal = completed.reduce((sum, it) => sum + computeFrozenWait(it, fullState.serverToday).days, 0);
 
       const scopeDesc =
-        scope === 'completed'
-          ? '精选收录所有已亲手做到的兑现故事'
-          : scope === 'active'
-            ? '收录仍在心里、准备去结清的「改天」'
-            : hideSamples
-              ? '仅收录个人记录'
-              : '含示范预览记录';
+        scope === 'notes'
+          ? `收录 ${scopedNotes.length} 条日常闪念与随手拍下的瞬间`
+          : scope === 'completed'
+            ? '精选收录所有已亲手做到的兑现故事'
+            : scope === 'active'
+              ? '收录仍在心里、准备去结清的「改天」'
+              : hideSamples
+                ? '仅收录个人记录'
+                : '含示范预览记录';
 
       const pages = [];
       pages.push(`
@@ -820,28 +830,39 @@
       ].filter(([, list]) => list.length > 0);
 
       let runningIndex = 0;
-      const tocSectionsHtml = groups.length
-        ? groups
-            .map(([stageKey, list]) => {
-              const rows = list
-                .map((item) => {
-                  runningIndex++;
-                  const span = computeFrozenWait(item, fullState.serverToday);
-                  const dateMeta =
-                    stageKey === 'completed'
-                      ? `${item.originDate} → ${span.endDate}`
-                      : `起于 ${item.originDate} · ${span.isApprox ? '约 ' : ''}${span.days} 天`;
-                  return `
-                    <li class="toc-item">
-                      <a class="toc-link" href="#story-${runningIndex}">${String(runningIndex).padStart(2, '0')}. ${esc(item.title)}</a>
-                      <span class="toc-meta">${esc(dateMeta)}</span>
-                    </li>`;
-                })
-                .join('');
-              return `<div class="toc-group-title">${esc(STAGE_META[stageKey].groupTitle)}（${list.length}）</div><ul class="toc-list">${rows}</ul>`;
-            })
-            .join('')
-        : '<p style="color:var(--stone);">当前筛选范围下还没有记录。可以调整上方「收录范围」或取消勾选「只印我自己的」预览排版，也可以返回清账本记下你的第一件事。</p>';
+      const tocParts = [];
+      if (scopedNotes.length > 0) {
+        tocParts.push(`
+          <div class="toc-group-title">日常闪念与回声（${scopedNotes.length}）</div>
+          <ul class="toc-list">
+            <li class="toc-item">
+              <a class="toc-link" href="#story-echoes">日常闪念合集（共 ${scopedNotes.length} 条）</a>
+              <span class="toc-meta">${esc(scopedNotes[scopedNotes.length - 1].date)} → ${esc(scopedNotes[0].date)}</span>
+            </li>
+          </ul>
+        `);
+      }
+      for (const [stageKey, list] of groups) {
+        const rows = list
+          .map((item) => {
+            runningIndex++;
+            const span = computeFrozenWait(item, fullState.serverToday);
+            const dateMeta =
+              stageKey === 'completed'
+                ? `${item.originDate} → ${span.endDate}`
+                : `起于 ${item.originDate} · ${span.isApprox ? '约 ' : ''}${span.days} 天`;
+            return `
+              <li class="toc-item">
+                <a class="toc-link" href="#story-${runningIndex}">${String(runningIndex).padStart(2, '0')}. ${esc(item.title)}</a>
+                <span class="toc-meta">${esc(dateMeta)}</span>
+              </li>`;
+          })
+          .join('');
+        tocParts.push(`<div class="toc-group-title">${esc(STAGE_META[stageKey].groupTitle)}（${list.length}）</div><ul class="toc-list">${rows}</ul>`);
+      }
+      const tocSectionsHtml = tocParts.length
+        ? tocParts.join('')
+        : '<p style="color:var(--stone);">当前筛选范围下还没有记录。可以调整上方「收录范围」或取消勾选「只印我自己的」预览排版，也可以返回今日台记下你的第一笔。</p>';
 
       pages.push(`
         <section id="book-toc" class="book-page">
@@ -849,6 +870,37 @@
           ${tocSectionsHtml}
         </section>
       `);
+
+      if (scopedNotes.length > 0) {
+        const notesHtml = scopedNotes
+          .map(
+            (n) => `
+              <div class="kv-row" style="padding:0.75rem 0;border-bottom:1px dashed var(--line);">
+                <div class="kv-label">${n.pinned ? '📌 ' : ''}${esc(n.date)}${n.tags?.length ? ' · ' + n.tags.map((t) => '#' + esc(t)).join(' ') : ''}</div>
+                ${n.content ? `<div class="kv-value" style="white-space:pre-wrap;">${esc(n.content)}</div>` : ''}
+                ${
+                  n.mediaUrl
+                    ? `<figure class="photo-card" style="margin-top:0.55rem;max-width:420px;">
+                        <button type="button" class="photo-zoom-btn" data-cap="日常闪念 · ${esc(n.date)}" aria-label="放大查看闪念配图">
+                          <img src="${esc(n.mediaUrl)}" alt="闪念配图 · ${esc(n.date)}" />
+                        </button>
+                      </figure>`
+                    : ''
+                }
+              </div>
+            `
+          )
+          .join('');
+        pages.push(`
+          <article id="story-echoes" class="book-page">
+            <h2 class="chapter-heading">日常闪念与回声（${scopedNotes.length} 条）</h2>
+            <div>${notesHtml}</div>
+            <div class="story-footer-nav">
+              <a class="back-to-toc" href="#book-toc">↑ 回到目录</a>
+            </div>
+          </article>
+        `);
+      }
 
       ordered.forEach((item, idx) => {
         const stage = getStage(item);

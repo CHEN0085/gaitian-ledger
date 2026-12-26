@@ -170,23 +170,38 @@ const SOUND_STORAGE_KEY = 'remainder_sound_v1';
 const THEME_LABELS = { cotton: '暖棉纸', ivory: '素宣白', night: '夜间书房' };
 const THEME_META_COLORS = { cotton: '#f6f2ea', ivory: '#faf9f6', night: '#171513' };
 const THEME_ORDER = ['cotton', 'ivory', 'night'];
-const VALID_ROUTES = ['pending', 'history', 'settings'];
+const VALID_ROUTES = ['today', 'echoes', 'pending', 'history', 'settings'];
+const FLASH_DRAFT_STORAGE_KEY = 'gaitian_flash_draft_v1';
 
 // Application State
 let appState = null;
 let storageMode = 'server'; // 'server' (local Node SQLite) | 'browser' (IndexedDB on static hosts / PWA)
-let currentRoute = 'pending';
+let currentRoute = 'today';
 let currentTheme = 'cotton';
 let soundEnabled = true;
 
-// Pending & History View States
+// Today & Echoes View States (A + B High-Frequency Daily Workbench)
+let todayTaskBucket = 'today'; // 'today' | 'inbox'
+let editingTaskId = null;
+let editingNoteId = null;
+let flashPhotoState = null;
+let flashPhotoSeq = 0;
+let flashPhotoPending = null;
+let pastEchoIndex = 0;
+let echoFilter = 'all'; // 'all' | 'pinned' | 'photos' | 'wins'
+let echoTagFilter = null;
+let echoDayFilter = null;
+let echoSearch = '';
+let randomEchoNoteId = null;
+
+// Wishes (改天) View States
 let pendingFilter = 'active'; // 'active' | 'in_progress' | 'pending'
 let pendingCategory = 'all'; // 'all' | 'kinship' | 'bond' | 'opus' | 'self'
 let pendingSearch = '';
 let pendingSort = 'overdue';
 let historyFilter = 'history'; // 'history' | 'completed' | 'released'
 let historySearch = '';
-const scrollYByRoute = { pending: 0, history: 0, settings: 0 };
+const scrollYByRoute = { today: 0, echoes: 0, pending: 0, history: 0, settings: 0 };
 
 // Quick-Add Composer State (defaults to '0' = 最近刚说起 so new notes never fabricate 3-year guilt!)
 let quickAddCategory = 'kinship';
@@ -225,7 +240,9 @@ let suppressNextPopClose = false;
 const diptychNodeSelection = new Map();
 
 let focusTimer = {
+  kind: 'item', // 'item' | 'task'
   itemId: null,
+  taskId: null,
   totalSec: 5 * 60,
   remainingSec: 5 * 60,
   endAtMs: null,
@@ -1741,20 +1758,21 @@ function loadSavedPreferences() {
 }
 
 function navigateTo(route, { updateHash = true, keepDetail = false, resetScroll = false } = {}) {
-  const next = VALID_ROUTES.includes(route) ? route : 'pending';
+  const next = VALID_ROUTES.includes(route) ? route : 'today';
   if (typeof window !== 'undefined' && typeof window.scrollY === 'number' && currentRoute !== next) {
     scrollYByRoute[currentRoute] = window.scrollY;
   }
   if (!keepDetail && activeDetailItemId) closeItemDetail();
   const routeChanged = currentRoute !== next;
   currentRoute = next;
+  const navHighlight = next === 'history' ? 'pending' : next;
   document.querySelectorAll('.nav-item[data-route]').forEach((el) => {
-    const active = el.dataset.route === next;
+    const active = el.dataset.route === navHighlight;
     el.classList.toggle('is-active', active);
     el.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   document.querySelectorAll('.mobile-nav-item[data-route]').forEach((el) => {
-    const active = el.dataset.route === next;
+    const active = el.dataset.route === navHighlight;
     el.classList.toggle('is-active', active);
     if (active) el.setAttribute('aria-current', 'page');
     else el.removeAttribute('aria-current');
@@ -1762,8 +1780,10 @@ function navigateTo(route, { updateHash = true, keepDetail = false, resetScroll 
   VALID_ROUTES.forEach((r) => {
     document.getElementById(`view-${r}`)?.classList.toggle('is-active', r === next);
   });
-  if (routeChanged && appState && (next === 'pending' || next === 'history')) {
-    renderLists(appState.items);
+  if (routeChanged && appState) {
+    if (next === 'today') renderTodayView();
+    else if (next === 'echoes') renderEchoesView();
+    else if (next === 'pending' || next === 'history') renderLists(appState.items);
   }
   if (routeChanged && next === 'settings') {
     renderStorageHealth();
@@ -1779,6 +1799,553 @@ function navigateTo(route, { updateHash = true, keepDetail = false, resetScroll 
     const targetTop = resetScroll ? 0 : scrollYByRoute[next] || 0;
     window.scrollTo({ top: targetTop, behavior: 'auto' });
   }
+}
+
+// ----------------------------------------------------------------------------
+// A + B High-Frequency Daily Workbench Renderers (今天 & 回声)
+// ----------------------------------------------------------------------------
+
+function formatTimeHm(isoStr) {
+  if (!isoStr || typeof isoStr !== 'string') return '';
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return '';
+  return `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function formatDayHeading(ymdStr, todayStr) {
+  if (!ymdStr || !/^\d{4}-\d{2}-\d{2}$/.test(ymdStr)) return ymdStr || '';
+  if (ymdStr === todayStr) return `今天 · ${ymdStr}`;
+  if (ymdStr === addDaysToYmd(todayStr, -1)) return `昨天 · ${ymdStr}`;
+  const [y, m, d] = ymdStr.split('-').map(Number);
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  return `${ymdStr} · ${weekdays[dow] || ''}`;
+}
+
+function renderNoteContentWithTags(content) {
+  const raw = String(content || '');
+  const re = /(^|[\s(（[【「])#([^\s#.,!?;:，。！？；：、()（）【】[\]「」"'<>\/]{1,24})/g;
+  let out = '';
+  let lastIdx = 0;
+  for (const m of raw.matchAll(re)) {
+    const fullStart = m.index ?? 0;
+    const prefix = m[1] || '';
+    const tag = m[2];
+    out += escapeHtml(raw.slice(lastIdx, fullStart) + prefix);
+    out += `<button type="button" class="echo-inline-tag" data-jump-tag="${escapeHtml(tag)}">#${escapeHtml(tag)}</button>`;
+    lastIdx = fullStart + m[0].length;
+  }
+  out += escapeHtml(raw.slice(lastIdx));
+  return out;
+}
+
+function resetFlashPhotoState() {
+  flashPhotoSeq++;
+  flashPhotoPending = null;
+  flashPhotoState = null;
+}
+
+function saveFlashDraft() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const text = document.getElementById('flash-note-input')?.value || '';
+    if (!text.trim()) sessionStorage.removeItem(FLASH_DRAFT_STORAGE_KEY);
+    else sessionStorage.setItem(FLASH_DRAFT_STORAGE_KEY, text);
+  } catch { /* ignore */ }
+}
+
+function restoreFlashDraft() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const saved = sessionStorage.getItem(FLASH_DRAFT_STORAGE_KEY);
+    const ta = document.getElementById('flash-note-input');
+    if (ta && saved && !ta.value) ta.value = saved;
+  } catch { /* ignore */ }
+}
+
+function clearFlashDraft() {
+  try { sessionStorage?.removeItem?.(FLASH_DRAFT_STORAGE_KEY); } catch { /* ignore */ }
+}
+
+function openFlashCapture(prefill = '') {
+  navigateTo('today', { resetScroll: false });
+  const ta = document.getElementById('flash-note-input');
+  if (!ta) return;
+  if (prefill) {
+    ta.value = prefill;
+    saveFlashDraft();
+  }
+  requestAnimationFrame(() => {
+    ta.focus();
+    ta.setSelectionRange?.(ta.value.length, ta.value.length);
+    ta.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+  });
+}
+
+function buildDailyTaskRowHtml(task, { compact = false, isInbox = false } = {}) {
+  const isDone = Boolean(task.completedAt);
+  const isEditing = editingTaskId === task.id;
+  const linkedItem = task.sourceItemId && appState?.items ? appState.items.find((i) => i.id === task.sourceItemId) : null;
+  const linkedBadge = linkedItem
+    ? `<button type="button" class="task-pill-wish" data-open-linked-wish="${escapeHtml(linkedItem.id)}" title="查看对应的改天记录">来自改天</button>`
+    : '';
+  const focusBadge = task.focusMinutes > 0 ? `<span class="task-pill-focus mono-num">专注 ${task.focusMinutes}m</span>` : '';
+
+  if (isEditing) {
+    return `
+      <div class="daily-task-row" data-task-id="${escapeHtml(task.id)}">
+        <form class="inline-task-form form-edit-task" data-edit-task-id="${escapeHtml(task.id)}" style="width:100%;">
+          <input type="text" name="title" maxlength="180" value="${escapeHtml(task.title)}" required aria-label="修改待办标题" />
+          <button type="submit" class="btn btn-primary btn-sm">保存</button>
+          <button type="button" class="btn btn-quiet btn-sm btn-cancel-task-edit">取消</button>
+        </form>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="daily-task-row ${isDone ? 'is-done' : ''}" data-task-id="${escapeHtml(task.id)}">
+      <button
+        type="button"
+        class="task-check-btn"
+        data-task-toggle="${escapeHtml(task.id)}"
+        aria-label="${isDone ? '取消完成' : '标记完成'}：${escapeHtml(task.title)}"
+        aria-pressed="${isDone ? 'true' : 'false'}"
+      >
+        ${isDone ? '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>' : ''}
+      </button>
+      <div class="task-body">
+        <span class="task-title-text" data-task-edit="${escapeHtml(task.id)}" title="点击修改">${escapeHtml(task.title)}</span>
+        ${linkedBadge || focusBadge ? `<div class="task-meta-badges">${linkedBadge}${focusBadge}</div>` : ''}
+      </div>
+      <div class="task-row-actions">
+        ${!isDone ? `<button type="button" class="task-icon-btn is-focus-trigger" data-task-focus="${escapeHtml(task.id)}" title="专注推进这件事">▶ 专注</button>` : ''}
+        ${
+          !isDone && isInbox
+            ? `<button type="button" class="task-icon-btn" data-task-to-today="${escapeHtml(task.id)}" title="移到今天">→ 今天</button>`
+            : !isDone && compact
+              ? `<button type="button" class="task-icon-btn" data-task-pin-prio="${escapeHtml(task.id)}" title="提为今日 3 件事之一">↑ 重点</button>`
+              : !isDone && task.isPriority
+                ? `<button type="button" class="task-icon-btn" data-task-unpin-prio="${escapeHtml(task.id)}" title="移到顺手小事">↓</button>`
+                : ''
+        }
+        ${!isDone && !isInbox ? `<button type="button" class="task-icon-btn" data-task-tomorrow="${escapeHtml(task.id)}" title="顺延到明天">明天</button>` : ''}
+        <button type="button" class="task-icon-btn" data-task-del="${escapeHtml(task.id)}" title="删除待办" aria-label="删除待办">×</button>
+      </div>
+    </div>
+  `;
+}
+
+function buildFlashNoteCardHtml(note, { showDate = false } = {}) {
+  const isEditing = editingNoteId === note.id;
+  const timeStr = showDate ? `${note.date} ${formatTimeHm(note.createdAt)}` : formatTimeHm(note.createdAt) || note.date;
+
+  if (isEditing) {
+    return `
+      <article class="echo-card ${note.pinned ? 'is-pinned' : ''}" data-note-id="${escapeHtml(note.id)}">
+        <form class="form-edit-note" data-edit-note-id="${escapeHtml(note.id)}">
+          <textarea class="echo-edit-area" name="content" maxlength="5000" aria-label="编辑闪念">${escapeHtml(note.content)}</textarea>
+          <div style="display:flex;gap:0.45rem;margin-top:0.5rem;">
+            <button type="submit" class="btn btn-primary btn-sm">保存修改</button>
+            <button type="button" class="btn btn-quiet btn-sm btn-cancel-note-edit">取消</button>
+          </div>
+        </form>
+      </article>
+    `;
+  }
+
+  return `
+    <article class="echo-card ${note.pinned ? 'is-pinned' : ''}" data-note-id="${escapeHtml(note.id)}">
+      <div class="echo-card-head">
+        <span class="mono-num">${note.pinned ? '📌 ' : ''}${escapeHtml(timeStr)}</span>
+        <div class="echo-card-actions">
+          <button type="button" class="task-icon-btn" data-note-to-task="${escapeHtml(note.id)}" title="把这条想法提到今天去做">→ 提到今天</button>
+          <button type="button" class="task-icon-btn" data-note-pin="${escapeHtml(note.id)}" title="${note.pinned ? '取消置顶' : '置顶这条闪念'}">${note.pinned ? '取消置顶' : '置顶'}</button>
+          <button type="button" class="task-icon-btn" data-note-edit="${escapeHtml(note.id)}" title="编辑">编辑</button>
+          <button type="button" class="task-icon-btn" data-note-del="${escapeHtml(note.id)}" title="删除">删除</button>
+        </div>
+      </div>
+      ${note.content ? `<p class="echo-content">${renderNoteContentWithTags(note.content)}</p>` : ''}
+      ${
+        note.mediaUrl
+          ? `<button type="button" class="echo-photo-btn" data-zoom-src="${escapeHtml(note.mediaUrl)}" data-zoom-cap="${escapeHtml(note.date + ' 闪念配图')}" aria-label="点击放大查看闪念配图">
+              <img src="${escapeHtml(note.mediaUrl)}" alt="闪念配图" loading="lazy" />
+            </button>`
+          : ''
+      }
+    </article>
+  `;
+}
+
+function buildWinCardHtml(task) {
+  const timeStr = formatTimeHm(task.completedAt);
+  const linkedItem = task.sourceItemId && appState?.items ? appState.items.find((i) => i.id === task.sourceItemId) : null;
+  const canSettleWish = linkedItem && (getHumanStage(linkedItem) === 'pending' || getHumanStage(linkedItem) === 'in_progress');
+  const focusNote = task.focusMinutes > 0 ? ` · 专注 ${task.focusMinutes} 分钟` : '';
+  return `
+    <div class="win-card">
+      <div class="win-card-main">
+        <span class="win-check-dot" aria-hidden="true">✓</span>
+        <span><span class="mono-num" style="color:var(--stone);margin-right:0.35rem;">${escapeHtml(timeStr)}</span>完成了「<strong>${escapeHtml(task.title)}</strong>」${escapeHtml(focusNote)}</span>
+      </div>
+      ${
+        canSettleWish
+          ? `<button type="button" class="text-link-quiet" data-settle-linked-wish="${escapeHtml(linkedItem.id)}" style="color:var(--pine);font-weight:700;">去「改天」盖章留念 →</button>`
+          : `<button type="button" class="text-link-quiet" data-reflect-task="${escapeHtml(task.title)}">补一句感想</button>`
+      }
+    </div>
+  `;
+}
+
+function renderTodayView() {
+  if (!appState) return;
+  const today = appState.serverToday || '2026-12-25';
+  const tasks = Array.isArray(appState.dailyTasks) ? appState.dailyTasks : [];
+  const notes = Array.isArray(appState.notes) ? appState.notes : [];
+  const items = Array.isArray(appState.items) ? appState.items : [];
+
+  // Update Top Date & Calm Greeting
+  const [y, m, d] = today.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+  const dateEl = document.getElementById('today-date-text');
+  if (dateEl) dateEl.textContent = `${y} 年 ${m} 月 ${d} 日 · ${weekdays[dt.getUTCDay()] || ''}`;
+
+  const todayPriorities = tasks.filter((t) => t.scheduledDate === today && t.isPriority);
+  const openPriorities = todayPriorities.filter((t) => !t.completedAt);
+  const donePriorities = todayPriorities.filter((t) => Boolean(t.completedAt));
+  const todayErrands = tasks.filter((t) => t.scheduledDate === today && !t.isPriority);
+  const inboxTasks = tasks.filter((t) => t.scheduledDate === null && !t.completedAt);
+  const pastUnfinished = tasks.filter((t) => !t.completedAt && t.scheduledDate && t.scheduledDate < today);
+  const todayDoneAll = tasks.filter((t) => t.completedDate === today);
+  const todayNotes = notes.filter((n) => n.date === today);
+  const todayFocusMins = tasks
+    .filter((t) => t.scheduledDate === today || t.completedDate === today)
+    .reduce((sum, t) => sum + (t.focusMinutes || 0), 0);
+
+  // Sidebar & tab badges
+  const remainingTodayCount = openPriorities.length + todayErrands.filter((t) => !t.completedAt).length;
+  const todayBadge = document.getElementById('nav-today-badge');
+  if (todayBadge) {
+    todayBadge.textContent = String(remainingTodayCount);
+    todayBadge.classList.toggle('hidden', remainingTodayCount === 0);
+  }
+  const echoesBadge = document.getElementById('nav-echoes-badge');
+  if (echoesBadge) echoesBadge.textContent = String(notes.length);
+
+  // Header pulse line & win pill
+  const pulseEl = document.getElementById('today-pulse-line');
+  if (pulseEl) {
+    const parts = [];
+    if (todayDoneAll.length > 0) parts.push(`今天已完成 ${todayDoneAll.length} 件事`);
+    if (todayNotes.length > 0) parts.push(`记下 ${todayNotes.length} 条闪念`);
+    if (todayFocusMins > 0) parts.push(`专注 ${todayFocusMins} 分钟`);
+    pulseEl.textContent =
+      parts.length > 0
+        ? parts.join(' · ')
+        : '先把今天最想做成的 3 件事放进来，想到什么随时记一笔。';
+  }
+  const winPill = document.getElementById('today-win-pill');
+  if (winPill) {
+    if (todayDoneAll.length > 0 || todayFocusMins > 0) {
+      winPill.textContent = todayFocusMins > 0 ? `今日已推进 ${todayDoneAll.length} 项 · 专注 ${todayFocusMins}m` : `今日已完成 ${todayDoneAll.length} 项`;
+      winPill.classList.remove('hidden');
+    } else {
+      winPill.classList.add('hidden');
+    }
+  }
+
+  // Gentle Yesterday Rollover Strip
+  const rollBar = document.getElementById('yesterday-rollover-bar');
+  const rollText = document.getElementById('yesterday-rollover-text');
+  if (rollBar) {
+    rollBar.classList.toggle('hidden', pastUnfinished.length === 0);
+    if (rollText && pastUnfinished.length > 0) {
+      rollText.textContent = `前两天还有 ${pastUnfinished.length} 件没顾上做，要顺延到今天还是先放回收件箱？`;
+    }
+  }
+
+  // Today Priority Top 3 Card
+  const countEl = document.getElementById('today-focus-count');
+  if (countEl) {
+    countEl.textContent =
+      donePriorities.length > 0 && openPriorities.length === 0
+        ? `已全部完成 (${donePriorities.length})`
+        : `${openPriorities.length} / 3 进行中${donePriorities.length > 0 ? ` · 已完成 ${donePriorities.length}` : ''}`;
+  }
+  const prioListEl = document.getElementById('today-priority-list');
+  if (prioListEl) {
+    const orderedPrio = [...openPriorities, ...donePriorities];
+    if (orderedPrio.length === 0) {
+      prioListEl.innerHTML = `<div class="today-empty-hint">今天还没排重点，在下面写 1 件最想搞定的事，或者点右上角从「改天」里抽 1 件。</div>`;
+    } else {
+      prioListEl.innerHTML = orderedPrio.map((t) => buildDailyTaskRowHtml(t)).join('');
+    }
+  }
+  const prioForm = document.getElementById('form-today-priority');
+  if (prioForm) {
+    prioForm.classList.toggle('hidden', openPriorities.length >= 3);
+  }
+
+  // Wish Picker Panel (if visible)
+  const wishPanel = document.getElementById('wish-picker-panel');
+  if (wishPanel && !wishPanel.classList.contains('hidden')) {
+    const activeWishes = items.filter((it) => {
+      const st = getHumanStage(it);
+      return st === 'pending' || st === 'in_progress';
+    });
+    if (activeWishes.length === 0) {
+      wishPanel.innerHTML = '<div class="field-hint">「改天」心愿池里眼下没有待办了。</div>';
+    } else {
+      wishPanel.innerHTML = activeWishes
+        .slice(0, 6)
+        .map((raw) => {
+          const it = getHumanDisplayItem(raw);
+          const stepTitle = it.firstStepAction || it.title;
+          return `
+            <div class="wish-picker-row">
+              <span class="wish-picker-title" title="${escapeHtml(stepTitle)}">${escapeHtml(stepTitle)}</span>
+              <button type="button" class="btn-promote-today" data-promote-wish="${escapeHtml(it.id)}">+ 放进今天</button>
+            </div>
+          `;
+        })
+        .join('');
+    }
+  }
+
+  // Subtasks: Errands (Today) vs Inbox
+  const cntTodayEl = document.getElementById('cnt-errands-today');
+  const cntInboxEl = document.getElementById('cnt-errands-inbox');
+  if (cntTodayEl) cntTodayEl.textContent = String(todayErrands.filter((t) => !t.completedAt).length);
+  if (cntInboxEl) cntInboxEl.textContent = String(inboxTasks.length);
+  document.querySelectorAll('[data-task-bucket]').forEach((b) => {
+    const active = b.dataset.taskBucket === todayTaskBucket;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const errandsListEl = document.getElementById('today-errands-list');
+  if (errandsListEl) {
+    if (todayTaskBucket === 'inbox') {
+      errandsListEl.innerHTML =
+        inboxTasks.length > 0
+          ? inboxTasks.map((t) => buildDailyTaskRowHtml(t, { compact: true, isInbox: true })).join('')
+          : '<div class="today-empty-hint">收件箱是空的，随时把脑子里冒出来的小事丢进来清空大脑。</div>';
+    } else {
+      const openErrands = todayErrands.filter((t) => !t.completedAt);
+      const doneErrands = todayErrands.filter((t) => Boolean(t.completedAt));
+      const allErrands = [...openErrands, ...doneErrands];
+      errandsListEl.innerHTML =
+        allErrands.length > 0
+          ? allErrands.map((t) => buildDailyTaskRowHtml(t, { compact: true })).join('')
+          : '';
+    }
+  }
+  const errandInput = document.getElementById('input-today-errand');
+  if (errandInput) {
+    errandInput.placeholder =
+      todayTaskBucket === 'inbox'
+        ? '+ 丢进收件箱（不限日期，想到什么先记下来）…'
+        : '+ 顺手记件小事（如：拿快递、回消息、交水电费）…';
+  }
+
+  // Quick-tag pills inside 1-second Flash Capture
+  const quickTagsEl = document.getElementById('flash-quick-tags');
+  if (quickTagsEl) {
+    const freq = new Map();
+    for (const n of notes) {
+      for (const tg of n.tags || []) freq.set(tg, (freq.get(tg) || 0) + 1);
+    }
+    const topUserTags = [...freq.entries()].sort((a, b) => b[1] - a[1]).map(([tg]) => tg);
+    const mergedTags = [...new Set([...topUserTags, '灵感', '工作', '复盘', '生活'])].slice(0, 4);
+    quickTagsEl.innerHTML = mergedTags
+      .map((tg) => `<button type="button" class="flash-tag-btn" data-insert-tag="${escapeHtml(tg)}">#${escapeHtml(tg)}</button>`)
+      .join('');
+  }
+
+  // Today Unified Stream (Notes + Completed Wins, newest first)
+  const streamMetaEl = document.getElementById('today-stream-meta');
+  const streamListEl = document.getElementById('today-stream-list');
+  const streamEntries = [
+    ...todayNotes.map((n) => ({ kind: 'note', ts: n.createdAt, data: n })),
+    ...todayDoneAll.map((t) => ({ kind: 'win', ts: t.completedAt || t.updatedAt, data: t })),
+  ].sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  if (streamMetaEl) {
+    streamMetaEl.textContent = streamEntries.length > 0 ? `${todayNotes.length} 条闪念 · ${todayDoneAll.length} 项完成` : '今天还没有记录';
+  }
+  if (streamListEl) {
+    if (streamEntries.length === 0) {
+      streamListEl.innerHTML = `
+        <div class="today-empty-hint" style="padding:0.9rem 0.4rem;">
+          在上面随手写一句话，或者勾掉一件小事，今天的时间轴就会从这里慢慢长出来。
+        </div>
+      `;
+    } else {
+      streamListEl.innerHTML = streamEntries
+        .map((entry) => (entry.kind === 'note' ? buildFlashNoteCardHtml(entry.data) : buildWinCardHtml(entry.data)))
+        .join('');
+    }
+  }
+
+  // Quiet Past Echo (1 calm random memory from previous days)
+  const pastNotes = notes.filter((n) => n.date < today);
+  const pastCard = document.getElementById('today-past-echo');
+  if (pastCard) {
+    if (pastNotes.length === 0) {
+      pastCard.classList.add('hidden');
+    } else {
+      const picked = pastNotes[pastEchoIndex % pastNotes.length];
+      const dateLbl = document.getElementById('past-echo-date');
+      const bodyEl = document.getElementById('past-echo-body');
+      if (dateLbl) dateLbl.textContent = `往日回声 · ${picked.date}`;
+      if (bodyEl) bodyEl.innerHTML = picked.content ? renderNoteContentWithTags(picked.content) : '（一张过往随手拍下的照片）';
+      pastCard.classList.remove('hidden');
+    }
+  }
+}
+
+function renderEchoesView() {
+  if (!appState) return;
+  const today = appState.serverToday || '2026-12-25';
+  const notes = Array.isArray(appState.notes) ? appState.notes : [];
+  const tasks = Array.isArray(appState.dailyTasks) ? appState.dailyTasks : [];
+  const doneTasks = tasks.filter((t) => Boolean(t.completedAt && t.completedDate));
+
+  const echoesBadge = document.getElementById('nav-echoes-badge');
+  if (echoesBadge) echoesBadge.textContent = String(notes.length);
+
+  // Sync book link for static mode
+  const echoesBook = document.getElementById('link-echoes-book');
+  if (echoesBook && storageMode === 'browser' && typeof URLSearchParams !== 'undefined' && new URLSearchParams(window.location.search).get('mode') === 'static') {
+    echoesBook.setAttribute('href', './book.html?mode=static');
+  }
+
+  // 28-Day Calm Rhythm Grid
+  const countsByDay = new Map();
+  for (const n of notes) countsByDay.set(n.date, (countsByDay.get(n.date) || 0) + 1);
+  for (const t of doneTasks) countsByDay.set(t.completedDate, (countsByDay.get(t.completedDate) || 0) + 1);
+  const rhythmGrid = document.getElementById('echoes-rhythm-grid');
+  if (rhythmGrid) {
+    const cells = [];
+    for (let offset = -27; offset <= 0; offset++) {
+      const dayStr = addDaysToYmd(today, offset);
+      const cnt = countsByDay.get(dayStr) || 0;
+      const lv = cnt >= 4 ? 'lv-3' : cnt >= 2 ? 'lv-2' : cnt >= 1 ? 'lv-1' : '';
+      const sel = echoDayFilter === dayStr ? 'is-selected' : '';
+      cells.push(
+        `<button type="button" class="rhythm-cell ${lv} ${sel}" data-echo-day="${escapeHtml(dayStr)}" title="${escapeHtml(dayStr)}：${cnt} 条记录" aria-label="${escapeHtml(dayStr)}：${cnt} 条记录"></button>`
+      );
+    }
+    rhythmGrid.innerHTML = cells.join('');
+  }
+  document.getElementById('btn-clear-echo-day')?.classList.toggle('hidden', !echoDayFilter);
+
+  // Tag Cloud
+  const tagCounts = new Map();
+  for (const n of notes) {
+    for (const tg of n.tags || []) tagCounts.set(tg, (tagCounts.get(tg) || 0) + 1);
+  }
+  const tagBar = document.getElementById('echoes-tag-bar');
+  if (tagBar) {
+    const sortedTags = [...tagCounts.entries()].sort((a, b) => b[1] - a[1]);
+    if (sortedTags.length === 0) {
+      tagBar.classList.add('hidden');
+      tagBar.innerHTML = '';
+    } else {
+      tagBar.classList.remove('hidden');
+      tagBar.innerHTML =
+        `<button type="button" class="cat-chip ${!echoTagFilter ? 'is-active' : ''}" data-echo-tag="" aria-pressed="${!echoTagFilter ? 'true' : 'false'}">全部标签</button>` +
+        sortedTags
+          .map(
+            ([tg, cnt]) =>
+              `<button type="button" class="cat-chip ${echoTagFilter === tg ? 'is-active' : ''}" data-echo-tag="${escapeHtml(tg)}" aria-pressed="${echoTagFilter === tg ? 'true' : 'false'}">#${escapeHtml(tg)} <span class="mono-num">${cnt}</span></button>`
+          )
+          .join('');
+    }
+  }
+
+  // Random echo box (if triggered)
+  const randBox = document.getElementById('echoes-random-box');
+  if (randBox) {
+    const randNote = randomEchoNoteId ? notes.find((n) => n.id === randomEchoNoteId) : null;
+    if (!randNote) {
+      randBox.classList.add('hidden');
+      randBox.innerHTML = '';
+    } else {
+      randBox.classList.remove('hidden');
+      randBox.innerHTML = `
+        <div class="past-echo-head">
+          <span class="field-hint mono-num">随机回声 · ${escapeHtml(randNote.date)}</span>
+          <div style="display:flex;gap:0.65rem;">
+            <button type="button" id="btn-echoes-random-next" class="text-link-quiet">再翻一条 ↻</button>
+            <button type="button" id="btn-echoes-random-close" class="text-link-quiet">收起</button>
+          </div>
+        </div>
+        <div class="past-echo-body">${randNote.content ? renderNoteContentWithTags(randNote.content) : '（一张随手拍下的照片）'}</div>
+      `;
+    }
+  }
+
+  // Filter & Group Entries by Date
+  const q = echoSearch.trim().toLowerCase();
+  const entries = [];
+  if (echoFilter !== 'wins') {
+    for (const n of notes) {
+      if (echoFilter === 'pinned' && !n.pinned) continue;
+      if (echoFilter === 'photos' && !n.mediaUrl) continue;
+      if (echoTagFilter && !(n.tags || []).includes(echoTagFilter)) continue;
+      if (echoDayFilter && n.date !== echoDayFilter) continue;
+      if (q) {
+        const hay = `${n.content} ${(n.tags || []).map((t) => '#' + t).join(' ')} ${n.date}`.toLowerCase();
+        if (!hay.includes(q)) continue;
+      }
+      entries.push({ kind: 'note', date: n.date, ts: n.createdAt, data: n });
+    }
+  }
+  if (echoFilter === 'all' || echoFilter === 'wins') {
+    if (!echoTagFilter) {
+      for (const t of doneTasks) {
+        if (echoDayFilter && t.completedDate !== echoDayFilter) continue;
+        if (q && !`${t.title} ${t.completedDate}`.toLowerCase().includes(q)) continue;
+        entries.push({ kind: 'win', date: t.completedDate, ts: t.completedAt || t.updatedAt, data: t });
+      }
+    }
+  }
+  entries.sort((a, b) => {
+    const dCmp = String(b.date || '').localeCompare(String(a.date || ''));
+    if (dCmp !== 0) return dCmp;
+    return String(b.ts || '').localeCompare(String(a.ts || ''));
+  });
+
+  const statsEl = document.getElementById('echoes-stats-summary');
+  if (statsEl) statsEl.textContent = `共 ${entries.length} 条记录`;
+
+  const timelineEl = document.getElementById('echoes-timeline');
+  if (!timelineEl) return;
+  if (entries.length === 0) {
+    const hasFilter = Boolean(q || echoTagFilter || echoDayFilter || echoFilter !== 'all');
+    timelineEl.innerHTML = hasFilter
+      ? `<div class="empty-ledger-box"><p style="font-family:var(--font-serif);margin:0 0 0.5rem;">没有找到匹配的回声</p><button type="button" class="btn btn-quiet" id="btn-reset-echo-filters">重置筛选</button></div>`
+      : `<div class="empty-ledger-box"><p style="font-family:var(--font-serif);margin:0 0 0.4rem;">时间轴正安静等你写下第一笔</p><p class="field-hint" style="margin:0 0 0.9rem;">回到「今天」记一句闪念或勾掉一件小事，这里会自动按日期归档。</p><button type="button" class="btn btn-primary" id="btn-echo-go-today">回到今天记一笔</button></div>`;
+    return;
+  }
+
+  const byDate = new Map();
+  for (const e of entries) {
+    if (!byDate.has(e.date)) byDate.set(e.date, []);
+    byDate.get(e.date).push(e);
+  }
+  const sections = [];
+  for (const [dayStr, list] of byDate.entries()) {
+    sections.push(`
+      <section>
+        <h3 class="echo-day-heading">${escapeHtml(formatDayHeading(dayStr, today))}</h3>
+        <div class="echo-stream-list">
+          ${list.map((e) => (e.kind === 'note' ? buildFlashNoteCardHtml(e.data) : buildWinCardHtml(e.data))).join('')}
+        </div>
+      </section>
+    `);
+  }
+  timelineEl.innerHTML = sections.join('');
 }
 
 // ----------------------------------------------------------------------------
@@ -1928,6 +2495,11 @@ function buildMasterCardHtml(raw) {
         ${thumbUrl ? `<img class="master-card-thumb" src="${escapeHtml(thumbUrl)}" alt="" loading="lazy" />` : ''}
       </button>
       <div class="master-card-right">
+        ${
+          st === 'pending' || st === 'in_progress'
+            ? `<button type="button" class="btn-promote-today" data-promote-wish="${escapeHtml(item.id)}" title="把这件事的一小步放进今天去做">放进今天</button>`
+            : ''
+        }
         <button type="button" class="icon-only-btn btn-open-receipt" data-id="${escapeHtml(item.id)}" title="查看热敏小票" aria-label="查看热敏小票">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
         </button>
@@ -1954,6 +2526,9 @@ function renderLists(items, { renderAll = false } = {}) {
   };
   setText('nav-pending-badge', String(activeTotal));
   setText('nav-history-badge', String(historyTotal));
+  setText('subtab-pending-count', String(activeTotal));
+  setText('subtab-pending-count-alt', String(activeTotal));
+  setText('subtab-history-count-alt', String(historyTotal));
   setText('cnt-pending-all', activeTotal > 0 ? String(activeTotal) : '');
   setText('cnt-in-progress', inProgressItems.length > 0 ? String(inProgressItems.length) : '');
   setText('cnt-waiting', waitingItems.length > 0 ? String(waitingItems.length) : '');
@@ -3648,11 +4223,35 @@ function syncFocusTimerFromClock() {
 function openFocusTimer(rawItem, minutes = 5, autoStart = false) {
   const item = getHumanDisplayItem(rawItem);
   stopFocusInterval();
+  focusTimer.kind = 'item';
   focusTimer.itemId = item.id;
+  focusTimer.taskId = null;
   focusTimer.totalSec = minutes * 60;
   focusTimer.remainingSec = minutes * 60;
   document.getElementById('focus-modal-title').textContent = item.title;
   document.getElementById('focus-action-text').textContent = `当下只做这一件事：${item.firstStepAction || '迈出推迟已久的第一步'}`;
+  const doneBtn = document.getElementById('btn-focus-done');
+  if (doneBtn) doneBtn.textContent = '做完了，去打卡留念';
+  document.querySelectorAll('[data-focus-min]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.focusMin) === minutes));
+  renderFocusTimer();
+  document.getElementById('focus-timer-modal').classList.remove('hidden');
+  syncOverlayState(true);
+  if (autoStart) toggleFocusTimerRunning();
+}
+
+function openDailyTaskFocusTimer(task, minutes = 25, autoStart = true) {
+  if (!task) return;
+  stopFocusInterval();
+  focusTimer.kind = 'task';
+  focusTimer.itemId = null;
+  focusTimer.taskId = task.id;
+  focusTimer.totalSec = minutes * 60;
+  focusTimer.remainingSec = minutes * 60;
+  document.getElementById('focus-modal-title').textContent = task.title;
+  document.getElementById('focus-action-text').textContent =
+    task.focusMinutes > 0 ? `已累计专注 ${task.focusMinutes} 分钟，现在继续推进这一件事。` : '先把干扰关掉，专心把这一件事往前推一格。';
+  const doneBtn = document.getElementById('btn-focus-done');
+  if (doneBtn) doneBtn.textContent = '做完了，记下专注并勾选';
   document.querySelectorAll('[data-focus-min]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.focusMin) === minutes));
   renderFocusTimer();
   document.getElementById('focus-timer-modal').classList.remove('hidden');
@@ -3892,6 +4491,7 @@ function setQuickAddYears(val) {
 
 function openQuickAddComposer() {
   navigateTo('pending', { resetScroll: true });
+  document.getElementById('quick-add-card')?.classList.remove('hidden');
   document.getElementById('quick-add-expanded')?.classList.remove('hidden');
   const input = document.getElementById('quick-add-title');
   if (input) {
@@ -3928,7 +4528,7 @@ async function renderStorageHealth() {
     try {
       const stats = await window.GaitianLocalStore.defaultStore.getStorageStats();
       locEl.textContent = `当前设备浏览器（${stats.backend}）`;
-      usageEl.textContent = `${stats.personalCount} 条个人记录 · ${stats.mediaCount} 张照片（${formatBytesHuman(stats.mediaBytes)}）`;
+      usageEl.textContent = `${stats.noteCount || 0} 条闪念 · ${stats.taskCount || 0} 条待办 · ${stats.personalCount} 条改天 · ${stats.mediaCount} 张照片（${formatBytesHuman(stats.mediaBytes)}）`;
       backupEl.textContent = stats.lastBackupAt ? stats.lastBackupAt.slice(0, 10) : '尚未导出';
       if (persistRow) {
         if (stats.persisted === true) {
@@ -3946,12 +4546,15 @@ async function renderStorageHealth() {
     } catch { /* ignore stats error */ }
   } else if (appState) {
     const personalCnt = appState.items.filter((i) => !i.isSample).length;
-    const photoCnt = appState.items.reduce(
-      (sum, i) => sum + (i.originMediaUrl ? 1 : 0) + (i.presentMediaUrl ? 1 : 0) + (i.milestones || []).filter((m) => m.mediaUrl).length,
-      0
-    );
+    const noteCnt = (appState.notes || []).length;
+    const taskCnt = (appState.dailyTasks || []).length;
+    const photoCnt =
+      appState.items.reduce(
+        (sum, i) => sum + (i.originMediaUrl ? 1 : 0) + (i.presentMediaUrl ? 1 : 0) + (i.milestones || []).filter((m) => m.mediaUrl).length,
+        0
+      ) + (appState.notes || []).filter((n) => n.mediaUrl).length;
     locEl.textContent = '本机 SQLite 数据库';
-    usageEl.textContent = `${personalCnt} 条个人记录 · ${photoCnt} 张照片`;
+    usageEl.textContent = `${noteCnt} 条闪念 · ${taskCnt} 条待办 · ${personalCnt} 条改天 · ${photoCnt} 张照片`;
     try {
       const last = localStorage.getItem('gaitian_last_backup_at');
       backupEl.textContent = last ? last.slice(0, 10) : '尚未记录';
@@ -3967,6 +4570,8 @@ function applyState(nextState) {
   document.getElementById('server-offline-banner')?.classList.add('hidden');
   renderAlmanacHeader(appState.serverToday, appState.items);
   renderTopReminders(appState.items, appState.serverToday);
+  renderTodayView();
+  if (currentRoute === 'echoes') renderEchoesView();
   renderLists(appState.items);
   updateQuickGapPill();
   if (currentRoute === 'settings') renderStorageHealth();
@@ -3991,12 +4596,22 @@ function bindEvents() {
   });
 
   // Navigation, Brand & Preferences
-  document.getElementById('btn-brand-home')?.addEventListener('click', () => navigateTo('pending'));
-  document.getElementById('btn-mobile-brand')?.addEventListener('click', () => navigateTo('pending'));
-  document.getElementById('btn-quick-new')?.addEventListener('click', () => openQuickAddComposer());
-  document.getElementById('btn-mobile-new')?.addEventListener('click', () => openQuickAddComposer());
+  document.getElementById('btn-brand-home')?.addEventListener('click', () => navigateTo('today'));
+  document.getElementById('btn-mobile-brand')?.addEventListener('click', () => navigateTo('today'));
+  document.getElementById('btn-quick-new')?.addEventListener('click', () => openFlashCapture());
+  document.getElementById('btn-mobile-new')?.addEventListener('click', () => openFlashCapture());
+  document.getElementById('btn-toggle-wish-composer')?.addEventListener('click', () => {
+    const card = document.getElementById('quick-add-card');
+    if (!card) return;
+    const willShow = card.classList.contains('hidden');
+    card.classList.toggle('hidden', !willShow);
+    if (willShow) {
+      document.getElementById('quick-add-expanded')?.classList.remove('hidden');
+      document.getElementById('quick-add-title')?.focus();
+    }
+  });
 
-  document.querySelectorAll('.nav-item[data-route], .mobile-nav-item[data-route]').forEach((btn) => {
+  document.querySelectorAll('.nav-item[data-route], .mobile-nav-item[data-route], .wish-subtab[data-route], #btn-mobile-settings[data-route]').forEach((btn) => {
     btn.addEventListener('click', () => navigateTo(btn.dataset.route));
   });
 
@@ -4106,6 +4721,9 @@ function bindEvents() {
       if (kind === 'quick' && quickAddPhotoState) {
         quickAddPhotoState.useCompressed = chk.checked;
         renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), quickAddPhotoState, 'quick');
+      } else if (kind === 'flash' && flashPhotoState) {
+        flashPhotoState.useCompressed = chk.checked;
+        renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), flashPhotoState, 'flash');
       } else if (kind === 'wb' && workbenchPhotoState) {
         workbenchPhotoState.useCompressed = chk.checked;
         renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), workbenchPhotoState, 'wb');
@@ -4121,6 +4739,11 @@ function bindEvents() {
       const inp = document.getElementById('quick-add-photo');
       if (inp) inp.value = '';
       renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+    } else if (kind === 'flash') {
+      resetFlashPhotoState();
+      const inp = document.getElementById('flash-note-photo');
+      if (inp) inp.value = '';
+      renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), null, 'flash');
     } else if (kind === 'wb') {
       resetWorkbenchPhotoState(activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '');
       document.querySelectorAll('#detail-drawer-body .wb-photo-input').forEach((el) => { el.value = ''; });
@@ -4149,16 +4772,618 @@ function bindEvents() {
 
     if (e.key === '/') {
       e.preventDefault();
-      const targetSearchId = currentRoute === 'history' ? 'history-search-input' : 'pending-search-input';
-      if (currentRoute === 'settings') navigateTo('pending');
+      if (currentRoute === 'today' || currentRoute === 'settings') navigateTo('echoes');
+      const targetSearchId =
+        currentRoute === 'history'
+          ? 'history-search-input'
+          : currentRoute === 'pending'
+            ? 'pending-search-input'
+            : 'echoes-search-input';
       requestAnimationFrame(() => {
         const el = document.getElementById(targetSearchId);
         if (el) { el.focus(); el.select(); }
       });
     } else if (e.key === 'n' || e.key === 'N') {
       e.preventDefault();
-      requestAnimationFrame(() => openQuickAddComposer());
+      requestAnimationFrame(() => (currentRoute === 'pending' ? openQuickAddComposer() : openFlashCapture()));
     }
+  });
+
+  // --------------------------------------------------------------------------
+  // A + B Daily Workbench Events (今天 & 回声)
+  // --------------------------------------------------------------------------
+  async function promoteWishToToday(itemId) {
+    const raw = appState?.items?.find((it) => it.id === itemId);
+    if (!raw) return;
+    const item = getHumanDisplayItem(raw);
+    const today = appState.serverToday || new Date().toISOString().slice(0, 10);
+    const openPrioCount = (appState.dailyTasks || []).filter(
+      (t) => !t.completedAt && t.isPriority && t.scheduledDate === today
+    ).length;
+    const stepTitle = (item.firstStepAction || item.title).slice(0, 180);
+    try {
+      const nextState = await apiRequest('/api/tasks', {
+        method: 'POST',
+        body: {
+          title: stepTitle,
+          scheduledDate: today,
+          isPriority: openPrioCount < 3,
+          sourceItemId: item.id,
+        },
+      });
+      document.getElementById('wish-picker-panel')?.classList.add('hidden');
+      applyState(nextState);
+      showToast(openPrioCount < 3 ? '已放进「今日 3 件事」，去推进一小步吧！' : '已放进「今日顺手小事」，随时可勾掉！');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  }
+
+  document.getElementById('btn-rollover-today')?.addEventListener('click', async () => {
+    try {
+      const nextState = await apiRequest('/api/tasks/rollover', { method: 'POST', body: { action: 'today' } });
+      applyState(nextState);
+      showToast('已顺延到今天，慢慢来就好。');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+  document.getElementById('btn-rollover-inbox')?.addEventListener('click', async () => {
+    try {
+      const nextState = await apiRequest('/api/tasks/rollover', { method: 'POST', body: { action: 'inbox' } });
+      applyState(nextState);
+      showToast('已先收进「收件箱」，不占用今天的注意力。');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  document.getElementById('btn-toggle-wish-picker')?.addEventListener('click', () => {
+    const panel = document.getElementById('wish-picker-panel');
+    if (!panel) return;
+    panel.classList.toggle('hidden');
+    if (!panel.classList.contains('hidden')) renderTodayView();
+  });
+
+  document.getElementById('form-today-priority')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const inp = document.getElementById('input-today-priority');
+    const title = inp?.value.trim() || '';
+    if (!title) return;
+    await withSubmitLock(form, async () => {
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      const openPrioCount = (appState?.dailyTasks || []).filter(
+        (t) => !t.completedAt && t.isPriority && t.scheduledDate === today
+      ).length;
+      try {
+        const nextState = await apiRequest('/api/tasks', {
+          method: 'POST',
+          body: { title, scheduledDate: today, isPriority: openPrioCount < 3 },
+        });
+        if (inp) inp.value = '';
+        applyState(nextState);
+        if (openPrioCount >= 3) showToast('今日 3 件重点已满，已顺手放到下方「顺手小事」。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  document.getElementById('form-today-errand')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const inp = document.getElementById('input-today-errand');
+    const title = inp?.value.trim() || '';
+    if (!title) return;
+    await withSubmitLock(form, async () => {
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      try {
+        const nextState = await apiRequest('/api/tasks', {
+          method: 'POST',
+          body: { title, scheduledDate: todayTaskBucket === 'inbox' ? null : today, isPriority: false },
+        });
+        if (inp) inp.value = '';
+        applyState(nextState);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-task-bucket]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      todayTaskBucket = btn.dataset.taskBucket || 'today';
+      renderTodayView();
+    });
+  });
+
+  // 1-Second Flash Note Composer (supports #tags, Ctrl+Enter submit, Ctrl+V image paste, + Save as Task!)
+  const flashInput = document.getElementById('flash-note-input');
+  const flashForm = document.getElementById('form-flash-note');
+  const flashPhotoInput = document.getElementById('flash-note-photo');
+
+  function attachFlashImageFile(file) {
+    if (!file) return;
+    const seq = ++flashPhotoSeq;
+    flashPhotoState = null;
+    const job = prepareImageSelection(file)
+      .then((prepared) => {
+        if (seq !== flashPhotoSeq) return null;
+        flashPhotoState = prepared;
+        renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), flashPhotoState, 'flash');
+        return prepared;
+      })
+      .catch((err) => {
+        if (seq !== flashPhotoSeq) return null;
+        flashPhotoState = null;
+        if (flashPhotoInput) flashPhotoInput.value = '';
+        renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), null, 'flash');
+        showToast(err.message, true);
+        throw err;
+      })
+      .finally(() => {
+        if (seq === flashPhotoSeq) flashPhotoPending = null;
+      });
+    flashPhotoPending = job;
+    job.catch(() => {});
+  }
+
+  document.getElementById('btn-pick-flash-photo')?.addEventListener('click', () => flashPhotoInput?.click());
+  flashPhotoInput?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      resetFlashPhotoState();
+      renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), null, 'flash');
+      return;
+    }
+    attachFlashImageFile(file);
+  });
+
+  flashInput?.addEventListener('input', () => saveFlashDraft());
+  flashInput?.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+      e.preventDefault();
+      flashForm?.requestSubmit?.();
+    }
+  });
+  flashInput?.addEventListener('paste', (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const entry of items) {
+      if (entry.type && entry.type.startsWith('image/')) {
+        const file = entry.getAsFile?.();
+        if (file) {
+          e.preventDefault();
+          attachFlashImageFile(file);
+          showToast('已粘贴图片，正在准备预览…');
+          break;
+        }
+      }
+    }
+  });
+
+  document.getElementById('flash-quick-tags')?.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-insert-tag]');
+    if (!btn || !flashInput) return;
+    const tag = btn.dataset.insertTag;
+    const cur = flashInput.value;
+    const needsSpace = cur.length > 0 && !/\s$/.test(cur);
+    flashInput.value = `${cur}${needsSpace ? ' ' : ''}#${tag} `;
+    flashInput.focus();
+    saveFlashDraft();
+  });
+
+  document.getElementById('btn-flash-as-task')?.addEventListener('click', async () => {
+    const rawText = flashInput?.value.trim() || '';
+    if (!rawText) {
+      flashInput?.focus();
+      showToast('先写一句待办内容吧。', true);
+      return;
+    }
+    const firstLine = rawText
+      .split(/\r?\n/)[0]
+      .replace(/^(?:\[\s*\]|-\s*|•\s*|待办[:：]\s*)/, '')
+      .trim()
+      .slice(0, 180);
+    if (!firstLine) return;
+    const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+    const openPrioCount = (appState?.dailyTasks || []).filter(
+      (t) => !t.completedAt && t.isPriority && t.scheduledDate === today
+    ).length;
+    try {
+      const nextState = await apiRequest('/api/tasks', {
+        method: 'POST',
+        body: { title: firstLine, scheduledDate: today, isPriority: openPrioCount < 3 },
+      });
+      if (flashInput) flashInput.value = '';
+      clearFlashDraft();
+      applyState(nextState);
+      showToast(openPrioCount < 3 ? '已加入「今日 3 件事」。' : '已加入「今日顺手小事」。');
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
+  flashForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    await withSubmitLock(flashForm, async () => {
+      while (flashPhotoPending) {
+        try { await flashPhotoPending; } catch { /* handled in catch */ }
+      }
+      const content = flashInput?.value.trim() || '';
+      const photoFile = flashPhotoInput?.files?.[0] || null;
+      const mediaDataUrl = flashPhotoState ? getSelectedImageDataUrl(flashPhotoState) : await readFileAsDataUrl(photoFile);
+      if (!content && !mediaDataUrl) {
+        flashInput?.focus();
+        showToast('写一句话或附一张图片再存下吧。', true);
+        return;
+      }
+      try {
+        const nextState = await apiRequest('/api/notes', {
+          method: 'POST',
+          body: { content, ...(mediaDataUrl ? { mediaDataUrl } : {}) },
+        });
+        if (flashInput) flashInput.value = '';
+        if (flashPhotoInput) flashPhotoInput.value = '';
+        resetFlashPhotoState();
+        renderPhotoPreviewBar(document.getElementById('flash-photo-preview'), null, 'flash');
+        clearFlashDraft();
+        applyState(nextState);
+        showToast('已记入今日回声。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    });
+  });
+
+  // Shared Daily Task & Flash Note Delegation across Today + Echoes
+  async function handleDailyAndEchoClick(e) {
+    const promoteBtn = e.target.closest?.('[data-promote-wish]');
+    if (promoteBtn) {
+      e.stopPropagation();
+      await promoteWishToToday(promoteBtn.dataset.promoteWish);
+      return;
+    }
+
+    const toggleTaskBtn = e.target.closest?.('[data-task-toggle]');
+    if (toggleTaskBtn) {
+      const id = toggleTaskBtn.dataset.taskToggle;
+      const task = (appState?.dailyTasks || []).find((t) => t.id === id);
+      if (!task) return;
+      const nextDone = !task.completedAt;
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: { completed: nextDone },
+        });
+        applyState(nextState);
+        if (nextDone) {
+          playStampSound();
+          showToast('太棒了，又完成了一件事！');
+        }
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const focusTaskBtn = e.target.closest?.('[data-task-focus]');
+    if (focusTaskBtn) {
+      const task = (appState?.dailyTasks || []).find((t) => t.id === focusTaskBtn.dataset.taskFocus);
+      if (task) openDailyTaskFocusTimer(task, 25, true);
+      return;
+    }
+
+    const pinPrioBtn = e.target.closest?.('[data-task-pin-prio]');
+    if (pinPrioBtn) {
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(pinPrioBtn.dataset.taskPinPrio)}`, {
+          method: 'PATCH',
+          body: { isPriority: true },
+        });
+        applyState(nextState);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const unpinPrioBtn = e.target.closest?.('[data-task-unpin-prio]');
+    if (unpinPrioBtn) {
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(unpinPrioBtn.dataset.taskUnpinPrio)}`, {
+          method: 'PATCH',
+          body: { isPriority: false },
+        });
+        applyState(nextState);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const toTodayBtn = e.target.closest?.('[data-task-to-today]');
+    if (toTodayBtn) {
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(toTodayBtn.dataset.taskToToday)}`, {
+          method: 'PATCH',
+          body: { scheduledDate: today },
+        });
+        todayTaskBucket = 'today';
+        applyState(nextState);
+        showToast('已移到今天。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const tomorrowBtn = e.target.closest?.('[data-task-tomorrow]');
+    if (tomorrowBtn) {
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(tomorrowBtn.dataset.taskTomorrow)}`, {
+          method: 'PATCH',
+          body: { scheduledDate: addDaysToYmd(today, 1), isPriority: false },
+        });
+        applyState(nextState);
+        showToast('已温和顺延到明天。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const delTaskBtn = e.target.closest?.('[data-task-del]');
+    if (delTaskBtn) {
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(delTaskBtn.dataset.taskDel)}`, { method: 'DELETE' });
+        applyState(nextState);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const editTaskEl = e.target.closest?.('[data-task-edit]');
+    if (editTaskEl) {
+      editingTaskId = editTaskEl.dataset.taskEdit;
+      renderTodayView();
+      requestAnimationFrame(() => document.querySelector('.form-edit-task input[name="title"]')?.focus());
+      return;
+    }
+    if (e.target.closest?.('.btn-cancel-task-edit')) {
+      editingTaskId = null;
+      renderTodayView();
+      return;
+    }
+
+    const openWishBtn = e.target.closest?.('[data-open-linked-wish]');
+    if (openWishBtn) {
+      openItemDetail(openWishBtn.dataset.openLinkedWish);
+      return;
+    }
+    const settleWishBtn = e.target.closest?.('[data-settle-linked-wish]');
+    if (settleWishBtn) {
+      openItemDetail(settleWishBtn.dataset.settleLinkedWish, 'complete');
+      return;
+    }
+    const reflectBtn = e.target.closest?.('[data-reflect-task]');
+    if (reflectBtn) {
+      openFlashCapture(`#复盘 刚完成了「${reflectBtn.dataset.reflectTask}」：`);
+      return;
+    }
+
+    const jumpTagBtn = e.target.closest?.('[data-jump-tag]');
+    if (jumpTagBtn) {
+      echoTagFilter = jumpTagBtn.dataset.jumpTag;
+      echoFilter = 'all';
+      navigateTo('echoes', { resetScroll: true });
+      renderEchoesView();
+      return;
+    }
+
+    const zoomBtn = e.target.closest?.('[data-zoom-src]');
+    if (zoomBtn) {
+      openPhotoLightbox(zoomBtn.dataset.zoomSrc, zoomBtn.dataset.zoomCap || '照片原图');
+      return;
+    }
+
+    const noteToTaskBtn = e.target.closest?.('[data-note-to-task]');
+    if (noteToTaskBtn) {
+      const note = (appState?.notes || []).find((n) => n.id === noteToTaskBtn.dataset.noteToTask);
+      if (!note) return;
+      const cleanLine = String(note.content || '')
+        .split(/\r?\n/)[0]
+        .replace(/(?:^|\s)#[^\s#]+/g, '')
+        .trim()
+        .slice(0, 180);
+      if (!cleanLine) {
+        showToast('这条纯图闪念没有可转为待办的文字。', true);
+        return;
+      }
+      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+      const openPrioCount = (appState?.dailyTasks || []).filter(
+        (t) => !t.completedAt && t.isPriority && t.scheduledDate === today
+      ).length;
+      try {
+        const nextState = await apiRequest('/api/tasks', {
+          method: 'POST',
+          body: { title: cleanLine, scheduledDate: today, isPriority: openPrioCount < 3, sourceNoteId: note.id },
+        });
+        applyState(nextState);
+        showToast(openPrioCount < 3 ? '已从闪念提到「今日 3 件事」。' : '已从闪念提到「今日顺手小事」。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const pinNoteBtn = e.target.closest?.('[data-note-pin]');
+    if (pinNoteBtn) {
+      const note = (appState?.notes || []).find((n) => n.id === pinNoteBtn.dataset.notePin);
+      if (!note) return;
+      try {
+        const nextState = await apiRequest(`/api/notes/${encodeURIComponent(note.id)}`, {
+          method: 'PATCH',
+          body: { pinned: !note.pinned },
+        });
+        applyState(nextState);
+        showToast(note.pinned ? '已取消置顶。' : '已置顶这条闪念。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    const editNoteBtn = e.target.closest?.('[data-note-edit]');
+    if (editNoteBtn) {
+      editingNoteId = editNoteBtn.dataset.noteEdit;
+      renderTodayView();
+      if (currentRoute === 'echoes') renderEchoesView();
+      requestAnimationFrame(() => document.querySelector('.form-edit-note textarea')?.focus());
+      return;
+    }
+    if (e.target.closest?.('.btn-cancel-note-edit')) {
+      editingNoteId = null;
+      renderTodayView();
+      if (currentRoute === 'echoes') renderEchoesView();
+      return;
+    }
+
+    const delNoteBtn = e.target.closest?.('[data-note-del]');
+    if (delNoteBtn) {
+      if (!requireSecondClick(delNoteBtn, '再点确认删')) return;
+      try {
+        const nextState = await apiRequest(`/api/notes/${encodeURIComponent(delNoteBtn.dataset.noteDel)}`, { method: 'DELETE' });
+        applyState(nextState);
+        showToast('已删除这条闪念。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+
+    if (e.target.closest?.('#btn-reset-echo-filters')) {
+      echoSearch = '';
+      echoTagFilter = null;
+      echoDayFilter = null;
+      echoFilter = 'all';
+      const inp = document.getElementById('echoes-search-input');
+      if (inp) inp.value = '';
+      document.querySelectorAll('[data-echo-filter]').forEach((b) => {
+        const active = b.dataset.echoFilter === 'all';
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      renderEchoesView();
+      return;
+    }
+    if (e.target.closest?.('#btn-echo-go-today')) {
+      openFlashCapture();
+    }
+  }
+
+  async function handleDailyAndEchoSubmit(e) {
+    const form = e.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.classList.contains('form-edit-task')) {
+      e.preventDefault();
+      const id = form.dataset.editTaskId;
+      const nextTitle = form.elements.namedItem('title')?.value.trim() || '';
+      if (!nextTitle) return;
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: { title: nextTitle },
+        });
+        editingTaskId = null;
+        applyState(nextState);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+    if (form.classList.contains('form-edit-note')) {
+      e.preventDefault();
+      const id = form.dataset.editNoteId;
+      const nextContent = form.elements.namedItem('content')?.value.trim() || '';
+      try {
+        const nextState = await apiRequest(`/api/notes/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: { content: nextContent },
+        });
+        editingNoteId = null;
+        applyState(nextState);
+        showToast('闪念已更新。');
+      } catch (err) {
+        showToast(err.message, true);
+      }
+    }
+  }
+
+  document.getElementById('view-today')?.addEventListener('click', handleDailyAndEchoClick);
+  document.getElementById('view-today')?.addEventListener('submit', handleDailyAndEchoSubmit);
+  document.getElementById('view-echoes')?.addEventListener('click', handleDailyAndEchoClick);
+  document.getElementById('view-echoes')?.addEventListener('submit', handleDailyAndEchoSubmit);
+
+  document.getElementById('btn-shuffle-past-echo')?.addEventListener('click', () => {
+    pastEchoIndex++;
+    renderTodayView();
+  });
+
+  // Echoes View Filters, Search, Tag Cloud, 28-Day Rhythm, Random Serendipity
+  const pickRandomEcho = () => {
+    const notes = appState?.notes || [];
+    if (notes.length === 0) {
+      showToast('还没有历史闪念，先在「今天」随手记一条吧。');
+      return;
+    }
+    const candidates = notes.length > 1 ? notes.filter((n) => n.id !== randomEchoNoteId) : notes;
+    randomEchoNoteId = candidates[Math.floor(Math.random() * candidates.length)].id;
+    renderEchoesView();
+  };
+  document.getElementById('btn-echoes-random')?.addEventListener('click', pickRandomEcho);
+  document.getElementById('echoes-random-box')?.addEventListener('click', (e) => {
+    if (e.target.closest?.('#btn-echoes-random-next')) pickRandomEcho();
+    else if (e.target.closest?.('#btn-echoes-random-close')) {
+      randomEchoNoteId = null;
+      renderEchoesView();
+    }
+  });
+  document.getElementById('echoes-search-input')?.addEventListener('input', (e) => {
+    echoSearch = e.target.value;
+    renderEchoesView();
+  });
+  document.querySelectorAll('[data-echo-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      echoFilter = btn.dataset.echoFilter;
+      document.querySelectorAll('[data-echo-filter]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      renderEchoesView();
+    });
+  });
+  document.getElementById('echoes-tag-bar')?.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-echo-tag]');
+    if (!btn) return;
+    echoTagFilter = btn.dataset.echoTag || null;
+    renderEchoesView();
+  });
+  document.getElementById('echoes-rhythm-grid')?.addEventListener('click', (e) => {
+    const cell = e.target.closest?.('[data-echo-day]');
+    if (!cell) return;
+    const day = cell.dataset.echoDay;
+    echoDayFilter = echoDayFilter === day ? null : day;
+    renderEchoesView();
+  });
+  document.getElementById('btn-clear-echo-day')?.addEventListener('click', () => {
+    echoDayFilter = null;
+    renderEchoesView();
   });
 
   // Quick-Add Composer Interactions
@@ -4215,7 +5440,7 @@ function bindEvents() {
   document.getElementById('quick-add-quote')?.addEventListener('input', () => saveQuickAddDraft());
 
   document.getElementById('btn-collapse-quick-add')?.addEventListener('click', () => {
-    document.getElementById('quick-add-expanded')?.classList.add('hidden');
+    document.getElementById('quick-add-card')?.classList.add('hidden');
   });
 
   // Fill-in-the-blank Inspiration Chips (selects [bracketed] text for 1-second real personalization!)
@@ -4435,7 +5660,13 @@ function bindEvents() {
   // Master Lists Delegation (Pending + History; native <button> handles Enter/Space automatically)
   const wireListEvents = (listEl) => {
     if (!listEl) return;
-    listEl.addEventListener('click', (e) => {
+    listEl.addEventListener('click', async (e) => {
+      const promoteBtn = e.target.closest('.btn-promote-today');
+      if (promoteBtn) {
+        e.stopPropagation();
+        await promoteWishToToday(promoteBtn.dataset.promoteWish);
+        return;
+      }
       const receiptBtn = e.target.closest('.btn-open-receipt');
       if (receiptBtn) {
         e.stopPropagation();
@@ -5053,11 +6284,25 @@ function bindEvents() {
     });
   });
 
-  // Focus Timer Modal Controls
-  document.getElementById('btn-close-focus')?.addEventListener('click', () => {
+  // Focus Timer Modal Controls (works seamlessly for BOTH Daily Tasks AND 改天 items!)
+  document.getElementById('btn-close-focus')?.addEventListener('click', async () => {
+    if (focusTimer.running) syncFocusTimerFromClock();
+    const elapsedMins = Math.floor((focusTimer.totalSec - focusTimer.remainingSec) / 60);
+    const kind = focusTimer.kind;
+    const taskId = focusTimer.taskId;
     stopFocusInterval();
     document.getElementById('focus-timer-modal')?.classList.add('hidden');
     syncOverlayState(false);
+    if (kind === 'task' && taskId && elapsedMins >= 1) {
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(taskId)}`, {
+          method: 'PATCH',
+          body: { addFocusMinutes: Math.min(240, elapsedMins) },
+        });
+        applyState(nextState);
+        showToast(`已记下刚才的 ${elapsedMins} 分钟专注。`);
+      } catch { /* non-blocking */ }
+    }
   });
   document.getElementById('btn-focus-toggle')?.addEventListener('click', () => toggleFocusTimerRunning());
   document.querySelectorAll('[data-focus-min]').forEach((btn) => {
@@ -5070,12 +6315,32 @@ function bindEvents() {
       renderFocusTimer();
     });
   });
-  document.getElementById('btn-focus-done')?.addEventListener('click', () => {
+  document.getElementById('btn-focus-done')?.addEventListener('click', async () => {
+    if (focusTimer.running) syncFocusTimerFromClock();
+    const elapsedSec = Math.max(0, focusTimer.totalSec - focusTimer.remainingSec);
+    const kind = focusTimer.kind;
+    const taskId = focusTimer.taskId;
+    const itemId = focusTimer.itemId;
+    const totalMins = Math.max(1, Math.round(focusTimer.totalSec / 60));
     stopFocusInterval();
-    const id = focusTimer.itemId;
     document.getElementById('focus-timer-modal')?.classList.add('hidden');
     syncOverlayState(false);
-    if (id) openItemDetail(id, 'complete');
+    if (kind === 'task' && taskId) {
+      const recordedMins = Math.min(240, Math.max(1, Math.round(elapsedSec / 60) || totalMins));
+      try {
+        const nextState = await apiRequest(`/api/tasks/${encodeURIComponent(taskId)}`, {
+          method: 'PATCH',
+          body: { completed: true, addFocusMinutes: recordedMins },
+        });
+        applyState(nextState);
+        playStampSound();
+        showToast(`太棒了！已记下 ${recordedMins} 分钟专注并标记完成。`);
+      } catch (err) {
+        showToast(err.message, true);
+      }
+      return;
+    }
+    if (itemId) openItemDetail(itemId, 'complete');
   });
 
   // Diptych Preview Modal Controls
@@ -5246,7 +6511,11 @@ function bindEvents() {
         const diff = await window.GaitianLocalStore.defaultStore.previewBackupImport(bundle);
         if (seq !== restorePreviewSeq) return;
         nextCtx = Object.freeze({ bundle, expectedRev: diff.expectedRev, expectedStateHash: null });
-        summaryLine = `校验通过（${diff.incomingCount} 条记录 · ${diff.mediaCount} 张照片 / ${formatBytesHuman(diff.totalMediaBytes)}）：将新增 <strong>${diff.addedCount}</strong> 条，保留/更新 <strong>${diff.updatedCount}</strong> 条，移除当前未在备份中的 <strong>${diff.removedCount}</strong> 条。`;
+        const extraDaily =
+          (diff.incomingNoteCount || 0) + (diff.incomingTaskCount || 0) > 0
+            ? ` · ${diff.incomingNoteCount || 0} 条闪念 · ${diff.incomingTaskCount || 0} 条待办`
+            : '';
+        summaryLine = `校验通过（${diff.incomingCount} 条改天${extraDaily} · ${diff.mediaCount} 张照片 / ${formatBytesHuman(diff.totalMediaBytes)}）：将新增 <strong>${diff.addedCount}</strong> 条，保留/更新 <strong>${diff.updatedCount}</strong> 条，移除当前未在备份中的 <strong>${diff.removedCount}</strong> 条。`;
         if (diff.blockedCount > 0) {
           blockLine = `<div style="margin-top:0.4rem;font-weight:700;">⛔ 已阻止覆盖：这份旧备份会丢失或回退当前设备上的 ${diff.blockedCount} 条已留存回忆（${escapeHtml((diff.blockedTitles || []).join('；'))}）。为防止回忆丢失，系统拒绝直接回滚；请先导出当前最新备份。</div>`;
         } else {
@@ -5331,7 +6600,11 @@ function bindEvents() {
             regressedTitles.push(ex.title);
           }
         }
-        summaryLine = `即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 ${incoming.length} 条记录（新增 ${added} 条、更新 ${kept} 条、移除当前 ${removed} 条）。`;
+        const incomingNoteCnt = Array.isArray(bundle.notes) ? bundle.notes.length : 0;
+        const incomingTaskCnt = Array.isArray(bundle.dailyTasks) ? bundle.dailyTasks.length : 0;
+        const extraDaily =
+          incomingNoteCnt + incomingTaskCnt > 0 ? `、${incomingNoteCnt} 条闪念、${incomingTaskCnt} 条待办` : '';
+        summaryLine = `即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 ${incoming.length} 条改天记录${extraDaily}（新增 ${added} 条、更新 ${kept} 条、移除当前 ${removed} 条）。`;
         if (blockedTitles.length > 0) {
           blockLine = `<div style="margin-top:0.4rem;font-weight:700;">⛔ 已阻止覆盖：这份旧备份会丢失或回退当前账本中 ${blockedTitles.length} 条已留存回忆（${escapeHtml(blockedTitles.slice(0, 3).join('、'))}），请先保留当前最新备份。</div>`;
         } else {
@@ -5396,7 +6669,7 @@ function bindEvents() {
         restoreBox.classList.add('hidden');
         closeItemDetail();
         applyState(nextState);
-        navigateTo('pending');
+        navigateTo('today');
         showToast('备份已无损恢复。');
       } catch (err) {
         confirmBtn.disabled = false;
@@ -5437,6 +6710,7 @@ async function boot() {
   loadSavedPreferences();
   bindEvents();
   restoreQuickAddDraft();
+  restoreFlashDraft();
   if (typeof window !== 'undefined' && window.location?.hash) {
     const initRoute = window.location.hash.replace(/^#/, '');
     if (VALID_ROUTES.includes(initRoute)) navigateTo(initRoute, { updateHash: false });

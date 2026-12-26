@@ -7,8 +7,8 @@
   <meta name="app-build" content="dev" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <meta name="apple-mobile-web-app-title" content="改天" />
-  <title>改天 · 清账本</title>
+  <meta name="apple-mobile-web-app-title" content="今日台" />
+  <title>今日台 · 每天的 3 件事与一秒闪念</title>
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <link rel="apple-touch-icon" href="./icon-192.png" />
@@ -19,24 +19,25 @@
   <div class="paper-grain-overlay" aria-hidden="true"></div>
 
   <!-- ========================================================================
-       方向 B：真正能长期用的「改天清账本」
-       3 个完全统一的一级视图：待结清（默认首页） / 已了结 / 设置与备份
+       A + B 融合高频日常台：「今日台」
+       3 个高频内容视图：今天（默认首页）/ 回声（闪念与回顾）/ 改天（心愿池）
+       外加侧栏/顶栏静音入口：设置与备份
        ======================================================================== -->
   <div class="app-layout">
     <!-- 桌面端左侧导航栏 -->
     <aside class="app-sidebar" aria-label="主导航">
       <div class="sidebar-top">
-        <button type="button" id="btn-brand-home" class="brand-lockup" title="回到待结清">
+        <button type="button" id="btn-brand-home" class="brand-lockup" title="回到今天">
           <span class="brand-emblem" aria-hidden="true">
             <svg width="24" height="24" viewBox="0 0 24 24" fill="none">
               <rect x="4" y="3" width="16" height="18" rx="2.5" stroke="currentColor" stroke-width="1.75"/>
               <path d="M8 8h8M8 12h5" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/>
-              <circle cx="15.5" cy="15.5" r="2.2" fill="#b4322a"/>
+              <circle cx="15.5" cy="15.5" r="2.2" fill="#1f6349"/>
             </svg>
           </span>
           <span class="brand-text-group">
-            <strong class="brand-name">改天</strong>
-            <small class="brand-tagline">清账本</small>
+            <strong class="brand-name">今日台</strong>
+            <small class="brand-tagline">今日 · 闪念 · 改天</small>
           </span>
         </button>
 
@@ -44,37 +45,44 @@
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
             <path d="M12 5v14M5 12h14"/>
           </svg>
-          <span>记一件「改天」</span>
+          <span>记一笔闪念</span>
         </button>
 
         <nav class="sidebar-nav" role="tablist" aria-label="主要视图">
-          <button type="button" role="tab" aria-selected="true" class="nav-item is-active" data-route="pending">
+          <button type="button" role="tab" aria-selected="true" class="nav-item is-active" data-route="today">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+            <span class="nav-label">今天</span>
+            <span id="nav-today-badge" class="nav-badge mono-num hidden">0</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="echoes">
+            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+            </svg>
+            <span class="nav-label">回声</span>
+            <span id="nav-echoes-badge" class="nav-badge mono-num">0</span>
+          </button>
+
+          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="pending">
             <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M8 10h8M8 15h5"/>
             </svg>
-            <span class="nav-label">待结清</span>
+            <span class="nav-label">改天</span>
             <span id="nav-pending-badge" class="nav-badge mono-num">0</span>
-          </button>
-
-          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="history">
-            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
-            </svg>
-            <span class="nav-label">已了结</span>
-            <span id="nav-history-badge" class="nav-badge mono-num">0</span>
-          </button>
-
-          <button type="button" role="tab" aria-selected="false" class="nav-item" data-route="settings">
-            <svg class="nav-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
-            </svg>
-            <span class="nav-label">设置与备份</span>
           </button>
         </nav>
       </div>
 
-      <!-- 侧边栏底部：本机隐私提示 + 音效/纸色一键切换 -->
+      <!-- 侧边栏底部：安静的设置入口 + 本机隐私提示 + 音效/纸色一键切换 -->
       <div class="sidebar-footer">
+        <button type="button" class="nav-item nav-item-quiet" data-route="settings">
+          <svg class="nav-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+          </svg>
+          <span class="nav-label">设置与备份</span>
+        </button>
         <div class="local-privacy-pill" title="所有记录与照片只保存在你自己的设备本地，不上传任何服务器">
           <span class="privacy-dot" aria-hidden="true"></span>
           <span id="privacy-sidebar-text">数据仅存本机，不上传云端</span>
@@ -106,17 +114,20 @@
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
             <rect x="4" y="3" width="16" height="18" rx="2.5" stroke="currentColor" stroke-width="1.8"/>
             <path d="M8 8h8M8 12h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-            <circle cx="15.5" cy="15.5" r="2.2" fill="#b4322a"/>
+            <circle cx="15.5" cy="15.5" r="2.2" fill="#1f6349"/>
           </svg>
         </span>
-        <strong class="brand-name">改天</strong>
+        <strong class="brand-name">今日台</strong>
       </button>
       <span id="mobile-offline-pill" class="mobile-offline-pill hidden" title="当前离线，仍可照常记录与翻看">离线</span>
-      <div style="display:flex;align-items:center;gap:0.45rem;">
+      <div style="display:flex;align-items:center;gap:0.4rem;">
         <button type="button" id="btn-mobile-theme" class="icon-only-btn" aria-label="切换纸张配色">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
         </button>
-        <button type="button" id="btn-mobile-new" class="mobile-cta-btn">+ 记一件</button>
+        <button type="button" id="btn-mobile-settings" class="icon-only-btn" data-route="settings" aria-label="设置与备份" title="设置与备份">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button type="button" id="btn-mobile-new" class="mobile-cta-btn">+ 记一笔</button>
       </div>
     </header>
 
@@ -126,27 +137,221 @@
     <main class="app-main">
       <!-- 静默 PWA 新版本就绪提示条（绝不打断编辑或自动强刷） -->
       <div id="pwa-update-banner" class="alert-strip alert-strip-update hidden" role="status" aria-live="polite">
-        <span>发现新版「改天」已就绪，刷新即可生效（本地记录不受影响）。</span>
+        <span>发现新版「今日台」已就绪，刷新即可生效（本地记录不受影响）。</span>
         <div style="display:flex;gap:0.45rem;align-items:center;">
           <button type="button" id="btn-pwa-reload-update" class="btn btn-pine-outline">立即刷新</button>
           <button type="button" id="btn-pwa-dismiss-update" class="text-link-quiet">稍后</button>
         </div>
       </div>
+
+      <!-- 桌面本地服务断开时的诚实重试条（全局可见，不静默切换空账本） -->
+      <div id="server-offline-banner" class="alert-strip alert-strip-due hidden" role="alert">
+        <span id="server-offline-text">无法连接本地账本服务，请确认后台服务已运行。</span>
+        <button type="button" id="btn-retry-connect" class="btn btn-cinnabar">重新连接</button>
+      </div>
+
       <!-- ====================================================================
-           视图 1：待结清（默认首页 — 所见即所得的真实清单 + 极简就地速记）
+           视图 1：今天（默认首页 — 今日 3 件事 + 1 秒闪念框 + 今日回声轴）
            ==================================================================== -->
-      <section id="view-pending" class="app-view is-active" role="tabpanel" aria-label="待结清">
-        <header class="view-header">
+      <section id="view-today" class="app-view is-active" role="tabpanel" aria-label="今天">
+        <header class="view-header today-header">
           <div>
-            <div class="almanac-date-line mono-num" id="almanac-date-text">2026 年 12 月 25 日 · 星期五</div>
-            <h1 class="view-title">待结清的「改天」</h1>
-            <p class="view-subtitle" id="pending-summary-line">把一直说着「改天」的事记下来——定个时间去做，真的做完再回来留念，不想做就坦然撕掉。</p>
+            <div class="almanac-date-line mono-num" id="today-date-text">2026 年 12 月 27 日 · 星期日</div>
+            <h1 class="view-title" id="today-greeting">今天</h1>
+            <p class="view-subtitle" id="today-pulse-line">先把今天最想做成的 3 件事放进来，想到什么随时记一笔。</p>
           </div>
-          <div id="positive-momentum-pill" class="momentum-pill hidden"></div>
+          <div id="today-win-pill" class="momentum-pill hidden"></div>
         </header>
 
-        <!-- 就地极简速记框（写下来立刻保存，绝不丢失；点击输入自动展开细节） -->
-        <section id="quick-add-card" class="quick-add-card" aria-label="记一件改天">
+        <!-- 温和的昨日顺延条（仅当昨天有未完成待办时出现，零红字责备） -->
+        <div id="yesterday-rollover-bar" class="rollover-strip hidden" role="region" aria-label="昨日待办整理">
+          <span id="yesterday-rollover-text">昨天还有 2 件没顾上做</span>
+          <div class="rollover-actions">
+            <button type="button" id="btn-rollover-today" class="btn btn-pine-outline">顺延到今天</button>
+            <button type="button" id="btn-rollover-inbox" class="btn btn-quiet">放回收件箱</button>
+          </div>
+        </div>
+
+        <!-- 区块 A：今日 3 件事 + 顺手小事 / 收件箱 -->
+        <section class="today-card" aria-label="今日 3 件事">
+          <div class="today-card-head">
+            <div class="today-card-title-wrap">
+              <h2>今日 3 件事</h2>
+              <span id="today-focus-count" class="today-count-pill mono-num">0 / 3</span>
+            </div>
+            <button type="button" id="btn-toggle-wish-picker" class="text-link-quiet">从「改天」抽 1 件 ↓</button>
+          </div>
+
+          <!-- 一键从「改天」心愿池抽取 1 件放进今天（默认收起） -->
+          <div id="wish-picker-panel" class="wish-picker-panel hidden"></div>
+
+          <div id="today-priority-list" class="daily-task-list"></div>
+
+          <form id="form-today-priority" class="inline-task-form">
+            <input
+              id="input-today-priority"
+              type="text"
+              maxlength="180"
+              autocomplete="off"
+              placeholder="+ 写一件今天最想做成的事，回车就放进来…"
+              aria-label="添加今日 3 件事"
+            />
+            <button type="submit" class="btn btn-primary btn-sm">加入重点</button>
+          </form>
+
+          <!-- 轻量顺手小事与随手收件箱 -->
+          <div class="today-subtasks-wrap">
+            <div class="subtasks-bar">
+              <div class="subtasks-tabs" role="tablist" aria-label="顺手小事与收件箱">
+                <button type="button" role="tab" aria-selected="true" class="subtask-tab is-active" data-task-bucket="today">
+                  顺手小事 <span id="cnt-errands-today" class="mono-num">0</span>
+                </button>
+                <button type="button" role="tab" aria-selected="false" class="subtask-tab" data-task-bucket="inbox">
+                  收件箱 <span id="cnt-errands-inbox" class="mono-num">0</span>
+                </button>
+              </div>
+            </div>
+            <div id="today-errands-list" class="daily-task-list is-compact"></div>
+            <form id="form-today-errand" class="inline-task-form is-quiet">
+              <input
+                id="input-today-errand"
+                type="text"
+                maxlength="180"
+                autocomplete="off"
+                placeholder="+ 顺手记件小事（如：拿快递、回消息、交水电费）…"
+                aria-label="添加顺手小事或收件箱待办"
+              />
+              <button type="submit" class="btn btn-quiet btn-sm">记下来</button>
+            </form>
+          </div>
+        </section>
+
+        <!-- 区块 B：一秒闪念 · 随手记（零负罪感，支持 #标签、Ctrl+V 贴图、一键转待办） -->
+        <section id="flash-capture-card" class="flash-capture-card" aria-label="一秒闪念">
+          <form id="form-flash-note">
+            <textarea
+              id="flash-note-input"
+              rows="2"
+              maxlength="5000"
+              placeholder="想到什么、遇到什么、或今天的一点小感受……（支持 #标签，可直接粘贴图片，Ctrl+Enter 立刻存）"
+              aria-label="写一条闪念或随手记"
+            ></textarea>
+            <div id="flash-photo-preview" class="photo-preview-bar hidden" style="margin:0.55rem 0;"></div>
+            <div class="flash-capture-toolbar">
+              <div class="flash-tools-left">
+                <button type="button" id="btn-pick-flash-photo" class="flash-tool-btn" title="附一张图片（也支持直接 Ctrl+V 粘贴截图）">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                  <span>配图</span>
+                </button>
+                <input id="flash-note-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" class="hidden" aria-label="为闪念选择配图" />
+                <div id="flash-quick-tags" class="flash-quick-tags" aria-label="快捷插入标签"></div>
+              </div>
+              <div class="flash-tools-right">
+                <button type="button" id="btn-flash-as-task" class="btn btn-quiet btn-sm" title="把当前第一行文字直接加到今日待办">+ 存为待办</button>
+                <button type="submit" id="btn-flash-submit" class="btn btn-primary btn-sm">记下闪念</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <!-- 区块 C：今日回声时间轴（今天的闪念 + 今天亲手完成的成就） -->
+        <section class="today-stream-section" aria-label="今日回声">
+          <div class="stream-section-head">
+            <h2>今日回声</h2>
+            <span id="today-stream-meta" class="field-hint mono-num"></span>
+          </div>
+          <div id="today-stream-list" class="echo-stream-list"></div>
+        </section>
+
+        <!-- 静谧往日回声（仅存在历史闪念时展示 1 条随机回顾，零打扰） -->
+        <section id="today-past-echo" class="past-echo-card hidden" aria-label="往日回声">
+          <div class="past-echo-head">
+            <span id="past-echo-date" class="field-hint mono-num">往日回声</span>
+            <button type="button" id="btn-shuffle-past-echo" class="text-link-quiet">换一条 ↻</button>
+          </div>
+          <div id="past-echo-body" class="past-echo-body"></div>
+        </section>
+      </section>
+
+      <!-- ====================================================================
+           视图 2：回声（全部闪念时间轴 + #标签 + 28 天安静节律 + 全文检索）
+           ==================================================================== -->
+      <section id="view-echoes" class="app-view" role="tabpanel" aria-label="回声">
+        <header class="view-header">
+          <div>
+            <h1 class="view-title">回声</h1>
+            <p class="view-subtitle" id="echoes-summary-line">随手记下的闪念与每天做成的小事，按时间安静留在这里，随时翻找。</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            <button type="button" id="btn-echoes-random" class="btn btn-quiet">随机翻一条</button>
+            <a id="link-echoes-book" href="./book.html" target="_blank" rel="noopener" class="btn btn-pine-outline">打开纪念册</a>
+          </div>
+        </header>
+
+        <!-- 28 天安静记录节律（不设惩罚性连胜清零，只看自己走过的痕迹） -->
+        <section class="rhythm-card" aria-label="近 28 天记录节律">
+          <div class="rhythm-head">
+            <span class="field-hint">近 28 天足迹（点任意一天筛选当天回声）</span>
+            <button type="button" id="btn-clear-echo-day" class="text-link-quiet hidden">显示全部日期</button>
+          </div>
+          <div id="echoes-rhythm-grid" class="rhythm-grid"></div>
+        </section>
+
+        <!-- 随机漫步卡片（点击「随机翻一条」展示） -->
+        <div id="echoes-random-box" class="past-echo-card hidden" role="region" aria-label="随机翻看"></div>
+
+        <div class="ledger-toolbar">
+          <div class="search-input-wrap">
+            <svg class="search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"/><path d="m21 21-4.35-4.35"/>
+            </svg>
+            <input id="echoes-search-input" type="search" placeholder="搜索所有闪念、#标签或完成过的事…" aria-label="搜索全部回声" />
+          </div>
+
+          <div class="toolbar-controls-row">
+            <div class="filter-pills" role="group" aria-label="按类型筛选回声">
+              <button type="button" class="filter-pill is-active" data-echo-filter="all" aria-pressed="true">全部</button>
+              <button type="button" class="filter-pill" data-echo-filter="pinned" aria-pressed="false">置顶</button>
+              <button type="button" class="filter-pill" data-echo-filter="photos" aria-pressed="false">有图</button>
+              <button type="button" class="filter-pill" data-echo-filter="wins" aria-pressed="false">完成成就</button>
+            </div>
+            <span id="echoes-stats-summary" class="field-hint mono-num"></span>
+          </div>
+
+          <div id="echoes-tag-bar" class="cat-filter-row hidden" role="group" aria-label="按标签筛选"></div>
+        </div>
+
+        <div id="echoes-timeline" class="echoes-grouped-list"></div>
+      </section>
+
+      <!-- ====================================================================
+           视图 3A：改天心愿池 · 待结清（退居后台长期池，支持一键放进「今天」做）
+           ==================================================================== -->
+      <section id="view-pending" class="app-view" role="tabpanel" aria-label="改天心愿池">
+        <header class="view-header">
+          <div>
+            <div class="almanac-date-line mono-num" id="almanac-date-text">2026 年 12 月 27 日 · 星期日</div>
+            <h1 class="view-title">改天 · 长期心愿池</h1>
+            <p class="view-subtitle" id="pending-summary-line">不急着今天就做的大心愿安静存在这里，想推进时一键「放进今天做」一小步。</p>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            <div id="positive-momentum-pill" class="momentum-pill hidden"></div>
+            <button type="button" id="btn-toggle-wish-composer" class="btn btn-primary">+ 记一件改天</button>
+          </div>
+        </header>
+
+        <!-- 改天子视图切换：待结清 / 已了结 -->
+        <div class="wish-subnav" role="tablist" aria-label="改天状态切换">
+          <button type="button" role="tab" aria-selected="true" class="wish-subtab is-active" data-route="pending">
+            待结清 <span id="subtab-pending-count" class="mono-num">0</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="wish-subtab" data-route="history">
+            已了结 <span id="nav-history-badge" class="mono-num">0</span>
+          </button>
+        </div>
+
+        <!-- 就地极简速记框（默认收起或点「+ 记一件改天」展开，不给日常施加压迫感） -->
+        <section id="quick-add-card" class="quick-add-card hidden" aria-label="记一件改天">
           <form id="form-quick-add">
             <div class="quick-add-main-row">
               <input
@@ -154,13 +359,13 @@
                 type="text"
                 maxlength="100"
                 autocomplete="off"
-                placeholder="写一件你一直说着「改天」却还没做的具体事，例如：约老王吃顿火锅…"
+                placeholder="写一件一直说着「改天」的长期心愿，例如：约老王吃顿火锅…"
                 aria-label="写一件一直说着改天的事"
               />
               <button type="submit" id="btn-quick-add-submit" class="btn btn-primary quick-add-submit">记下来</button>
             </div>
 
-            <div id="quick-add-expanded" class="quick-add-expanded hidden">
+            <div id="quick-add-expanded" class="quick-add-expanded">
               <!-- 填空式灵感：点一下自动高亮 [括号] 让你换成真实的人和事 -->
               <div class="inspo-template-row" aria-label="不知道怎么开头？点一条补上名字就行">
                 <span class="field-hint">灵感：</span>
@@ -222,12 +427,6 @@
           </form>
         </section>
 
-        <!-- 桌面本地服务断开时的诚实重试条（不静默切换空账本） -->
-        <div id="server-offline-banner" class="alert-strip alert-strip-due hidden" role="alert">
-          <span id="server-offline-text">无法连接本地账本服务，请确认后台服务已运行。</span>
-          <button type="button" id="btn-retry-connect" class="btn btn-cinnabar">重新连接</button>
-        </div>
-
         <!-- 兼容保留：静默按需提醒容器，日常默认隐藏 -->
         <div id="due-reminder-banner" class="alert-strip alert-strip-due hidden" role="region" aria-label="提醒"></div>
 
@@ -277,16 +476,25 @@
       </section>
 
       <!-- ====================================================================
-           视图 2：已了结（真正做到的珍贵回忆 + 坦然撕掉放下的归档）
+           视图 3B：改天心愿池 · 已了结（真正做到的珍贵回忆 + 坦然撕掉放下的归档）
            ==================================================================== -->
       <section id="view-history" class="app-view" role="tabpanel" aria-label="已了结">
         <header class="view-header">
           <div>
-            <h1 class="view-title">已了结</h1>
+            <h1 class="view-title">改天 · 已了结</h1>
             <p class="view-subtitle" id="history-summary-line">真正做完留下的回忆，与坦然撕掉放下的旧念头，都安静收在这里。</p>
           </div>
           <button type="button" id="btn-open-summary-receipt" class="btn btn-pine-outline hidden">生成清账总结小票</button>
         </header>
+
+        <div class="wish-subnav" role="tablist" aria-label="改天状态切换">
+          <button type="button" role="tab" aria-selected="false" class="wish-subtab" data-route="pending">
+            待结清 <span id="subtab-pending-count-alt" class="mono-num">0</span>
+          </button>
+          <button type="button" role="tab" aria-selected="true" class="wish-subtab is-active" data-route="history">
+            已了结 <span id="subtab-history-count-alt" class="mono-num">0</span>
+          </button>
+        </div>
 
         <div class="ledger-toolbar">
           <div class="search-input-wrap">
@@ -352,8 +560,8 @@
           <div class="settings-export-list">
             <div id="pwa-install-row" class="pref-row hidden">
               <div>
-                <strong>安装「改天」到桌面 / 主屏幕</strong>
-                <p class="field-hint" style="margin:0;">像独立 App 一样全屏打开，断网也能随时记录与翻看。</p>
+                <strong>安装「今日台」到桌面 / 主屏幕</strong>
+                <p class="field-hint" style="margin:0;">像独立 App 一样全屏打开，断网也能随时记闪念与清待办。</p>
               </div>
               <button type="button" id="btn-pwa-install" class="btn btn-pine-outline">立即安装</button>
             </div>
@@ -428,19 +636,19 @@
       </section>
     </main>
 
-    <!-- 移动端底部固定 3-Tab 导航栏 -->
+    <!-- 移动端底部固定 3-Tab 高频内容导航栏（今天 / 回声 / 改天） -->
     <nav class="mobile-bottom-nav mobile-bottom-nav-3" aria-label="底部导航">
-      <button type="button" class="mobile-nav-item is-active" data-route="pending" aria-current="page">
+      <button type="button" class="mobile-nav-item is-active" data-route="today" aria-current="page">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+        <span>今天</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-route="echoes">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>回声</span>
+      </button>
+      <button type="button" class="mobile-nav-item" data-route="pending">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M8 10h8M8 15h5"/></svg>
-        <span>待结清</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-route="history">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-        <span>已了结</span>
-      </button>
-      <button type="button" class="mobile-nav-item" data-route="settings">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-        <span>设置</span>
+        <span>改天</span>
       </button>
     </nav>
   </div>

@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { DEFAULT_QUOTA_PROFILE } from './types.ts';
 import type {
-  AntiDeceptionRule, BackupBundle, CreateAndSlotInput, CreateItemInput, CreateMilestoneInput, CreateRuleInput,
-  CreateVerdictInput, EmotionTag, LedgerStateResponse, MarkdownExportResult, QuotaProfile, ReleaseItemInput,
-  SlotItemInput, SparkItemInput, UpdateDraftInput,
+  AntiDeceptionRule, BackupBundle, CreateAndSlotInput, CreateDailyTaskInput, CreateFlashNoteInput,
+  CreateItemInput, CreateMilestoneInput, CreateRuleInput, CreateVerdictInput, DailyTask, EmotionTag,
+  FlashNote, LedgerStateResponse, MarkdownExportResult, QuotaProfile, ReleaseItemInput, RolloverTasksInput,
+  SlotItemInput, SparkItemInput, UpdateDailyTaskInput, UpdateDraftInput, UpdateFlashNoteInput,
 } from './types.ts';
 import {
   canonicalJson, computeItemSealHash, computeQuota, computeVerdictHash, LedgerError,
@@ -26,6 +27,20 @@ export const MAX_TOTAL_MEDIA_BYTES = 96 * 1024 * 1024;
 export const MAX_LEDGER_JSON_BYTES = 16 * 1024 * 1024;
 const categories = ['kinship', 'opus', 'self', 'bond'];
 const outcomes = ['fulfilled', 'pivoted', 'honest_miss'];
+const MAX_DAILY_PRIORITY = 3;
+
+export function extractNoteTags(content: string): string[] {
+  const seen = new Set<string>();
+  const re = /(?:^|[\s(（[【「])#([^\s#.,!?;:，。！？；：、()（）【】[\]「」"'<>\/]{1,24})/g;
+  for (const match of String(content || '').matchAll(re)) {
+    const tag = match[1].trim();
+    if (tag && !seen.has(tag)) {
+      seen.add(tag);
+      if (seen.size >= 12) break;
+    }
+  }
+  return [...seen];
+}
 
 function invalid(message: string, code = 'INVALID_INPUT'): never {
   throw new LedgerError(422, code, message);
@@ -115,7 +130,13 @@ function seal(item: StoredItem, stamp: string) {
   item.sealHash = computeItemSealHash(item);
 }
 
-function budgetJsonBytes(profile: QuotaProfile, items: StoredItem[], rules: AntiDeceptionRule[]): number {
+function budgetJsonBytes(
+  profile: QuotaProfile,
+  items: StoredItem[],
+  rules: AntiDeceptionRule[],
+  dailyTasks: DailyTask[] = [],
+  notes: FlashNote[] = []
+): number {
   const compactItems = items.map(it => {
     const copy: Record<string, unknown> = { ...it };
     if (copy.emotionTag === null) delete copy.emotionTag;
@@ -124,7 +145,10 @@ function budgetJsonBytes(profile: QuotaProfile, items: StoredItem[], rules: Anti
     if (Array.isArray(copy.milestones) && copy.milestones.length === 0) delete copy.milestones;
     return copy;
   });
-  return Buffer.byteLength(JSON.stringify({ profile, items: compactItems, rules }), 'utf8');
+  const payload: Record<string, unknown> = { profile, items: compactItems, rules };
+  if (dailyTasks.length > 0) payload.dailyTasks = dailyTasks;
+  if (notes.length > 0) payload.notes = notes;
+  return Buffer.byteLength(JSON.stringify(payload), 'utf8');
 }
 
 function immutable(): never {
@@ -148,6 +172,8 @@ export class RemainderStore {
       CREATE UNIQUE INDEX IF NOT EXISTS occupied ON items(json_extract(doc, '$.slotIndex'))
         WHERE json_extract(doc, '$.status') = 'slotted';
       CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
+      CREATE TABLE IF NOT EXISTS daily_tasks (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
+      CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, doc TEXT NOT NULL CHECK(json_valid(doc)));
     `);
     this.transaction(() => {
       this.seedIfEmpty();
@@ -201,7 +227,7 @@ export class RemainderStore {
   }
 
   private assertLedgerJsonBudget() {
-    if (budgetJsonBytes(this.profile(), this.items(), this.rules()) > MAX_LEDGER_JSON_BYTES) {
+    if (budgetJsonBytes(this.profile(), this.items(), this.rules(), this.dailyTasks(), this.notes()) > MAX_LEDGER_JSON_BYTES) {
       throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '账本文本总容量超出 16 MB 备份上限，请精简超长文本。');
     }
   }
@@ -239,12 +265,55 @@ export class RemainderStore {
     if (checkBudget) this.assertLedgerJsonBudget();
   }
 
-  getStateHash(): string {
-    return this.transaction(() => sha256(canonicalJson({
+  private dailyTasks(): DailyTask[] {
+    return this.db.prepare('SELECT doc FROM daily_tasks ORDER BY rowid').all().map(row => {
+      const task: DailyTask = JSON.parse(String(row.doc));
+      task.focusMinutes = Number.isInteger(task.focusMinutes) && task.focusMinutes >= 0 ? task.focusMinutes : 0;
+      task.scheduledDate ??= null;
+      task.completedAt ??= null;
+      task.completedDate ??= null;
+      task.sourceItemId ??= null;
+      task.sourceNoteId ??= null;
+      task.isPriority = Boolean(task.isPriority);
+      return task;
+    });
+  }
+
+  private saveDailyTask(task: DailyTask, checkBudget = true) {
+    this.db.prepare('INSERT INTO daily_tasks VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
+      .run(task.id, JSON.stringify(task));
+    if (checkBudget) this.assertLedgerJsonBudget();
+  }
+
+  private notes(): FlashNote[] {
+    return this.db.prepare('SELECT doc FROM notes ORDER BY rowid').all().map(row => {
+      const note: FlashNote = JSON.parse(String(row.doc));
+      if (note.mediaUrl) note.mediaUrl = mediaPrefix + note.mediaUrl;
+      note.tags = Array.isArray(note.tags) ? note.tags : [];
+      note.pinned = Boolean(note.pinned);
+      return note;
+    });
+  }
+
+  private saveNote(note: FlashNote, checkBudget = true) {
+    const doc = { ...note, mediaUrl: note.mediaUrl ? note.mediaUrl.slice(mediaPrefix.length) : null };
+    this.db.prepare('INSERT INTO notes VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET doc = excluded.doc')
+      .run(note.id, JSON.stringify(doc));
+    if (checkBudget) this.assertLedgerJsonBudget();
+  }
+
+  private computeLiveStateHash(): string {
+    return sha256(canonicalJson({
       profile: this.profile(),
       items: this.items(),
       rules: this.rules(),
-    })), false);
+      dailyTasks: this.dailyTasks(),
+      notes: this.notes(),
+    }));
+  }
+
+  getStateHash(): string {
+    return this.transaction(() => this.computeLiveStateHash(), false);
   }
 
   getState(): LedgerStateResponse {
@@ -255,7 +324,15 @@ export class RemainderStore {
         const { elapsedDays, isApproximateElapsed } = parseOriginDateAndElapsed(item.originDate, serverToday);
         return { ...item, elapsedDays, isApproximateElapsed };
       });
-      return { serverToday, profile, computation: checkSlots(items, profile), items, rules: this.rules() };
+      return {
+        serverToday,
+        profile,
+        computation: checkSlots(items, profile),
+        items,
+        rules: this.rules(),
+        dailyTasks: this.dailyTasks(),
+        notes: this.notes(),
+      };
     }, false);
   }
 
@@ -273,13 +350,15 @@ export class RemainderStore {
 
   private enforceMediaQuota(incomingFilename: string, incomingBytes: number, excludeUrls: Array<string | null> = []) {
     const items = this.items();
-    const activeFiles = referencedMedia(items);
+    const notes = this.notes();
+    const activeFiles = referencedMedia(items, notes);
     for (const ex of excludeUrls) {
       if (ex && ex.startsWith(mediaPrefix)) {
         const name = ex.slice(mediaPrefix.length);
         // Only subtract if no other field still references it
         let count = 0;
         for (const it of items) for (const url of mediaUrls(it)) if (url === ex) count++;
+        for (const n of notes) if (n.mediaUrl === ex) count++;
         if (count <= 1) activeFiles.delete(name);
       }
     }
@@ -547,26 +626,207 @@ export class RemainderStore {
       "DELETE FROM rules WHERE json_extract(doc,'$.isSample') = 1;"));
   }
 
+  createTask(input: CreateDailyTaskInput) {
+    this.transaction(() => {
+      const title = required(input.title, '待办内容');
+      if (title.length > 200) invalid('待办内容请控制在 200 字以内。');
+      const now = this.clock();
+      const today = ymd(now);
+      const scheduledDate = input.scheduledDate === undefined
+        ? today
+        : input.scheduledDate === null || input.scheduledDate === ''
+          ? null
+          : fullDate(String(input.scheduledDate));
+      const isPriority = Boolean(input.isPriority && scheduledDate !== null);
+      if (isPriority) {
+        const openPriorities = this.dailyTasks().filter(t => !t.completedAt && t.isPriority && t.scheduledDate === scheduledDate);
+        if (openPriorities.length >= MAX_DAILY_PRIORITY) {
+          throw new LedgerError(409, 'DAILY_PRIORITY_FULL', '今天最重要的事最多放 3 件，先完成或移出 1 件吧。');
+        }
+      }
+      const stamp = now.toISOString();
+      const sourceItemId = typeof input.sourceItemId === 'string' && input.sourceItemId.trim() ? input.sourceItemId.trim() : null;
+      const sourceNoteId = typeof input.sourceNoteId === 'string' && input.sourceNoteId.trim() ? input.sourceNoteId.trim() : null;
+      this.saveDailyTask({
+        id: randomUUID(),
+        title,
+        scheduledDate,
+        isPriority,
+        completedAt: null,
+        completedDate: null,
+        focusMinutes: 0,
+        sourceItemId,
+        sourceNoteId,
+        createdAt: stamp,
+        updatedAt: stamp,
+      });
+    });
+  }
+
+  updateTask(id: string, input: UpdateDailyTaskInput) {
+    this.transaction(() => {
+      const tasks = this.dailyTasks();
+      const task = tasks.find(t => t.id === id);
+      if (!task) throw new LedgerError(404, 'NOT_FOUND', '没有这条待办。');
+      const now = this.clock();
+      const today = ymd(now);
+      if (input.title !== undefined) {
+        const nextTitle = required(input.title, '待办内容');
+        if (nextTitle.length > 200) invalid('待办内容请控制在 200 字以内。');
+        task.title = nextTitle;
+      }
+      if (input.scheduledDate !== undefined) {
+        task.scheduledDate = input.scheduledDate === null || input.scheduledDate === '' ? null : fullDate(String(input.scheduledDate));
+        if (task.scheduledDate === null) task.isPriority = false;
+      }
+      if (input.completed !== undefined) {
+        if (input.completed) {
+          task.completedAt = task.completedAt || now.toISOString();
+          task.completedDate = task.completedDate || today;
+        } else {
+          task.completedAt = null;
+          task.completedDate = null;
+        }
+      }
+      if (input.isPriority !== undefined) {
+        const nextPrio = Boolean(input.isPriority);
+        if (nextPrio && !task.scheduledDate) task.scheduledDate = today;
+        if (nextPrio && !task.completedAt) {
+          const openPriorities = tasks.filter(t => t.id !== id && !t.completedAt && t.isPriority && t.scheduledDate === task.scheduledDate);
+          if (openPriorities.length >= MAX_DAILY_PRIORITY) {
+            throw new LedgerError(409, 'DAILY_PRIORITY_FULL', '今天最重要的事最多放 3 件，先完成或移出 1 件吧。');
+          }
+        }
+        task.isPriority = nextPrio;
+      }
+      if (input.addFocusMinutes !== undefined) {
+        const mins = Number(input.addFocusMinutes);
+        if (!Number.isInteger(mins) || mins < 1 || mins > 240) invalid('专注时长须为 1 到 240 的整数分钟。');
+        task.focusMinutes = Math.min(99999, task.focusMinutes + mins);
+      }
+      task.updatedAt = now.toISOString();
+      this.saveDailyTask(task);
+    });
+  }
+
+  deleteTask(id: string) {
+    this.transaction(() => {
+      if (!this.db.prepare('DELETE FROM daily_tasks WHERE id = ?').run(id).changes) {
+        throw new LedgerError(404, 'NOT_FOUND', '没有这条待办。');
+      }
+    });
+  }
+
+  rolloverTasks(input: RolloverTasksInput) {
+    if (!input || (input.action !== 'today' && input.action !== 'inbox')) invalid('请选择有效的顺延方式。');
+    this.transaction(() => {
+      const now = this.clock();
+      const today = ymd(now);
+      const stamp = now.toISOString();
+      const tasks = this.dailyTasks();
+      let todayPrioCount = tasks.filter(t => !t.completedAt && t.isPriority && t.scheduledDate === today).length;
+      for (const task of tasks) {
+        if (task.completedAt || !task.scheduledDate || task.scheduledDate >= today) continue;
+        if (input.action === 'today') {
+          task.scheduledDate = today;
+          if (task.isPriority) {
+            if (todayPrioCount < MAX_DAILY_PRIORITY) todayPrioCount++;
+            else task.isPriority = false;
+          }
+        } else {
+          task.scheduledDate = null;
+          task.isPriority = false;
+        }
+        task.updatedAt = stamp;
+        this.saveDailyTask(task, false);
+      }
+      this.assertLedgerJsonBudget();
+    });
+  }
+
+  createNote(input: CreateFlashNoteInput) {
+    this.transaction(() => {
+      const content = typeof input.content === 'string' ? input.content.trim() : '';
+      if (content.length > 5000) invalid('单条闪念请控制在 5000 字以内。');
+      const now = this.clock();
+      const today = ymd(now);
+      const date = input.date ? fullDate(String(input.date), today) : today;
+      const mediaUrl = input.mediaDataUrl ? this.writeMedia(decodeMedia(input.mediaDataUrl)) : null;
+      if (!content && !mediaUrl) invalid('写一句话或附一张图片再存下吧。');
+      const stamp = now.toISOString();
+      this.saveNote({
+        id: randomUUID(),
+        content,
+        tags: extractNoteTags(content),
+        mediaUrl,
+        pinned: Boolean(input.pinned),
+        date,
+        createdAt: stamp,
+        updatedAt: stamp,
+      });
+    });
+  }
+
+  updateNote(id: string, input: UpdateFlashNoteInput) {
+    this.transaction(() => {
+      const note = this.notes().find(n => n.id === id);
+      if (!note) throw new LedgerError(404, 'NOT_FOUND', '没有这条闪念。');
+      if (input.content !== undefined) {
+        const nextContent = typeof input.content === 'string' ? input.content.trim() : '';
+        if (nextContent.length > 5000) invalid('单条闪念请控制在 5000 字以内。');
+        note.content = nextContent;
+        note.tags = extractNoteTags(nextContent);
+      }
+      if (input.pinned !== undefined) note.pinned = Boolean(input.pinned);
+      if (input.mediaDataUrl !== undefined) {
+        note.mediaUrl = input.mediaDataUrl === null
+          ? null
+          : this.writeMedia(decodeMedia(input.mediaDataUrl), true, [note.mediaUrl]);
+      }
+      if (!note.content && !note.mediaUrl) invalid('闪念内容和配图不能同时为空。');
+      note.updatedAt = this.clock().toISOString();
+      this.saveNote(note);
+    });
+  }
+
+  deleteNote(id: string) {
+    this.transaction(() => {
+      if (!this.db.prepare('DELETE FROM notes WHERE id = ?').run(id).changes) {
+        throw new LedgerError(404, 'NOT_FOUND', '没有这条闪念。');
+      }
+    });
+  }
+
   buildSingleMarkdown(): string {
     return singleMarkdown(this.getState());
   }
 
   exportMarkdownFolder(exportBaseDir: string): MarkdownExportResult {
     const state = this.getState();
-    return writeMarkdownFolder(exportBaseDir, this.clock(), state, referencedMedia(state.items),
+    return writeMarkdownFolder(exportBaseDir, this.clock(), state, referencedMedia(state.items, state.notes),
       filename => this.readMedia(filename).bytes);
   }
 
   exportBackup(): BackupBundle {
     return this.transaction(() => {
       const items = this.items();
+      const dailyTasks = this.dailyTasks();
+      const notes = this.notes();
       const mediaBlobs: BackupBundle['mediaBlobs'] = {};
-      for (const filename of referencedMedia(items)) {
+      for (const filename of referencedMedia(items, notes)) {
         const { mimeType, bytes } = this.readMedia(filename);
         mediaBlobs[filename] = { mimeType, base64: bytes.toString('base64') };
       }
-      const payload = { schemaVersion: 1 as const, exportedAt: this.clock().toISOString(),
-        profile: this.profile(), items, rules: this.rules(), mediaBlobs };
+      const payload = {
+        schemaVersion: 1 as const,
+        exportedAt: this.clock().toISOString(),
+        profile: this.profile(),
+        items,
+        rules: this.rules(),
+        ...(dailyTasks.length > 0 ? { dailyTasks } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
+        mediaBlobs,
+      };
       return { ...payload, bundleHash: sha256(canonicalJson(payload)) };
     }, false);
   }
@@ -577,11 +837,36 @@ export class RemainderStore {
     const { profile, rules, mediaBlobs } = bundle;
     check(isRecord(profile) && timestamp(profile.updatedAt) && timestamp(bundle.exportedAt)
       && Array.isArray(bundle.items) && Array.isArray(rules) && isRecord(mediaBlobs));
+    check(bundle.dailyTasks === undefined || Array.isArray(bundle.dailyTasks));
+    check(bundle.notes === undefined || Array.isArray(bundle.notes));
     // Older v1 bundles signed the exact object without these optional fields.
     const items = bundle.items.map(item => {
       check(isRecord(item));
       return { ...item, emotionTag: item.emotionTag ?? null, confidencePercent: item.confidencePercent ?? null,
         killCriteria: item.killCriteria ?? null, milestones: item.milestones === undefined ? [] : item.milestones };
+    });
+    const dailyTasks: DailyTask[] = (bundle.dailyTasks ?? []).map(t => {
+      check(isRecord(t));
+      return {
+        ...t,
+        scheduledDate: t.scheduledDate ?? null,
+        isPriority: Boolean(t.isPriority),
+        completedAt: t.completedAt ?? null,
+        completedDate: t.completedDate ?? null,
+        focusMinutes: typeof t.focusMinutes === 'number' ? t.focusMinutes : 0,
+        sourceItemId: t.sourceItemId ?? null,
+        sourceNoteId: t.sourceNoteId ?? null,
+      };
+    });
+    const notes: FlashNote[] = (bundle.notes ?? []).map(n => {
+      check(isRecord(n));
+      return {
+        ...n,
+        content: typeof n.content === 'string' ? n.content : '',
+        tags: Array.isArray(n.tags) ? n.tags : [],
+        mediaUrl: n.mediaUrl ?? null,
+        pinned: Boolean(n.pinned),
+      };
     });
     const today = ymd(this.clock());
     const ids = new Set<string>();
@@ -591,8 +876,31 @@ export class RemainderStore {
       uniqueId(rule.id, ids);
     }
     for (const item of items) validateStoredItem(item, today, ids);
+    for (const t of dailyTasks) {
+      uniqueId(t.id, ids);
+      check(nonempty(t.title) && t.title.trim().length <= 200
+        && typeof t.isPriority === 'boolean'
+        && Number.isInteger(t.focusMinutes) && t.focusMinutes >= 0
+        && timestamp(t.createdAt) && timestamp(t.updatedAt)
+        && (t.sourceItemId === null || nonempty(t.sourceItemId))
+        && (t.sourceNoteId === null || nonempty(t.sourceNoteId)));
+      if (t.scheduledDate !== null) fullDate(t.scheduledDate);
+      if (t.completedAt !== null || t.completedDate !== null) {
+        check(timestamp(t.completedAt) && typeof t.completedDate === 'string');
+        fullDate(t.completedDate, today);
+      }
+    }
+    for (const n of notes) {
+      uniqueId(n.id, ids);
+      check(typeof n.content === 'string' && n.content.length <= 5000
+        && (nonempty(n.content) || n.mediaUrl !== null)
+        && Array.isArray(n.tags) && n.tags.every(nonempty)
+        && typeof n.pinned === 'boolean'
+        && timestamp(n.createdAt) && timestamp(n.updatedAt));
+      fullDate(n.date, today);
+    }
     checkSlots(items, profile);
-    const files = referencedMedia(items);
+    const files = referencedMedia(items, notes);
     check(files.size === Object.keys(mediaBlobs).length, '媒体清单不匹配。');
     let totalImportedMediaBytes = 0;
     const media = [...files].map(filename => {
@@ -606,16 +914,12 @@ export class RemainderStore {
     if (totalImportedMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
       throw new LedgerError(413, 'MEDIA_QUOTA_EXCEEDED', '备份中的媒体总容量超出 96 MB 上限。');
     }
-    if (budgetJsonBytes(profile, items, rules) > MAX_LEDGER_JSON_BYTES) {
+    if (budgetJsonBytes(profile, items, rules, dailyTasks, notes) > MAX_LEDGER_JSON_BYTES) {
       throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '备份中的文本总容量超出 16 MB 上限。');
     }
     this.transaction(() => {
       if (expectedStateHash !== undefined) {
-        const liveHash = sha256(canonicalJson({
-          profile: this.profile(),
-          items: this.items(),
-          rules: this.rules(),
-        }));
+        const liveHash = this.computeLiveStateHash();
         if (liveHash !== expectedStateHash) {
           throw new LedgerError(409, 'WRITE_CONFLICT', '预览期间账本（记录、规则或配置）发生了新改动，已阻止恢复以免覆盖。请重新选择备份文件确认影响。');
         }
@@ -653,10 +957,12 @@ export class RemainderStore {
         }
       }
       for (const image of media) this.writeMedia(image, false);
-      this.db.exec('DELETE FROM items; DELETE FROM rules;');
+      this.db.exec('DELETE FROM items; DELETE FROM rules; DELETE FROM daily_tasks; DELETE FROM notes;');
       this.saveProfile(profile, false);
       for (const item of items) this.saveItem(item, false);
       for (const rule of rules) this.saveRule(rule, false);
+      for (const t of dailyTasks) this.saveDailyTask(t, false);
+      for (const n of notes) this.saveNote(n, false);
     });
   }
 
@@ -717,7 +1023,7 @@ function mediaUrls(item: StoredItem) {
   return [item.originMediaUrl, item.presentMediaUrl, ...item.milestones.map(m => m.mediaUrl)];
 }
 
-function referencedMedia(items: StoredItem[]) {
+function referencedMedia(items: StoredItem[], notes: FlashNote[] = []) {
   const files = new Set<string>();
   for (const item of items) {
     for (const url of mediaUrls(item)) {
@@ -725,6 +1031,11 @@ function referencedMedia(items: StoredItem[]) {
       check(typeof url === 'string' && url.startsWith(mediaPrefix) && mediaName.test(url.slice(mediaPrefix.length)));
       files.add(url.slice(mediaPrefix.length));
     }
+  }
+  for (const note of notes) {
+    if (note.mediaUrl === null) continue;
+    check(typeof note.mediaUrl === 'string' && note.mediaUrl.startsWith(mediaPrefix) && mediaName.test(note.mediaUrl.slice(mediaPrefix.length)));
+    files.add(note.mediaUrl.slice(mediaPrefix.length));
   }
   return files;
 }

@@ -2370,3 +2370,172 @@ test('Round 2 Codex review blocking regressions: non-empty memory overwrite, per
   const fallbackResp = (await resp503Box.p) as { body?: string };
   assert.equal(fallbackResp.body, 'fresh-html', 'Upstream 503 must fall back to cached canonical asset');
 });
+
+test('A+B Daily Workbench (Today + Echoes + Wishes): desktop SQLite/HTTP API, browser IndexedDB v2 interop, tag extraction, Top-3 priority cap, rollover, focus timer & book notes', async (t) => {
+  const vm = await import('node:vm');
+
+  // 1. Desktop HTTP server API (fixture clock is 2026-12-25): tasks CRUD, Top-3 priority cap, rollover, notes CRUD with #tags & photo!
+  const now = clock();
+  const fx = await fixture(t);
+
+  // Create a yesterday task on 2026-12-24 (priority)
+  await fx.call('/api/tasks', { title: '昨天没做完的重点', scheduledDate: '2026-12-24', isPriority: true });
+
+  // Create 3 today priorities on 2026-12-25 (short everyday tasks like '拿快递' MUST work without vague-phrase blocking!)
+  for (const title of ['写完周报初稿', '下午三点复诊', '拿快递']) {
+    await fx.call('/api/tasks', { title, isPriority: true });
+  }
+  // 4th incomplete priority on same day MUST return 409 DAILY_PRIORITY_FULL
+  await fx.reject('/api/tasks', { title: '第四件重点', isPriority: true }, 409, 'DAILY_PRIORITY_FULL');
+
+  // Rollover yesterday's priority into today (which already has 3 priorities) -> overflows cleanly to isPriority:false instead of failing!
+  const rolledState = await fx.call('/api/tasks/rollover', { action: 'today' });
+  const rolledTask = rolledState.dailyTasks.find((tk) => tk.title === '昨天没做完的重点')!;
+  assert.equal(rolledTask.scheduledDate, '2026-12-25');
+  assert.equal(rolledTask.isPriority, false, '4th rolled-over task must demote cleanly to non-priority when Top 3 is full');
+
+  // Complete a task & record 25m focus minutes via PATCH /api/tasks/:id
+  const firstTask = rolledState.dailyTasks.find((tk) => tk.title === '写完周报初稿')!;
+  const afterPatch = await fx.call(`/api/tasks/${encodeURIComponent(firstTask.id)}`, { completed: true, addFocusMinutes: 25 }, 'PATCH');
+  const patchedTask = afterPatch.dailyTasks.find((tk) => tk.id === firstTask.id)!;
+  assert.equal(patchedTask.completedDate, '2026-12-25');
+  assert.equal(patchedTask.focusMinutes, 25);
+
+  // Flash Notes: #tag extraction (ignores URL fragment #sec), photo attachment, pin toggle, empty refusal
+  await fx.reject('/api/notes', { content: '   ' }, 422, 'INVALID_INPUT');
+  const afterNote = await fx.call('/api/notes', {
+    content: '今天散步突然想通了一个问题 #灵感 参考 https://example.com/#sec 晚上 #复盘',
+    mediaDataUrl: original,
+  });
+  const createdNote = afterNote.notes[0];
+  assert.deepEqual(createdNote.tags, ['灵感', '复盘']);
+  assert.ok(createdNote.mediaUrl?.startsWith('/api/media/'));
+  const afterPin = await fx.call(`/api/notes/${encodeURIComponent(createdNote.id)}`, { pinned: true }, 'PATCH');
+  assert.equal(afterPin.notes[0].pinned, true);
+
+  // Desktop Markdown export includes daily notes & completed tasks
+  const mdResp = await fx.get('/api/export/ledger.md');
+  const mdText = await mdResp.text();
+  assert.ok(mdText.includes('日常闪念与回声') && mdText.includes('写完周报初稿') && mdText.includes('专注 25 分钟'));
+
+  // 2. Desktop <-> Browser Bidirectional Backup Interop (including dailyTasks, notes, tags & note photo!)
+  const desktopBackup = (await (await fx.get('/api/export/backup.json')).json()) as BackupBundle;
+  assert.equal(desktopBackup.schemaVersion, 1);
+  assert.equal(desktopBackup.dailyTasks?.length, 4);
+  assert.equal(desktopBackup.notes?.length, 1);
+
+  const localStoreCode = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const makeLsCtx = () => {
+    const c: Record<string, unknown> = {
+      console, TextEncoder, Buffer, Uint8Array, Uint32Array, DataView, ArrayBuffer,
+      crypto: globalThis.crypto, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map,
+      String, Number, Boolean, Error, RegExp, Promise,
+    };
+    c.globalThis = c;
+    vm.createContext(c);
+    vm.runInContext(localStoreCode, c);
+    return (c.GaitianLocalStore as { createLocalStore: (o?: Record<string, unknown>) => Record<string, (...a: unknown[]) => Promise<unknown>> });
+  };
+
+  const phoneStore = makeLsCtx().createLocalStore({ clock: () => now });
+  const preview = (await phoneStore.previewBackupImport(desktopBackup)) as Record<string, number>;
+  assert.equal(preview.incomingTaskCount, 4);
+  assert.equal(preview.incomingNoteCount, 1);
+  const importedOnPhone = (await phoneStore.importBackup(desktopBackup)) as LedgerStateResponse;
+  assert.equal(importedOnPhone.dailyTasks.length, 4);
+  assert.equal(importedOnPhone.notes.length, 1);
+  assert.deepEqual([...importedOnPhone.notes[0].tags], ['灵感', '复盘']);
+  assert.ok(importedOnPhone.notes[0].mediaUrl?.startsWith('data:image/png;base64,'));
+
+  // Add another photo note & inbox task on phone, then export -> import into fresh desktop SQLite store!
+  await phoneStore.handleApi('/api/notes', { method: 'POST', body: { content: '手机上记一条 #随手记', mediaDataUrl: progress } });
+  await phoneStore.handleApi('/api/tasks', { method: 'POST', body: { title: '买牛奶', scheduledDate: null, isPriority: false } });
+  const phoneBackup = JSON.parse(JSON.stringify(await phoneStore.exportBackup())) as BackupBundle;
+  assert.equal(phoneBackup.notes?.length, 2);
+  assert.equal(phoneBackup.dailyTasks?.length, 5);
+
+  // Offline HTML capsule & Markdown in browser include daily flash notes with deduplicated photo assets!
+  const capsuleHtml = String(await phoneStore.exportCapsuleHtml());
+  assert.ok(capsuleHtml.includes('data-stage="notes"') && capsuleHtml.includes('手机上记一条 #随手记'));
+  const phoneMd = String(await phoneStore.exportSingleMarkdown());
+  assert.ok(phoneMd.includes('日常闪念与回声') && phoneMd.includes('写完周报初稿'));
+
+  const freshDesktopDir = tempDir(t);
+  const freshDesktop = new RemainderStore(freshDesktopDir, () => now);
+  try {
+    freshDesktop.importBackup(phoneBackup);
+    const restored = freshDesktop.getState();
+    assert.equal(restored.notes.length, 2);
+    assert.equal(restored.dailyTasks.length, 5);
+    assert.equal(restored.dailyTasks.find((tk) => tk.title === '买牛奶')?.scheduledDate, null);
+    assert.equal(restored.dailyTasks.find((tk) => tk.title === '写完周报初稿')?.focusMinutes, 25);
+  } finally {
+    freshDesktop.close();
+  }
+
+  // 3. Frontend app.js A+B behavioral checks: default route === 'today', safe #tag rendering, + 存为待办 strips prefix, Daily Task Focus Timer persists minutes!
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  const els = new Map<string, Record<string, unknown>>();
+  const evMap = new Map<string, Array<(e: unknown) => unknown>>();
+  const getEl = (id: string) => {
+    if (!els.has(id)) {
+      const classes = new Set<string>(['focus-timer-modal', 'photo-lightbox-modal', 'receipt-modal', 'tail-end-modal', 'diptych-preview-modal', 'detail-drawer-backdrop'].includes(id) ? ['hidden'] : []);
+      els.set(id, {
+        id, value: '', textContent: '', innerHTML: '', style: {}, dataset: {},
+        classList: {
+          add(c: string) { classes.add(c); },
+          remove(c: string) { classes.delete(c); },
+          toggle(c: string, f?: boolean) { if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); } else if (f) classes.add(c); else classes.delete(c); },
+          contains(c: string) { return classes.has(c); },
+        },
+        setAttribute() {}, removeAttribute() {}, focus() {}, select() {}, scrollIntoView() {},
+        addEventListener(ev: string, fn: (e: unknown) => unknown) {
+          const k = `${id}:${ev}`;
+          if (!evMap.has(k)) evMap.set(k, []);
+          evMap.get(k)!.push(fn);
+        },
+      });
+    }
+    return els.get(id)!;
+  };
+  const apiCalls: Array<{ path: string; method: string; body: Record<string, unknown> }> = [];
+  const appCtx: Record<string, unknown> = {
+    window: { location: { protocol: 'http:', hostname: '127.0.0.1', search: '', hash: '' }, addEventListener() {}, scrollTo() {}, history: { state: null, pushState() {}, back() {} } },
+    document: { body: getEl('body'), getElementById: getEl, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: async (url: string, opts?: { method?: string; body?: string }) => {
+      const body = opts?.body ? JSON.parse(opts.body) : {};
+      apiCalls.push({ path: url, method: opts?.method || 'GET', body });
+      return {
+        ok: true, status: 200, headers: { get: () => 'application/json' },
+        json: async () => ({ serverToday: '2026-12-27', items: [], rules: [], dailyTasks: [], notes: [], profile: desktopBackup.profile, computation: { totalOpusSlots: 3, occupiedSlots: 0, freeSlots: 3 } }),
+      };
+    },
+    TextEncoder,
+    requestAnimationFrame: (cb: () => void) => { cb(); return 0; },
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(appCtx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), appCtx);
+  vm.runInContext('bindEvents()', appCtx);
+
+  assert.equal(vm.runInContext('currentRoute', appCtx), 'today', 'Default route must be high-frequency Today workbench');
+  const renderedTags = String(vm.runInContext(`renderNoteContentWithTags('完成 <script> #复盘 https://a.com/#x')`, appCtx));
+  assert.ok(renderedTags.includes('data-jump-tag="复盘"') && renderedTags.includes('&lt;script&gt;') && !renderedTags.includes('data-jump-tag="x"'));
+
+  // Clicking #btn-flash-as-task strips "[] " prefix and creates Today Priority task
+  vm.runInContext(`appState = { serverToday: '2026-12-27', items: [], dailyTasks: [], notes: [] };`, appCtx);
+  getEl('flash-note-input').value = '[] 买两盒牛奶\n第二行备注';
+  for (const fn of evMap.get('btn-flash-as-task:click') || []) await fn({});
+  assert.equal(apiCalls[0].path, '/api/tasks');
+  assert.equal(apiCalls[0].body.title, '买两盒牛奶');
+  assert.equal(apiCalls[0].body.isPriority, true);
+
+  // Daily Task Focus Timer completion persists addFocusMinutes + completed: true!
+  vm.runInContext(`openDailyTaskFocusTimer({ id: 'tk-focus-1', title: '写设计稿', focusMinutes: 10 }, 25, false); focusTimer.remainingSec = 10 * 60;`, appCtx);
+  for (const fn of evMap.get('btn-focus-done:click') || []) await fn({});
+  const focusCall = apiCalls.find((c) => c.path === '/api/tasks/tk-focus-1');
+  assert.ok(focusCall, 'Completing Daily Task focus timer must PATCH /api/tasks/:id');
+  assert.equal(focusCall!.body.completed, true);
+  assert.equal(focusCall!.body.addFocusMinutes, 15);
+});

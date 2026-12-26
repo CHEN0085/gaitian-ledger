@@ -8,12 +8,15 @@
   'use strict';
 
   const DB_NAME = 'gaitian_ledger_db_v1';
-  const DB_VERSION = 1;
+  const DB_VERSION = 2;
   const STORE_META = 'meta';
   const STORE_ITEMS = 'items';
   const STORE_RULES = 'rules';
   const STORE_MEDIA = 'media';
+  const STORE_TASKS = 'daily_tasks';
+  const STORE_NOTES = 'notes';
   const FALLBACK_KEY = 'gaitian_ledger_fallback_v1';
+  const MAX_DAILY_PRIORITY = 3;
 
   const MEDIA_PREFIX = '/api/media/';
   const MEDIA_FILENAME_RE = /^([a-f0-9]{64})\.(png|jpg|webp|gif|svg)$/;
@@ -323,7 +326,20 @@
     return typeof value === 'string' && value.trim().length > 0;
   }
 
-  function collectReferencedMediaFilenames(items) {
+  function extractNoteTags(content) {
+    const seen = new Set();
+    const re = /(?:^|[\s(（[【「])#([^\s#.,!?;:，。！？；：、()（）【】[\]「」"'<>\/]{1,24})/g;
+    for (const match of String(content || '').matchAll(re)) {
+      const tag = match[1].trim();
+      if (tag && !seen.has(tag)) {
+        seen.add(tag);
+        if (seen.size >= 12) break;
+      }
+    }
+    return Array.from(seen);
+  }
+
+  function collectReferencedMediaFilenames(items, notes = []) {
     const files = new Set();
     for (const item of items) {
       const urls = [item.originMediaUrl, item.presentMediaUrl, ...(item.milestones || []).map((m) => m.mediaUrl)];
@@ -339,10 +355,22 @@
         files.add(name);
       }
     }
+    for (const note of notes || []) {
+      const u = note.mediaUrl;
+      if (u == null) continue;
+      if (typeof u !== 'string' || !u.startsWith(MEDIA_PREFIX)) {
+        throw makeError('备份中的闪念图片引用格式无效。', 422, 'INVALID_BACKUP');
+      }
+      const name = u.slice(MEDIA_PREFIX.length);
+      if (!MEDIA_FILENAME_RE.test(name)) {
+        throw makeError('备份中的闪念图片指纹文件名无效。', 422, 'INVALID_BACKUP');
+      }
+      files.add(name);
+    }
     return files;
   }
 
-  function budgetJsonBytes(profile, items, rules) {
+  function budgetJsonBytes(profile, items, rules, dailyTasks = [], notes = []) {
     // Matches desktop src/db.ts budgetJsonBytes exactly: excludes _seq and null/empty v1 optional fields
     const compactItems = (items || []).map((item) => {
       const copy = { ...item };
@@ -353,7 +381,20 @@
       if (Array.isArray(copy.milestones) && copy.milestones.length === 0) delete copy.milestones;
       return copy;
     });
-    return utf8ByteLength(JSON.stringify({ profile, items: compactItems, rules }));
+    const cleanTasks = (dailyTasks || []).map((t) => {
+      const c = { ...t };
+      delete c._seq;
+      return c;
+    });
+    const cleanNotes = (notes || []).map((n) => {
+      const c = { ...n };
+      delete c._seq;
+      return c;
+    });
+    const payload = { profile, items: compactItems, rules };
+    if (cleanTasks.length > 0) payload.dailyTasks = cleanTasks;
+    if (cleanNotes.length > 0) payload.notes = cleanNotes;
+    return utf8ByteLength(JSON.stringify(payload));
   }
 
   function assertLedgerBudgets(snapshot) {
@@ -363,6 +404,11 @@
       const urls = [it.originMediaUrl, it.presentMediaUrl, ...(it.milestones || []).map((m) => m.mediaUrl)];
       for (const u of urls) {
         if (typeof u === 'string' && u.startsWith(MEDIA_PREFIX)) used.add(u.slice(MEDIA_PREFIX.length));
+      }
+    }
+    for (const n of snapshot.notes || []) {
+      if (typeof n.mediaUrl === 'string' && n.mediaUrl.startsWith(MEDIA_PREFIX)) {
+        used.add(n.mediaUrl.slice(MEDIA_PREFIX.length));
       }
     }
     let totalMediaBytes = 0;
@@ -376,7 +422,9 @@
     const textBytes = budgetJsonBytes(
       snapshot.meta?.profile || DEFAULT_QUOTA_PROFILE,
       snapshot.items || [],
-      snapshot.rules || []
+      snapshot.rules || [],
+      snapshot.dailyTasks || [],
+      snapshot.notes || []
     );
     if (textBytes > MAX_LEDGER_JSON_BYTES) {
       throw makeError('账本文本总容量超出 16 MB 上限，请精简超长文本。', 413, 'LEDGER_QUOTA_EXCEEDED');
@@ -388,7 +436,14 @@
   // Strict Persistence Adapter (IndexedDB primary — NEVER silently degrades!)
   // --------------------------------------------------------------------------
   function createPersistence() {
-    let memData = { meta: { seeded: false, rev: 0, profile: null, lastBackupAt: null }, items: [], rules: [], media: {} };
+    let memData = {
+      meta: { seeded: false, rev: 0, profile: null, lastBackupAt: null },
+      items: [],
+      rules: [],
+      dailyTasks: [],
+      notes: [],
+      media: {},
+    };
     let dbPromise = null;
 
     function hasIdb() {
@@ -410,8 +465,17 @@
               if (!db.objectStoreNames.contains(STORE_ITEMS)) db.createObjectStore(STORE_ITEMS, { keyPath: 'id' });
               if (!db.objectStoreNames.contains(STORE_RULES)) db.createObjectStore(STORE_RULES, { keyPath: 'id' });
               if (!db.objectStoreNames.contains(STORE_MEDIA)) db.createObjectStore(STORE_MEDIA, { keyPath: 'filename' });
+              if (!db.objectStoreNames.contains(STORE_TASKS)) db.createObjectStore(STORE_TASKS, { keyPath: 'id' });
+              if (!db.objectStoreNames.contains(STORE_NOTES)) db.createObjectStore(STORE_NOTES, { keyPath: 'id' });
             };
-            req.onsuccess = () => resolve(req.result);
+            req.onsuccess = () => {
+              const db = req.result;
+              db.onversionchange = () => {
+                db.close();
+                dbPromise = null;
+              };
+              resolve(db);
+            };
             req.onerror = () => {
               dbPromise = null;
               reject(req.error || new Error('IndexedDB open failed'));
@@ -453,6 +517,8 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           parsed.meta = { seeded: false, rev: 0, profile: null, lastBackupAt: null, ...(parsed.meta || {}) };
+          parsed.dailyTasks = Array.isArray(parsed.dailyTasks) ? parsed.dailyTasks : [];
+          parsed.notes = Array.isArray(parsed.notes) ? parsed.notes : [];
           return parsed;
         }
       } else if (typeof window !== 'undefined' && !hasIdb()) {
@@ -489,7 +555,7 @@
       try {
         const db = await openDb();
         return await new Promise((resolve, reject) => {
-          const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA], 'readonly');
+          const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA, STORE_TASKS, STORE_NOTES], 'readonly');
           const metaStore = tx.objectStore(STORE_META);
           const seededReq = metaStore.get('seeded');
           const profileReq = metaStore.get('profile');
@@ -498,6 +564,8 @@
           const itemsReq = tx.objectStore(STORE_ITEMS).getAll();
           const rulesReq = tx.objectStore(STORE_RULES).getAll();
           const mediaReq = tx.objectStore(STORE_MEDIA).getAll();
+          const tasksReq = tx.objectStore(STORE_TASKS).getAll();
+          const notesReq = tx.objectStore(STORE_NOTES).getAll();
           tx.oncomplete = () => {
             const media = {};
             for (const m of mediaReq.result || []) media[m.filename] = m;
@@ -510,6 +578,8 @@
               },
               items: (itemsReq.result || []).sort((a, b) => (a._seq || 0) - (b._seq || 0)),
               rules: rulesReq.result || [],
+              dailyTasks: (tasksReq.result || []).sort((a, b) => (a._seq || 0) - (b._seq || 0)),
+              notes: (notesReq.result || []).sort((a, b) => (a._seq || 0) - (b._seq || 0)),
               media,
             });
           };
@@ -522,7 +592,21 @@
     }
 
     // Atomic commit with revision conflict detection + incremental writes where possible
-    async function commit(snapshot, { expectedRev = null, fullReplace = false, upsertItems = null, deleteItemIds = null, upsertMedia = null, deleteMediaNames = null } = {}) {
+    async function commit(
+      snapshot,
+      {
+        expectedRev = null,
+        fullReplace = false,
+        upsertItems = null,
+        deleteItemIds = null,
+        upsertTasks = null,
+        deleteTaskIds = null,
+        upsertNotes = null,
+        deleteNoteIds = null,
+        upsertMedia = null,
+        deleteMediaNames = null,
+      } = {}
+    ) {
       const nextRev = Number(snapshot.meta.rev || 0) + 1;
       snapshot.meta.rev = nextRev;
 
@@ -538,7 +622,7 @@
       try {
         const db = await openDb();
         await new Promise((resolve, reject) => {
-          const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA], 'readwrite');
+          const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA, STORE_TASKS, STORE_NOTES], 'readwrite');
           let rejected = false;
           const fail = (err) => {
             if (rejected) return;
@@ -566,27 +650,32 @@
               const itemStore = tx.objectStore(STORE_ITEMS);
               const ruleStore = tx.objectStore(STORE_RULES);
               const mediaStore = tx.objectStore(STORE_MEDIA);
+              const taskStore = tx.objectStore(STORE_TASKS);
+              const noteStore = tx.objectStore(STORE_NOTES);
 
-              if (fullReplace || (!upsertItems && !deleteItemIds && !upsertMedia && !deleteMediaNames)) {
+              const hasIncremental = Boolean(
+                upsertItems || deleteItemIds || upsertTasks || deleteTaskIds || upsertNotes || deleteNoteIds || upsertMedia || deleteMediaNames
+              );
+              if (fullReplace || !hasIncremental) {
                 itemStore.clear();
-                snapshot.items.forEach((it, idx) => itemStore.put({ ...it, _seq: it._seq || idx + 1 }));
+                (snapshot.items || []).forEach((it, idx) => itemStore.put({ ...it, _seq: it._seq || idx + 1 }));
                 ruleStore.clear();
-                snapshot.rules.forEach((r) => ruleStore.put(r));
+                (snapshot.rules || []).forEach((r) => ruleStore.put(r));
+                taskStore.clear();
+                (snapshot.dailyTasks || []).forEach((t, idx) => taskStore.put({ ...t, _seq: t._seq || idx + 1 }));
+                noteStore.clear();
+                (snapshot.notes || []).forEach((n, idx) => noteStore.put({ ...n, _seq: n._seq || idx + 1 }));
                 mediaStore.clear();
                 Object.values(snapshot.media || {}).forEach((m) => mediaStore.put(m));
               } else {
-                if (Array.isArray(upsertItems)) {
-                  for (const it of upsertItems) itemStore.put(it);
-                }
-                if (Array.isArray(deleteItemIds)) {
-                  for (const id of deleteItemIds) itemStore.delete(id);
-                }
-                if (Array.isArray(upsertMedia)) {
-                  for (const m of upsertMedia) mediaStore.put(m);
-                }
-                if (Array.isArray(deleteMediaNames)) {
-                  for (const name of deleteMediaNames) mediaStore.delete(name);
-                }
+                if (Array.isArray(upsertItems)) for (const it of upsertItems) itemStore.put(it);
+                if (Array.isArray(deleteItemIds)) for (const id of deleteItemIds) itemStore.delete(id);
+                if (Array.isArray(upsertTasks)) for (const t of upsertTasks) taskStore.put(t);
+                if (Array.isArray(deleteTaskIds)) for (const id of deleteTaskIds) taskStore.delete(id);
+                if (Array.isArray(upsertNotes)) for (const n of upsertNotes) noteStore.put(n);
+                if (Array.isArray(deleteNoteIds)) for (const id of deleteNoteIds) noteStore.delete(id);
+                if (Array.isArray(upsertMedia)) for (const m of upsertMedia) mediaStore.put(m);
+                if (Array.isArray(deleteMediaNames)) for (const name of deleteMediaNames) mediaStore.delete(name);
               }
             } catch (innerErr) {
               fail(innerErr);
@@ -638,6 +727,8 @@
 
     async function ensureSeededInternal() {
       const data = await persistence.readAll();
+      if (!Array.isArray(data.dailyTasks)) data.dailyTasks = [];
+      if (!Array.isArray(data.notes)) data.notes = [];
       if (data.meta && data.meta.seeded && data.meta.profile) return data;
 
       const expectedRev = Number(data.meta?.rev || 0);
@@ -765,6 +856,8 @@
         },
         items: [samplePending, sampleInProgress, sampleCompleted],
         rules: [],
+        dailyTasks: [],
+        notes: [],
         media,
       };
       await commitSafe(seededSnapshot, { expectedRev, fullReplace: true });
@@ -807,12 +900,37 @@
       });
       const occupied = items.filter((i) => i.status === 'slotted').length;
       const profile = snapshot.meta.profile || { ...DEFAULT_QUOTA_PROFILE, updatedAt: clock().toISOString() };
+      const dailyTasks = (snapshot.dailyTasks || []).map((t) => {
+        const clean = stripInternalFields(t);
+        return {
+          ...clean,
+          scheduledDate: clean.scheduledDate ?? null,
+          isPriority: Boolean(clean.isPriority),
+          completedAt: clean.completedAt ?? null,
+          completedDate: clean.completedDate ?? null,
+          focusMinutes: Number.isInteger(clean.focusMinutes) && clean.focusMinutes >= 0 ? clean.focusMinutes : 0,
+          sourceItemId: clean.sourceItemId ?? null,
+          sourceNoteId: clean.sourceNoteId ?? null,
+        };
+      });
+      const notes = (snapshot.notes || []).map((n) => {
+        const clean = stripInternalFields(n);
+        return {
+          ...clean,
+          content: typeof clean.content === 'string' ? clean.content : '',
+          tags: Array.isArray(clean.tags) ? clean.tags : [],
+          mediaUrl: resolveMediaUrl(clean.mediaUrl, mediaMap),
+          pinned: Boolean(clean.pinned),
+        };
+      });
       return {
         serverToday: today,
         profile,
         computation: computeQuota(profile, occupied),
         items,
         rules: snapshot.rules || [],
+        dailyTasks,
+        notes,
       };
     }
 
@@ -821,10 +939,13 @@
       const collect = (ref) => {
         if (typeof ref === 'string' && ref.startsWith(MEDIA_PREFIX)) used.add(ref.slice(MEDIA_PREFIX.length));
       };
-      for (const it of snapshot.items) {
+      for (const it of snapshot.items || []) {
         collect(it.originMediaUrl);
         collect(it.presentMediaUrl);
         for (const m of it.milestones || []) collect(m.mediaUrl);
+      }
+      for (const n of snapshot.notes || []) {
+        collect(n.mediaUrl);
       }
       const removed = [];
       for (const name of Object.keys(snapshot.media || {})) {
@@ -1416,7 +1537,94 @@
         throw makeError('备份中的席位编号重复或超出余生额度上限，已拒绝恢复。', 409, 'SLOT_CONFLICT');
       }
 
-      const referencedFiles = collectReferencedMediaFilenames(nextItems);
+      if (bundle.dailyTasks !== undefined && !Array.isArray(bundle.dailyTasks)) {
+        throw makeError('备份中的今日任务字段格式错误。', 422, 'INVALID_BACKUP');
+      }
+      if (bundle.notes !== undefined && !Array.isArray(bundle.notes)) {
+        throw makeError('备份中的闪念字段格式错误。', 422, 'INVALID_BACKUP');
+      }
+
+      const nextTasks = [];
+      for (let idx = 0; idx < (bundle.dailyTasks || []).length; idx++) {
+        const t = bundle.dailyTasks[idx];
+        if (
+          !t ||
+          typeof t !== 'object' ||
+          typeof t.id !== 'string' ||
+          !ID_RE.test(t.id) ||
+          seenIds.has(t.id) ||
+          !isNonEmptyString(t.title) ||
+          t.title.trim().length > 200 ||
+          typeof t.isPriority !== 'boolean' ||
+          !Number.isInteger(t.focusMinutes ?? 0) ||
+          (t.focusMinutes ?? 0) < 0 ||
+          !isIsoTimestamp(t.createdAt) ||
+          !isIsoTimestamp(t.updatedAt) ||
+          (t.sourceItemId != null && !isNonEmptyString(t.sourceItemId)) ||
+          (t.sourceNoteId != null && !isNonEmptyString(t.sourceNoteId))
+        ) {
+          throw makeError('备份中的今日任务格式无效。', 422, 'INVALID_BACKUP');
+        }
+        if (t.scheduledDate != null) validateFullDate(t.scheduledDate);
+        if (t.completedAt != null || t.completedDate != null) {
+          if (!isIsoTimestamp(t.completedAt) || typeof t.completedDate !== 'string') {
+            throw makeError('备份中的今日任务完成时间无效。', 422, 'INVALID_BACKUP');
+          }
+          validateFullDate(t.completedDate, today);
+        }
+        seenIds.add(t.id);
+        nextTasks.push({
+          _seq: idx + 1,
+          id: t.id,
+          title: t.title.trim(),
+          scheduledDate: t.scheduledDate ?? null,
+          isPriority: Boolean(t.isPriority),
+          completedAt: t.completedAt ?? null,
+          completedDate: t.completedDate ?? null,
+          focusMinutes: t.focusMinutes ?? 0,
+          sourceItemId: t.sourceItemId ?? null,
+          sourceNoteId: t.sourceNoteId ?? null,
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt,
+        });
+      }
+
+      const nextNotes = [];
+      for (let idx = 0; idx < (bundle.notes || []).length; idx++) {
+        const n = bundle.notes[idx];
+        if (
+          !n ||
+          typeof n !== 'object' ||
+          typeof n.id !== 'string' ||
+          !ID_RE.test(n.id) ||
+          seenIds.has(n.id) ||
+          typeof n.content !== 'string' ||
+          n.content.length > 5000 ||
+          (!isNonEmptyString(n.content) && n.mediaUrl == null) ||
+          !Array.isArray(n.tags) ||
+          !n.tags.every(isNonEmptyString) ||
+          typeof n.pinned !== 'boolean' ||
+          !isIsoTimestamp(n.createdAt) ||
+          !isIsoTimestamp(n.updatedAt)
+        ) {
+          throw makeError('备份中的闪念记录格式无效。', 422, 'INVALID_BACKUP');
+        }
+        validateFullDate(n.date, today);
+        seenIds.add(n.id);
+        nextNotes.push({
+          _seq: idx + 1,
+          id: n.id,
+          content: n.content,
+          tags: [...n.tags],
+          mediaUrl: n.mediaUrl ?? null,
+          pinned: Boolean(n.pinned),
+          date: n.date,
+          createdAt: n.createdAt,
+          updatedAt: n.updatedAt,
+        });
+      }
+
+      const referencedFiles = collectReferencedMediaFilenames(nextItems, nextNotes);
       const blobKeys = Object.keys(bundle.mediaBlobs);
       if (referencedFiles.size !== blobKeys.length) {
         throw makeError('备份中的照片清单与记录引用数量不一致，可能缺图或损坏。', 422, 'INVALID_BACKUP');
@@ -1441,12 +1649,12 @@
       if (totalMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
         throw makeError('备份中的照片总容量超出 96 MB 上限。', 413, 'MEDIA_QUOTA_EXCEEDED');
       }
-      const textBytes = budgetJsonBytes(bundle.profile, nextItems, bundle.rules);
+      const textBytes = budgetJsonBytes(bundle.profile, nextItems, bundle.rules, nextTasks, nextNotes);
       if (textBytes > MAX_LEDGER_JSON_BYTES) {
         throw makeError('备份中的文本总容量超出 16 MB 上限。', 413, 'LEDGER_QUOTA_EXCEEDED');
       }
 
-      return { nextItems, nextMedia, totalMediaBytes, profile: bundle.profile, rules: bundle.rules };
+      return { nextItems, nextTasks, nextNotes, nextMedia, totalMediaBytes, profile: bundle.profile, rules: bundle.rules };
     }
 
     function analyzeBackupDiff(existingItems, incomingItems) {
@@ -1547,6 +1755,8 @@
         ok: true,
         expectedRev: Number(current.meta.rev || 0),
         incomingCount: validated.nextItems.length,
+        incomingTaskCount: validated.nextTasks.length,
+        incomingNoteCount: validated.nextNotes.length,
         addedCount: diff.addedCount,
         updatedCount: diff.updatedCount,
         removedCount: diff.removedCount,
@@ -1629,6 +1839,34 @@
           });
         }
 
+        const cleanTasks = (snap.dailyTasks || []).map((t) => ({
+          id: t.id,
+          title: t.title,
+          scheduledDate: t.scheduledDate ?? null,
+          isPriority: Boolean(t.isPriority),
+          completedAt: t.completedAt ?? null,
+          completedDate: t.completedDate ?? null,
+          focusMinutes: Number.isInteger(t.focusMinutes) && t.focusMinutes >= 0 ? t.focusMinutes : 0,
+          sourceItemId: t.sourceItemId ?? null,
+          sourceNoteId: t.sourceNoteId ?? null,
+          createdAt: t.createdAt,
+          updatedAt: t.updatedAt,
+        }));
+
+        const cleanNotes = [];
+        for (const n of snap.notes || []) {
+          cleanNotes.push({
+            id: n.id,
+            content: typeof n.content === 'string' ? n.content : '',
+            tags: Array.isArray(n.tags) ? n.tags : [],
+            mediaUrl: await normalizeMediaRef(n.mediaUrl),
+            pinned: Boolean(n.pinned),
+            date: n.date,
+            createdAt: n.createdAt,
+            updatedAt: n.updatedAt,
+          });
+        }
+
         const exportedAt = clock().toISOString();
         const payload = {
           schemaVersion: 1,
@@ -1636,6 +1874,8 @@
           profile: snap.meta.profile || { ...DEFAULT_QUOTA_PROFILE, updatedAt: exportedAt },
           items: cleanItems,
           rules: Array.isArray(snap.rules) ? snap.rules : [],
+          ...(cleanTasks.length > 0 ? { dailyTasks: cleanTasks } : {}),
+          ...(cleanNotes.length > 0 ? { notes: cleanNotes } : {}),
           mediaBlobs,
         };
         const bundleHash = await sha256Hex(canonicalJson(payload));
@@ -1675,6 +1915,8 @@
           },
           items: validated.nextItems,
           rules: validated.rules,
+          dailyTasks: validated.nextTasks,
+          notes: validated.nextNotes,
           media: validated.nextMedia,
         };
         computeUnusedMediaNames(nextSnap);
@@ -1682,6 +1924,239 @@
         const nextState = buildStateResponse(nextSnap);
         await commitSafe(nextSnap, { expectedRev, fullReplace: true });
         return nextState;
+      });
+    }
+
+    async function createTask(input) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const title = String(input?.title || '').trim();
+        if (!title) throw makeError('请填写待办内容。', 422, 'INVALID_INPUT');
+        if (title.length > 200) throw makeError('待办内容请控制在 200 字以内。', 422, 'INVALID_INPUT');
+        const now = clock();
+        const today = formatLocalYmd(now);
+        const scheduledDate =
+          input.scheduledDate === undefined
+            ? today
+            : input.scheduledDate === null || input.scheduledDate === ''
+              ? null
+              : validateFullDate(String(input.scheduledDate));
+        const isPriority = Boolean(input.isPriority && scheduledDate !== null);
+        if (isPriority) {
+          const openPriorities = (snap.dailyTasks || []).filter(
+            (t) => !t.completedAt && t.isPriority && t.scheduledDate === scheduledDate
+          );
+          if (openPriorities.length >= MAX_DAILY_PRIORITY) {
+            throw makeError('今天最重要的事最多放 3 件，先完成或移出 1 件吧。', 409, 'DAILY_PRIORITY_FULL');
+          }
+        }
+        const stamp = now.toISOString();
+        const task = {
+          _seq: nextSeq(snap.dailyTasks || []),
+          id: randomId(),
+          title,
+          scheduledDate,
+          isPriority,
+          completedAt: null,
+          completedDate: null,
+          focusMinutes: 0,
+          sourceItemId: typeof input.sourceItemId === 'string' && input.sourceItemId.trim() ? input.sourceItemId.trim() : null,
+          sourceNoteId: typeof input.sourceNoteId === 'string' && input.sourceNoteId.trim() ? input.sourceNoteId.trim() : null,
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
+        snap.dailyTasks.push(task);
+        assertLedgerBudgets(snap);
+        await commitSafe(snap, { expectedRev, upsertTasks: [task] });
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function updateTask(id, input) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const task = (snap.dailyTasks || []).find((t) => t.id === id);
+        if (!task) throw makeError('没有这条待办。', 404, 'NOT_FOUND');
+        const now = clock();
+        const today = formatLocalYmd(now);
+        if (input.title !== undefined) {
+          const nextTitle = String(input.title || '').trim();
+          if (!nextTitle) throw makeError('请填写待办内容。', 422, 'INVALID_INPUT');
+          if (nextTitle.length > 200) throw makeError('待办内容请控制在 200 字以内。', 422, 'INVALID_INPUT');
+          task.title = nextTitle;
+        }
+        if (input.scheduledDate !== undefined) {
+          task.scheduledDate =
+            input.scheduledDate === null || input.scheduledDate === '' ? null : validateFullDate(String(input.scheduledDate));
+          if (task.scheduledDate === null) task.isPriority = false;
+        }
+        if (input.completed !== undefined) {
+          if (input.completed) {
+            task.completedAt = task.completedAt || now.toISOString();
+            task.completedDate = task.completedDate || today;
+          } else {
+            task.completedAt = null;
+            task.completedDate = null;
+          }
+        }
+        if (input.isPriority !== undefined) {
+          const nextPrio = Boolean(input.isPriority);
+          if (nextPrio && !task.scheduledDate) task.scheduledDate = today;
+          if (nextPrio && !task.completedAt) {
+            const openPriorities = (snap.dailyTasks || []).filter(
+              (t) => t.id !== id && !t.completedAt && t.isPriority && t.scheduledDate === task.scheduledDate
+            );
+            if (openPriorities.length >= MAX_DAILY_PRIORITY) {
+              throw makeError('今天最重要的事最多放 3 件，先完成或移出 1 件吧。', 409, 'DAILY_PRIORITY_FULL');
+            }
+          }
+          task.isPriority = nextPrio;
+        }
+        if (input.addFocusMinutes !== undefined) {
+          const mins = Number(input.addFocusMinutes);
+          if (!Number.isInteger(mins) || mins < 1 || mins > 240) {
+            throw makeError('专注时长须为 1 到 240 的整数分钟。', 422, 'INVALID_INPUT');
+          }
+          task.focusMinutes = Math.min(99999, (task.focusMinutes || 0) + mins);
+        }
+        task.updatedAt = now.toISOString();
+        assertLedgerBudgets(snap);
+        await commitSafe(snap, { expectedRev, upsertTasks: [task] });
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function deleteTask(id) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const idx = (snap.dailyTasks || []).findIndex((t) => t.id === id);
+        if (idx < 0) throw makeError('没有这条待办。', 404, 'NOT_FOUND');
+        snap.dailyTasks.splice(idx, 1);
+        await commitSafe(snap, { expectedRev, deleteTaskIds: [id] });
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function rolloverTasks(input) {
+      return enqueueMutation(async () => {
+        if (!input || (input.action !== 'today' && input.action !== 'inbox')) {
+          throw makeError('请选择有效的顺延方式。', 422, 'INVALID_INPUT');
+        }
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const now = clock();
+        const today = formatLocalYmd(now);
+        const stamp = now.toISOString();
+        let todayPrioCount = (snap.dailyTasks || []).filter(
+          (t) => !t.completedAt && t.isPriority && t.scheduledDate === today
+        ).length;
+        const touched = [];
+        for (const task of snap.dailyTasks || []) {
+          if (task.completedAt || !task.scheduledDate || task.scheduledDate >= today) continue;
+          if (input.action === 'today') {
+            task.scheduledDate = today;
+            if (task.isPriority) {
+              if (todayPrioCount < MAX_DAILY_PRIORITY) todayPrioCount++;
+              else task.isPriority = false;
+            }
+          } else {
+            task.scheduledDate = null;
+            task.isPriority = false;
+          }
+          task.updatedAt = stamp;
+          touched.push(task);
+        }
+        if (touched.length > 0) {
+          assertLedgerBudgets(snap);
+          await commitSafe(snap, { expectedRev, upsertTasks: touched });
+        }
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function createNote(input) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const content = typeof input?.content === 'string' ? input.content.trim() : '';
+        if (content.length > 5000) throw makeError('单条闪念请控制在 5000 字以内。', 422, 'INVALID_INPUT');
+        const now = clock();
+        const today = formatLocalYmd(now);
+        const date = input?.date ? validateFullDate(String(input.date), today) : today;
+        const upsertMedia = [];
+        let mediaUrl = null;
+        if (input?.mediaDataUrl) {
+          const asset = await decodeDataUrlToAsset(input.mediaDataUrl);
+          snap.media[asset.filename] = asset;
+          upsertMedia.push(asset);
+          mediaUrl = asset.refUrl;
+        }
+        if (!content && !mediaUrl) throw makeError('写一句话或附一张图片再存下吧。', 422, 'INVALID_INPUT');
+        const stamp = now.toISOString();
+        const note = {
+          _seq: nextSeq(snap.notes || []),
+          id: randomId(),
+          content,
+          tags: extractNoteTags(content),
+          mediaUrl,
+          pinned: Boolean(input?.pinned),
+          date,
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
+        snap.notes.push(note);
+        assertLedgerBudgets(snap);
+        await commitSafe(snap, { expectedRev, upsertNotes: [note], upsertMedia });
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function updateNote(id, input) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const note = (snap.notes || []).find((n) => n.id === id);
+        if (!note) throw makeError('没有这条闪念。', 404, 'NOT_FOUND');
+        const upsertMedia = [];
+        if (input.content !== undefined) {
+          const nextContent = typeof input.content === 'string' ? input.content.trim() : '';
+          if (nextContent.length > 5000) throw makeError('单条闪念请控制在 5000 字以内。', 422, 'INVALID_INPUT');
+          note.content = nextContent;
+          note.tags = extractNoteTags(nextContent);
+        }
+        if (input.pinned !== undefined) note.pinned = Boolean(input.pinned);
+        if (input.mediaDataUrl !== undefined) {
+          if (input.mediaDataUrl === null) {
+            note.mediaUrl = null;
+          } else {
+            const asset = await decodeDataUrlToAsset(input.mediaDataUrl);
+            snap.media[asset.filename] = asset;
+            upsertMedia.push(asset);
+            note.mediaUrl = asset.refUrl;
+          }
+        }
+        if (!note.content && !note.mediaUrl) throw makeError('闪念内容和配图不能同时为空。', 422, 'INVALID_INPUT');
+        note.updatedAt = clock().toISOString();
+        const deleteMediaNames = computeUnusedMediaNames(snap);
+        assertLedgerBudgets(snap);
+        await commitSafe(snap, { expectedRev, upsertNotes: [note], upsertMedia, deleteMediaNames });
+        return buildStateResponse(snap);
+      });
+    }
+
+    async function deleteNote(id) {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const idx = (snap.notes || []).findIndex((n) => n.id === id);
+        if (idx < 0) throw makeError('没有这条闪念。', 404, 'NOT_FOUND');
+        snap.notes.splice(idx, 1);
+        const deleteMediaNames = computeUnusedMediaNames(snap);
+        await commitSafe(snap, { expectedRev, deleteNoteIds: [id], deleteMediaNames });
+        return buildStateResponse(snap);
       });
     }
 
@@ -1709,6 +2184,8 @@
         backend: persistence.isIndexedDb() ? 'IndexedDB' : 'localStorage',
         itemCount: snap.items.length,
         personalCount: snap.items.filter((i) => !i.isSample).length,
+        taskCount: (snap.dailyTasks || []).length,
+        noteCount: (snap.notes || []).length,
         mediaCount: mediaValues.length,
         mediaBytes,
         lastBackupAt: snap.meta.lastBackupAt || null,
@@ -1778,14 +2255,32 @@
         return '还没开始';
       };
       const lines = [
-        '# 改天 · 清账本导出',
+        '# 今日台 · 本地记录导出',
         '',
         `- 导出日期：${state.serverToday}`,
-        `- 记录总数：${state.items.length} 条`,
+        `- 改天记录：${state.items.length} 条`,
+        ...((state.notes || []).length > 0 ? [`- 日常闪念：${state.notes.length} 条`] : []),
+        ...((state.dailyTasks || []).length > 0 ? [`- 今日/日常待办：${state.dailyTasks.length} 条`] : []),
         '',
         '---',
         '',
       ];
+      if ((state.notes || []).length > 0) {
+        lines.push('## 日常闪念与回声', '');
+        for (const n of [...state.notes].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))) {
+          const tagStr = n.tags?.length ? ` [${n.tags.map((t) => '#' + t).join(' ')}]` : '';
+          lines.push(`- **${n.date}**${n.pinned ? ' 📌' : ''}${tagStr}：${n.content || '（配图闪念）'}`);
+        }
+        lines.push('', '---', '');
+      }
+      const doneDaily = (state.dailyTasks || []).filter((t) => Boolean(t.completedAt));
+      if (doneDaily.length > 0) {
+        lines.push('## 每日完成成就', '');
+        for (const t of doneDaily) {
+          lines.push(`- [x] **${t.completedDate || state.serverToday}** ${t.title}${t.focusMinutes > 0 ? `（专注 ${t.focusMinutes} 分钟）` : ''}`);
+        }
+        lines.push('', '---', '');
+      }
       state.items.forEach((raw, idx) => {
         const it = softenSampleItem(raw);
         const span = computeFrozenSpan(it, state.serverToday);
@@ -1825,7 +2320,21 @@
         return key;
       };
 
-      const stageCounts = { completed: 0, in_progress: 0, pending: 0, released: 0 };
+      const stageCounts = { completed: 0, in_progress: 0, pending: 0, released: 0, notes: (state.notes || []).length };
+      const noteCards = [...(state.notes || [])]
+        .sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')))
+        .map((n) => {
+          const imgKey = registerAsset(n.mediaUrl);
+          const tagText = (n.tags || []).map((t) => `#${t}`).join(' ');
+          const searchHay = `${n.content} ${tagText} ${n.date}`.toLowerCase();
+          return `
+            <article class="card" data-stage="notes" data-search="${esc(searchHay)}">
+              <div class="meta"><span class="pill is-completed">日常闪念${n.pinned ? ' · 📌' : ''}</span><span>${esc(n.date)}</span></div>
+              ${n.content ? `<p style="white-space:pre-wrap;margin:.25rem 0 .45rem;">${esc(n.content)}</p>` : ''}
+              ${imgKey ? `<div class="photos"><figure><img data-asset="${esc(imgKey)}" alt="闪念配图" /></figure></div>` : ''}
+            </article>`;
+        })
+        .join('\n');
       const cards = state.items
         .map((raw) => {
           const it = softenSampleItem(raw);
@@ -1946,7 +2455,8 @@
     </header>
     <div class="toolbar">
       <div class="pills" role="group" aria-label="按进度筛选">
-        <button type="button" class="fbtn is-active" data-filter="all" aria-pressed="true">全部 (${state.items.length})</button>
+        <button type="button" class="fbtn is-active" data-filter="all" aria-pressed="true">全部 (${state.items.length + stageCounts.notes})</button>
+        ${stageCounts.notes > 0 ? `<button type="button" class="fbtn" data-filter="notes" aria-pressed="false">日常闪念 (${stageCounts.notes})</button>` : ''}
         <button type="button" class="fbtn" data-filter="completed" aria-pressed="false">已做到 (${stageCounts.completed})</button>
         <button type="button" class="fbtn" data-filter="in_progress" aria-pressed="false">进行中 (${stageCounts.in_progress})</button>
         <button type="button" class="fbtn" data-filter="pending" aria-pressed="false">还没开始 (${stageCounts.pending})</button>
@@ -1957,7 +2467,7 @@
         <button type="button" id="capsule-print" class="pbtn">打印 / 存 PDF</button>
       </div>
     </div>
-    <div id="capsule-list">${cards || '<p class="empty">暂无记录。</p>'}</div>
+    <div id="capsule-list">${[noteCards, cards].filter(Boolean).join('\n') || '<p class="empty">暂无记录。</p>'}</div>
     <p id="capsule-empty" class="empty" style="display:none;">当前筛选条件下没有匹配的记录。</p>
   </main>
   <script type="application/json" id="capsule-assets">${assetsPayload}</script>
@@ -2017,9 +2527,26 @@
 
       if (method === 'GET' && path === '/api/state') return getState();
       if (method === 'POST' && path === '/api/items') return createItem(body);
+      if (method === 'POST' && path === '/api/tasks') return createTask(body);
+      if (method === 'POST' && path === '/api/tasks/rollover') return rolloverTasks(body);
+      if (method === 'POST' && path === '/api/notes') return createNote(body);
       if (method === 'DELETE' && path === '/api/samples') return deleteSamples();
       if (method === 'POST' && path === '/api/import/backup') {
         return importBackup(body, { expectedRev: options.expectedRev });
+      }
+
+      const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(path);
+      if (taskMatch) {
+        const id = decodeURIComponent(taskMatch[1]);
+        if (method === 'PATCH') return updateTask(id, body);
+        if (method === 'DELETE') return deleteTask(id);
+      }
+
+      const noteMatch = /^\/api\/notes\/([^/]+)$/.exec(path);
+      if (noteMatch) {
+        const id = decodeURIComponent(noteMatch[1]);
+        if (method === 'PATCH') return updateNote(id, body);
+        if (method === 'DELETE') return deleteNote(id);
       }
 
       const itemMatch = /^\/api\/items\/([^/]+)$/.exec(path);

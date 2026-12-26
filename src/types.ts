@@ -53,6 +53,64 @@ export interface MilestoneEntry {
   createdAt: string;
 }
 
+export interface DailyTask {
+  id: string;
+  title: string;
+  scheduledDate: string | null;
+  isPriority: boolean;
+  completedAt: string | null;
+  completedDate: string | null;
+  focusMinutes: number;
+  sourceItemId: string | null;
+  sourceNoteId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FlashNote {
+  id: string;
+  content: string;
+  tags: string[];
+  mediaUrl: string | null;
+  pinned: boolean;
+  date: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateDailyTaskInput {
+  title: string;
+  scheduledDate?: string | null;
+  isPriority?: boolean;
+  sourceItemId?: string | null;
+  sourceNoteId?: string | null;
+}
+
+export interface UpdateDailyTaskInput {
+  title?: string;
+  scheduledDate?: string | null;
+  isPriority?: boolean;
+  completed?: boolean;
+  addFocusMinutes?: number;
+}
+
+export interface RolloverTasksInput {
+  action: 'today' | 'inbox';
+}
+
+export interface CreateFlashNoteInput {
+  content?: string;
+  mediaDataUrl?: string | null;
+  pinned?: boolean;
+  date?: string;
+}
+
+export interface UpdateFlashNoteInput {
+  content?: string;
+  mediaDataUrl?: string | null;
+  pinned?: boolean;
+}
+
 export interface RemainderItem {
   id: string;
   isSample: boolean;
@@ -108,6 +166,8 @@ export interface LedgerStateResponse {
   computation: QuotaComputation;
   items: RemainderItem[];
   rules: AntiDeceptionRule[];
+  dailyTasks: DailyTask[];
+  notes: FlashNote[];
 }
 
 export interface CreateItemInput {
@@ -187,6 +247,8 @@ export interface BackupBundle {
   profile: QuotaProfile;
   items: Array<Omit<RemainderItem, 'elapsedDays' | 'isApproximateElapsed'>>;
   rules: AntiDeceptionRule[];
+  dailyTasks?: DailyTask[];
+  notes?: FlashNote[];
   mediaBlobs: Record<string, { mimeType: string; base64: string }>;
 }
 

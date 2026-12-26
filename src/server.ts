@@ -8,8 +8,9 @@ import { buildPortableCapsuleHtml } from './capsule.ts';
 import { RemainderStore } from './db.ts';
 import { buildWakeupIcs, LedgerError } from './engine.ts';
 import type {
-  BackupBundle, CreateAndSlotInput, CreateItemInput, CreateMilestoneInput, CreateRuleInput, CreateVerdictInput,
-  QuotaProfile, ReleaseItemInput, SlotItemInput, SparkItemInput, UpdateDraftInput,
+  BackupBundle, CreateAndSlotInput, CreateDailyTaskInput, CreateFlashNoteInput, CreateItemInput,
+  CreateMilestoneInput, CreateRuleInput, CreateVerdictInput, QuotaProfile, ReleaseItemInput,
+  RolloverTasksInput, SlotItemInput, SparkItemInput, UpdateDailyTaskInput, UpdateDraftInput, UpdateFlashNoteInput,
 } from './types.ts';
 
 interface ServerOptions {
@@ -135,13 +136,18 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
   }
   if (!['POST', 'DELETE', 'PUT', 'PATCH'].includes(method ?? '')) notFound();
   const body = await readBody(req, (path === '/api/import/backup' ? 256 : 15) * 1024 * 1024);
-  const record = /^\/api\/(items|rules)\/([^/]+)$/.exec(path);
+  const record = /^\/api\/(items|rules|tasks|notes)\/([^/]+)$/.exec(path);
   const action = /^\/api\/items\/([^/]+)\/(spark|slot|release|seal|verdicts|milestones)$/.exec(path);
   if (method === 'PUT' && path === '/api/profile') store.updateProfile(body as Partial<QuotaProfile>);
   else if (method === 'PATCH' && record?.[1] === 'items') store.updateDraft(record[2], body as UpdateDraftInput);
+  else if (method === 'PATCH' && record?.[1] === 'tasks') store.updateTask(record[2], body as UpdateDailyTaskInput);
+  else if (method === 'PATCH' && record?.[1] === 'notes') store.updateNote(record[2], body as UpdateFlashNoteInput);
   else if (method === 'POST' && path === '/api/items/create-and-slot') store.createAndSlot(body as CreateAndSlotInput);
   else if (method === 'POST' && path === '/api/export/markdown') return json(res, store.exportMarkdownFolder(join(dataDir, 'exports')));
   else if (method === 'POST' && path === '/api/items') store.createItem(body as CreateItemInput);
+  else if (method === 'POST' && path === '/api/tasks') store.createTask(body as CreateDailyTaskInput);
+  else if (method === 'POST' && path === '/api/tasks/rollover') store.rolloverTasks(body as RolloverTasksInput);
+  else if (method === 'POST' && path === '/api/notes') store.createNote(body as CreateFlashNoteInput);
   else if (method === 'POST' && path === '/api/rules') store.createRule(body as CreateRuleInput);
   else if (method === 'POST' && path === '/api/import/backup') {
     const rawExpected = req.headers['x-expected-state-hash'];
@@ -149,6 +155,8 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
     store.importBackup(body as BackupBundle, expectedHash);
   }
   else if (method === 'DELETE' && path === '/api/samples') store.deleteSamples();
+  else if (method === 'DELETE' && record?.[1] === 'tasks') store.deleteTask(record[2]);
+  else if (method === 'DELETE' && record?.[1] === 'notes') store.deleteNote(record[2]);
   else if (method === 'DELETE' && record) store.deleteRecord(record[1] as 'items' | 'rules', record[2]);
   else if (method === 'POST' && action) {
     const [, id, verb] = action;
