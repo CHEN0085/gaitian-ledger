@@ -1,5 +1,5 @@
 // Scope-Isolated Network-First Service Worker for offline PWA support
-const CACHE_VERSION = 'v3';
+const CACHE_VERSION = 'v4';
 function getCachePrefix() {
   const scopePath = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '/';
   return `gaitian-ledger:${scopePath}:`;

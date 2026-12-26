@@ -7,7 +7,8 @@
   <title>改天 · 私人纪念册</title>
   <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
-    :root {
+    :root,
+    html[data-theme="cotton"] {
       --paper-bg: #f6f2ea;
       --card-bg: #fffdf9;
       --subtle-bg: #f1ece2;
@@ -15,13 +16,49 @@
       --ink: #231f1b;
       --ink-mid: #4d453d;
       --stone: #7b7166;
+      --inv-ink: #fffdf9;
       --cinnabar: #b4322a;
       --pine: #1f6349;
       --brass: #9b7432;
+      --done-wash: #e7f3ee;
+      --prog-wash: #f4ecdc;
+      --pend-wash: #faecea;
+      --photo-well: #ece5d8;
       --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
       --sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
       --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
     }
+
+    html[data-theme="ivory"] {
+      --paper-bg: #faf9f6;
+      --card-bg: #ffffff;
+      --subtle-bg: #f4f2ed;
+      --line: #e5e1d8;
+      --ink: #1b1917;
+      --ink-mid: #44403c;
+      --stone: #78716c;
+      --inv-ink: #ffffff;
+    }
+
+    html[data-theme="night"] {
+      --paper-bg: #171513;
+      --card-bg: #24201c;
+      --subtle-bg: #2c2722;
+      --line: #3a332c;
+      --ink: #efe9e0;
+      --ink-mid: #cfc5b8;
+      --stone: #a39789;
+      --inv-ink: #1b1714;
+      --cinnabar: #e0635a;
+      --pine: #45b388;
+      --brass: #d9b05c;
+      --done-wash: rgba(69, 179, 136, 0.16);
+      --prog-wash: rgba(217, 176, 92, 0.16);
+      --pend-wash: rgba(224, 99, 90, 0.16);
+      --photo-well: #1b1815;
+    }
+
+    html { scroll-behavior: smooth; overflow-x: clip; }
 
     * { box-sizing: border-box; }
 
@@ -94,7 +131,7 @@
     .tbtn-primary {
       background: var(--ink);
       border-color: var(--ink);
-      color: #fffdf9;
+      color: var(--inv-ink);
     }
 
     .tbtn:hover { opacity: 0.9; }
@@ -112,6 +149,7 @@
       padding: 2.9rem 3.1rem;
       margin-bottom: 1.75rem;
       box-shadow: 0 10px 30px rgba(45, 34, 20, 0.05);
+      scroll-margin-top: 76px;
     }
 
     /* Cover */
@@ -215,6 +253,18 @@
       font-size: 0.95rem;
     }
 
+    .toc-link {
+      color: var(--ink);
+      text-decoration: none;
+      overflow-wrap: anywhere;
+    }
+
+    .toc-link:hover {
+      color: var(--brass);
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
     .toc-meta {
       font-family: var(--mono);
       font-size: 0.78rem;
@@ -242,9 +292,9 @@
       font-size: 0.76rem;
     }
 
-    .story-stage-pill.is-completed { background: #e7f3ee; color: var(--pine); }
-    .story-stage-pill.is-in_progress { background: #f4ecdc; color: var(--brass); }
-    .story-stage-pill.is-pending { background: #faecea; color: var(--cinnabar); }
+    .story-stage-pill.is-completed { background: var(--done-wash); color: var(--pine); }
+    .story-stage-pill.is-in_progress { background: var(--prog-wash); color: var(--brass); }
+    .story-stage-pill.is-pending { background: var(--pend-wash); color: var(--cinnabar); }
     .story-stage-pill.is-released { background: var(--subtle-bg); color: var(--stone); }
 
     .story-title {
@@ -252,6 +302,7 @@
       margin: 0 0 0.9rem;
       line-height: 1.36;
       color: var(--ink);
+      overflow-wrap: anywhere;
     }
 
     .story-quote {
@@ -261,6 +312,7 @@
       background: var(--subtle-bg);
       color: var(--ink-mid);
       border-radius: 0 8px 8px 0;
+      overflow-wrap: anywhere;
     }
 
     .photo-pair {
@@ -290,7 +342,7 @@
       max-height: 300px;
       object-fit: contain;
       border-radius: 6px;
-      background: #ece5d8;
+      background: var(--photo-well);
     }
 
     .photo-card figcaption {
@@ -310,6 +362,7 @@
       border-bottom: 1px solid var(--line);
       font-size: 0.95rem;
       break-inside: avoid;
+      overflow-wrap: anywhere;
     }
 
     .kv-row strong {
@@ -363,6 +416,25 @@
         size: A4 portrait;
         margin: 18mm 16mm;
       }
+      html,
+      html[data-theme="night"],
+      html[data-theme="cotton"],
+      html[data-theme="ivory"] {
+        --paper-bg: #ffffff;
+        --card-bg: #ffffff;
+        --subtle-bg: #fafafa;
+        --line: #d6d0c4;
+        --ink: #111111;
+        --ink-mid: #333333;
+        --stone: #5f5950;
+        --pine: #1f6349;
+        --brass: #8a6421;
+        --cinnabar: #b4322a;
+        --done-wash: #e7f3ee;
+        --prog-wash: #f4ecdc;
+        --pend-wash: #faecea;
+        --photo-well: #f5f5f5;
+      }
       body {
         background: #ffffff;
         color: #111111;
@@ -410,7 +482,7 @@
       </label>
     </div>
     <div class="toolbar-actions">
-      <a href="./" class="tbtn">返回清账本</a>
+      <a id="link-back-ledger" href="./" class="tbtn">返回清账本</a>
       <button type="button" id="btn-print-pdf" class="tbtn tbtn-primary">打印 / 保存为 PDF</button>
     </div>
   </div>
@@ -585,7 +657,7 @@
                       : `起于 ${item.originDate} · ${span.isApprox ? '约 ' : ''}${span.days} 天`;
                   return `
                     <li class="toc-item">
-                      <span>${String(runningIndex).padStart(2, '0')}. ${esc(item.title)}</span>
+                      <a class="toc-link" href="#story-${runningIndex}">${String(runningIndex).padStart(2, '0')}. ${esc(item.title)}</a>
                       <span class="toc-meta">${esc(dateMeta)}</span>
                     </li>`;
                 })
@@ -662,7 +734,7 @@
             : '';
 
         pages.push(`
-          <article class="book-page">
+          <article id="story-${idx + 1}" class="book-page">
             <div class="story-meta">
               <span>
                 <span class="story-stage-pill is-${esc(stage)}">${esc(STAGE_META[stage].label)}</span>
@@ -685,9 +757,21 @@
     document.getElementById('btn-print-pdf').addEventListener('click', () => window.print());
     document.getElementById('chk-hide-samples').addEventListener('change', renderBook);
 
+    // Sync user's saved paper theme (cotton / ivory / night); @media print always forces clean white paper
+    try {
+      const savedTheme = localStorage.getItem('remainder_theme_v1') || 'cotton';
+      const validTheme = ['cotton', 'ivory', 'night'].includes(savedTheme) ? savedTheme : 'cotton';
+      document.documentElement.dataset.theme = validTheme;
+      const metaColor = { cotton: '#f6f2ea', ivory: '#faf9f6', night: '#171513' }[validTheme];
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', metaColor);
+    } catch { /* ignore */ }
+
     async function loadBookState() {
       const host = window.location.hostname;
       const forceStatic = new URLSearchParams(window.location.search).get('mode') === 'static';
+      if (forceStatic) {
+        document.getElementById('link-back-ledger')?.setAttribute('href', './?mode=static');
+      }
       const isLocalServer = !forceStatic && (host === '127.0.0.1' || host === 'localhost' || host === '[::1]');
       if (isLocalServer) {
         try {

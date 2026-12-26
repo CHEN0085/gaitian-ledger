@@ -808,11 +808,25 @@ test('browser local-store engine (GitHub Pages / PWA mode) lifecycle & desktop S
   assert.equal(importedOnPhone2.items[0].presentNote, '周六见到了，聊到打烊特别开心！');
   assert.ok(importedOnPhone2.items[0].presentMediaUrl?.startsWith('data:image/png;base64,'));
 
-  // Offline HTML capsule & Markdown exports succeed cleanly in browser mode
+  // Offline HTML capsule & Markdown exports succeed cleanly in browser mode (with strict CSP, stage filters, search, print CSS & XSS safety)
+  await phone2.handleApi('/api/items', {
+    method: 'POST',
+    body: { category: 'self', title: '测试转义</script><img src=x>', originDate: '2025-01-01', originQuote: '防注入测试' },
+  });
   const capsuleHtml = String(await phone2.exportCapsuleHtml());
   assert.ok(capsuleHtml.includes('约小陈周六吃火锅') && capsuleHtml.includes('data:image/png;base64,'));
+  assert.ok(capsuleHtml.includes("Content-Security-Policy") && capsuleHtml.includes("default-src 'none'"));
+  assert.ok(capsuleHtml.includes('data-stage="completed"') && capsuleHtml.includes('id="capsule-search"') && capsuleHtml.includes('id="capsule-print"'));
+  assert.equal(capsuleHtml.includes('测试转义</script>'), false, 'User input closing script tag must be HTML-escaped');
+  assert.ok(capsuleHtml.includes('测试转义&lt;/script&gt;&lt;img src=x&gt;'));
   const mdText = String(await phone2.exportSingleMarkdown());
   assert.ok(mdText.includes('约小陈周六吃火锅') && mdText.includes('已做到'));
+
+  // Commemorative book supports synced paper themes with white @media print override, clickable TOC anchors, and long-word wrapping
+  const bookHtml = readFileSync(resolve('public/book.html'), 'utf8');
+  assert.ok(bookHtml.includes('html[data-theme="night"]') && bookHtml.includes('remainder_theme_v1'));
+  assert.ok(bookHtml.includes('href="#story-') && bookHtml.includes('id="story-'));
+  assert.ok(bookHtml.includes('overflow-wrap: anywhere'));
 });
 
 test('data-safety hardening: plan/complete intent split, pure-photo completion, strict backup rejection, concurrent writes, and frozen wait span', async (t) => {

@@ -2466,10 +2466,10 @@ function setReceiptModalTab(tab) {
   if (topTitle) {
     topTitle.textContent =
       validTab === 'invite'
-        ? '温暖邀约函 · 可直接修改正文再保存或发给对方'
+        ? '温暖邀约函 · 改写正文后保存或分享'
         : validTab === 'summary'
-          ? '阶段清账总单 · 汇总结清的「改天」留念'
-          : '热敏小票预览 · 可保存图片留念或发给对方';
+          ? '阶段清账总单 · 汇总已做到的「改天」'
+          : '热敏小票预览 · 可保存图片或分享';
   }
 
   const canShare = canNativeShareFiles();

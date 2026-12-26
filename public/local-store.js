@@ -1624,16 +1624,26 @@
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;');
+      const stageCounts = { completed: 0, in_progress: 0, pending: 0, released: 0 };
       const cards = state.items
         .map((it) => {
           const span = computeFrozenSpan(it, state.serverToday);
           const isCompleted = Boolean(it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0));
-          const st =
+          const stageKey =
             it.status === 'released'
-              ? `已撕掉放下 · 曾挂念 ${span.isApprox ? '约 ' : ''}${span.days} 天`
+              ? 'released'
               : isCompleted
-                ? `已做到${it.presentDate ? ' · ' + it.presentDate : ''} · 跨越 ${span.isApprox ? '约 ' : ''}${span.days} 天`
+                ? 'completed'
                 : it.firstStepAction || it.status !== 'drifting'
+                  ? 'in_progress'
+                  : 'pending';
+          stageCounts[stageKey]++;
+          const st =
+            stageKey === 'released'
+              ? `已撕掉放下 · 曾挂念 ${span.isApprox ? '约 ' : ''}${span.days} 天`
+              : stageKey === 'completed'
+                ? `已做到${it.presentDate ? ' · ' + it.presentDate : ''} · 跨越 ${span.isApprox ? '约 ' : ''}${span.days} 天`
+                : stageKey === 'in_progress'
                   ? '进行中 · 已定计划'
                   : `一直拖着 · 已拖 ${span.isApprox ? '约 ' : ''}${span.days} 天`;
           const imgs = [
@@ -1650,9 +1660,20 @@
                 }</div>`
             )
             .join('');
+          const searchHaystack = [
+            it.title,
+            it.originQuote,
+            it.firstStepAction,
+            it.presentNote,
+            it.releaseNote,
+            ...(it.milestones || []).map((m) => m.note),
+          ]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase();
           return `
-            <article class="card">
-              <div class="meta"><span>${esc(st)}</span><span>起于 ${esc(it.originDate)}</span></div>
+            <article class="card" data-stage="${esc(stageKey)}" data-search="${esc(searchHaystack)}">
+              <div class="meta"><span class="pill is-${esc(stageKey)}">${esc(st)}</span><span>起于 ${esc(it.originDate)}</span></div>
               <h2>${esc(it.title)}</h2>
               ${it.originQuote && it.originQuote !== it.title ? `<blockquote>「${esc(it.originQuote)}」</blockquote>` : ''}
               ${it.firstStepAction ? `<p><strong>计划：</strong>${esc(it.firstStepAction)}</p>` : ''}
@@ -1668,24 +1689,42 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>改天 · 离线回忆存档（${esc(state.serverToday)}）</title>
   <style>
-    body{margin:0;padding:2rem 1rem 4rem;background:#f6f2ea;color:#231f1b;font-family:"Noto Serif SC",Georgia,serif;line-height:1.7}
-    main{max-width:760px;margin:0 auto}
-    header{border-bottom:2px solid #231f1b;padding-bottom:1rem;margin-bottom:2rem}
-    h1{margin:0 0 .35rem;font-size:1.9rem}
-    .sub{margin:0;color:#7b7166;font-family:sans-serif;font-size:.9rem}
-    .card{background:#fffdf9;border:1px solid #e5ddd0;border-radius:12px;padding:1.35rem 1.5rem;margin-bottom:1.15rem}
-    .meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;font-family:sans-serif;font-size:.8rem;color:#7b7166;margin-bottom:.4rem}
+    *{box-sizing:border-box}
+    body{margin:0;padding:2rem 1rem 4rem;background:#f6f2ea;color:#231f1b;font-family:"Noto Serif SC",Georgia,serif;line-height:1.7;overflow-wrap:anywhere}
+    main{max-width:780px;margin:0 auto}
+    header{border-bottom:2px solid #231f1b;padding-bottom:1rem;margin-bottom:1.35rem}
+    h1{margin:0 0 .35rem;font-size:1.85rem}
+    .sub{margin:0;color:#7b7166;font-family:system-ui,sans-serif;font-size:.88rem}
+    .stats{display:flex;flex-wrap:wrap;gap:.55rem 1.2rem;margin-top:.75rem;font-family:system-ui,sans-serif;font-size:.82rem;color:#4d453d}
+    .toolbar{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;justify-content:space-between;margin-bottom:1.25rem;font-family:system-ui,sans-serif}
+    .pills{display:flex;flex-wrap:wrap;gap:.35rem}
+    .fbtn{background:#fffdf9;border:1px solid #d2c7b7;color:#4d453d;border-radius:999px;padding:.3rem .78rem;font-size:.8rem;cursor:pointer}
+    .fbtn.is-active{background:#231f1b;border-color:#231f1b;color:#fffdf9;font-weight:600}
+    .tools-right{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center}
+    .search{background:#fffdf9;border:1px solid #d2c7b7;border-radius:8px;padding:.36rem .7rem;font-size:.84rem;min-width:170px}
+    .pbtn{background:#1f6349;border:1px solid #1f6349;color:#fff;border-radius:8px;padding:.36rem .78rem;font-size:.8rem;cursor:pointer}
+    .card{background:#fffdf9;border:1px solid #e5ddd0;border-radius:12px;padding:1.35rem 1.5rem;margin-bottom:1.1rem;break-inside:avoid}
+    .card.is-hidden{display:none}
+    .meta{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;font-family:system-ui,sans-serif;font-size:.78rem;color:#7b7166;margin-bottom:.45rem}
+    .pill{padding:.12rem .52rem;border-radius:999px;font-weight:600}
+    .pill.is-completed{background:#e7f3ee;color:#1f6349}
+    .pill.is-in_progress{background:#f4ecdc;color:#9b7432}
+    .pill.is-pending{background:#faecea;color:#b4322a}
+    .pill.is-released{background:#f1ece2;color:#7b7166}
     .card h2{margin:.2rem 0 .6rem;font-size:1.25rem}
     blockquote{margin:.5rem 0 .85rem;padding:.5rem .9rem;border-left:3px solid #9b7432;background:#f4ecdc;color:#4d453d}
     .done{color:#1f6349}.rel{color:#7b7166}
     .photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem;margin-top:.8rem}
     figure{margin:0}img{max-width:100%;max-height:360px;object-fit:contain;border-radius:8px;display:block;background:#f1ece2}
-    figcaption{font-family:sans-serif;font-size:.76rem;color:#7b7166;margin-top:.25rem}
+    figcaption{font-family:system-ui,sans-serif;font-size:.76rem;color:#7b7166;margin-top:.25rem}
     .ms-list{margin-top:.8rem;padding-left:.85rem;border-left:2px solid #9b7432}
     .ms{font-size:.9rem;margin-bottom:.5rem}
+    .empty{text-align:center;color:#7b7166;padding:2rem 1rem;font-family:system-ui,sans-serif}
+    @media print{.toolbar{display:none!important}body{background:#fff;padding:0}.card{border-color:#d5cfc3}}
   </style>
 </head>
 <body>
@@ -1693,9 +1732,59 @@
     <header>
       <h1>改天 · 离线回忆存档</h1>
       <p class="sub">导出日期：${esc(state.serverToday)} · 共收录 ${state.items.length} 条记录 · 无需联网，随时双击浏览器即可翻看</p>
+      <div class="stats">
+        <span>已做到：<strong>${stageCounts.completed}</strong></span>
+        <span>进行中：<strong>${stageCounts.in_progress}</strong></span>
+        <span>一直拖着：<strong>${stageCounts.pending}</strong></span>
+        <span>已撕掉：<strong>${stageCounts.released}</strong></span>
+      </div>
     </header>
-    ${cards || '<p>暂无记录。</p>'}
+    <div class="toolbar">
+      <div class="pills" role="group" aria-label="按进度筛选">
+        <button type="button" class="fbtn is-active" data-filter="all">全部 (${state.items.length})</button>
+        <button type="button" class="fbtn" data-filter="completed">已做到 (${stageCounts.completed})</button>
+        <button type="button" class="fbtn" data-filter="in_progress">进行中 (${stageCounts.in_progress})</button>
+        <button type="button" class="fbtn" data-filter="pending">一直拖着 (${stageCounts.pending})</button>
+        <button type="button" class="fbtn" data-filter="released">已撕掉 (${stageCounts.released})</button>
+      </div>
+      <div class="tools-right">
+        <input id="capsule-search" class="search" type="search" placeholder="搜索离线回忆…" aria-label="搜索离线回忆" />
+        <button type="button" id="capsule-print" class="pbtn">打印 / 存 PDF</button>
+      </div>
+    </div>
+    <div id="capsule-list">${cards || '<p class="empty">暂无记录。</p>'}</div>
+    <p id="capsule-empty" class="empty" style="display:none;">当前筛选条件下没有匹配的记录。</p>
   </main>
+  <script>
+    (function () {
+      var activeFilter = 'all';
+      var query = '';
+      var cards = Array.prototype.slice.call(document.querySelectorAll('#capsule-list .card'));
+      var emptyEl = document.getElementById('capsule-empty');
+      function apply() {
+        var visible = 0;
+        cards.forEach(function (c) {
+          var stageOk = activeFilter === 'all' || c.getAttribute('data-stage') === activeFilter;
+          var qOk = !query || (c.getAttribute('data-search') || '').indexOf(query) !== -1;
+          var show = stageOk && qOk;
+          c.classList.toggle('is-hidden', !show);
+          if (show) visible++;
+        });
+        if (emptyEl) emptyEl.style.display = cards.length > 0 && visible === 0 ? 'block' : 'none';
+      }
+      document.querySelectorAll('.fbtn').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          activeFilter = btn.getAttribute('data-filter') || 'all';
+          document.querySelectorAll('.fbtn').forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+          apply();
+        });
+      });
+      var searchEl = document.getElementById('capsule-search');
+      if (searchEl) searchEl.addEventListener('input', function (e) { query = String(e.target.value || '').trim().toLowerCase(); apply(); });
+      var printBtn = document.getElementById('capsule-print');
+      if (printBtn) printBtn.addEventListener('click', function () { window.print(); });
+    })();
+  </script>
 </body>
 </html>`;
     }
