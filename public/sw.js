@@ -1,12 +1,15 @@
-// Scope-Isolated Network-First Service Worker for offline PWA support
-const CACHE_VERSION = 'v4';
+// Scope-Isolated Network-First Service Worker with ETag Revalidation & Safe Update Handshake
+const CACHE_VERSION = 'v5';
+
 function getCachePrefix() {
   const scopePath = new URL(self.registration.scope).pathname.replace(/\/+$/, '') || '/';
   return `gaitian-ledger:${scopePath}:`;
 }
+
 function getCacheName() {
   return `${getCachePrefix()}${CACHE_VERSION}`;
 }
+
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -22,11 +25,25 @@ const STATIC_ASSETS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(getCacheName())
-      .then((cache) => cache.addAll(STATIC_ASSETS))
-      .then(() => self.skipWaiting())
+    caches.open(getCacheName()).then((cache) =>
+      Promise.all(
+        STATIC_ASSETS.map((asset) => {
+          const assetUrl = new URL(asset, self.registration.scope).href;
+          return fetch(assetUrl, { cache: 'no-cache', credentials: 'same-origin' }).then((resp) => {
+            if (!resp || !resp.ok) throw new Error(`Precache failed for ${asset}: ${resp?.status}`);
+            return cache.put(assetUrl, resp);
+          });
+        })
+      )
+    )
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event?.data?.type === 'SKIP_WAITING') {
+    const p = self.skipWaiting();
+    if (typeof event.waitUntil === 'function') event.waitUntil(p);
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -56,19 +73,26 @@ self.addEventListener('fetch', (event) => {
 
   const isNavigation = req.mode === 'navigate' || (req.headers.get('accept') || '').includes('text/html');
   const cacheName = getCacheName();
+  // Match canonical URL (ignoring transient query params like ?nocache=1 for fallback cache lookup)
+  const cacheKeyUrl = new URL(url.pathname, url.origin).href;
 
   event.respondWith(
-    fetch(req)
+    fetch(req.url, { cache: 'no-cache', credentials: 'same-origin' })
       .then((resp) => {
-        if (resp && resp.ok && resp.type === 'basic') {
+        if (!resp || resp.status >= 500) {
+          throw new Error(`Upstream error ${resp?.status || 0}`);
+        }
+        if (resp.ok && resp.type === 'basic') {
           const clone = resp.clone();
-          caches.open(cacheName).then((cache) => cache.put(req, clone)).catch(() => {});
+          event.waitUntil(
+            caches.open(cacheName).then((cache) => cache.put(cacheKeyUrl, clone)).catch(() => {})
+          );
         }
         return resp;
       })
       .catch(async () => {
         const cache = await caches.open(cacheName);
-        const cached = await cache.match(req);
+        const cached = (await cache.match(req)) || (await cache.match(cacheKeyUrl));
         if (cached) return cached;
         if (isNavigation) {
           const shell = await cache.match(new URL('./index.html', self.registration.scope).href);

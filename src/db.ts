@@ -400,6 +400,13 @@ export class RemainderStore {
         if (item.presentNote || item.presentMediaUrl || item.milestones.length > 0) {
           throw new LedgerError(409, 'ALREADY_COMPLETED', '这件事已经打卡做完了，不能再用旧计划覆盖。');
         }
+        if (Object.hasOwn(input, 'reviewDueDate') && input.reviewDueDate !== undefined) {
+          if (item.sealHash && input.reviewDueDate !== item.reviewDueDate) immutable();
+          if (item.status === 'slotted' && (input.reviewDueDate === null || input.reviewDueDate === '')) {
+            invalid('已占名额的计划必须保留完整的复盘日期，不能清空。', 'INVALID_DATE');
+          }
+          item.reviewDueDate = input.reviewDueDate === null || input.reviewDueDate === '' ? null : fullDate(input.reviewDueDate);
+        }
         if (item.status === 'drifting') item.status = 'sparked';
         item.isSample = false;
         return;
@@ -617,9 +624,20 @@ export class RemainderStore {
       for (const existing of this.items()) {
         if (existing.isSample) continue;
         const replacement = incoming.get(existing.id);
-        if (!existing.sealHash && existing.presentDate === null && existing.status !== 'released' && existing.milestones.length === 0) continue;
-        if (!replacement || replacement.isSample) immutable();
+        if (replacement && replacement.isSample) immutable();
+        const hasProtectedMemory = Boolean(
+          existing.sealHash ||
+          existing.presentDate !== null ||
+          existing.presentNote ||
+          existing.presentMediaUrl ||
+          existing.status === 'released' ||
+          existing.milestones.length > 0
+        );
+        if (!hasProtectedMemory) continue;
+        if (!replacement) immutable();
         if (existing.presentDate !== null && replacement.presentDate !== existing.presentDate) immutable();
+        if (existing.presentNote && replacement.presentNote !== existing.presentNote) immutable();
+        if (existing.presentMediaUrl && replacement.presentMediaUrl !== existing.presentMediaUrl) immutable();
         if (replacement.milestones.length < existing.milestones.length ||
             existing.milestones.some((m, k) => canonicalJson(m) !== canonicalJson(replacement.milestones[k]))) immutable();
         if (existing.sealHash && replacement.sealHash !== existing.sealHash) immutable();

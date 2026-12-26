@@ -433,26 +433,53 @@
       return JSON.parse(JSON.stringify(snap));
     }
 
+    function getSafeLocalStorage() {
+      try {
+        return globalScope.localStorage || null;
+      } catch {
+        return null;
+      }
+    }
+
     function loadFallbackStrict() {
-      if (globalScope.localStorage) {
-        const raw = globalScope.localStorage.getItem(FALLBACK_KEY);
+      const ls = getSafeLocalStorage();
+      if (ls) {
+        let raw = null;
+        try {
+          raw = ls.getItem(FALLBACK_KEY);
+        } catch (err) {
+          throw wrapStorageError(err, '读取本地账本');
+        }
         if (raw) {
           const parsed = JSON.parse(raw);
           parsed.meta = { seeded: false, rev: 0, profile: null, lastBackupAt: null, ...(parsed.meta || {}) };
           return parsed;
         }
+      } else if (typeof window !== 'undefined' && !hasIdb()) {
+        throw makeError(
+          '当前浏览器禁用了本地存储（例如无痕模式限制），无法安全读写记录。请关闭无痕限制或换用常规浏览器窗口。',
+          503,
+          'STORAGE_UNAVAILABLE'
+        );
       }
       return cloneSnapshot(memData);
     }
 
     function saveFallbackStrict(snapshot) {
       const next = cloneSnapshot(snapshot);
-      if (globalScope.localStorage) {
+      const ls = getSafeLocalStorage();
+      if (ls) {
         try {
-          globalScope.localStorage.setItem(FALLBACK_KEY, JSON.stringify(next));
+          ls.setItem(FALLBACK_KEY, JSON.stringify(next));
         } catch (err) {
           throw wrapStorageError(err, '保存记录');
         }
+      } else if (typeof window !== 'undefined' && !hasIdb()) {
+        throw makeError(
+          '当前浏览器禁用了本地存储（例如无痕模式限制），无法安全保存记录。请关闭无痕限制或换用常规浏览器窗口。',
+          503,
+          'STORAGE_UNAVAILABLE'
+        );
       }
       memData = next;
     }
@@ -970,6 +997,19 @@
           if (item.presentNote || item.presentMediaUrl || (Array.isArray(item.milestones) && item.milestones.length > 0)) {
             throw makeError('这件事已经打卡做完了，不能再用旧计划覆盖。', 409, 'ALREADY_COMPLETED');
           }
+          if (Object.prototype.hasOwnProperty.call(input, 'reviewDueDate') && input.reviewDueDate !== undefined) {
+            if (item.sealHash && input.reviewDueDate !== item.reviewDueDate) {
+              throw makeError('已锁定字据不能修改计划日期。', 409, 'IMMUTABLE');
+            }
+            if (input.reviewDueDate === null || input.reviewDueDate === '') {
+              if (item.status === 'slotted') {
+                throw makeError('已占名额的计划必须保留完整的复盘日期，不能清空。', 422, 'INVALID_DATE');
+              }
+              item.reviewDueDate = null;
+            } else {
+              item.reviewDueDate = validateFullDate(String(input.reviewDueDate));
+            }
+          }
           if (item.status === 'drifting') item.status = 'sparked';
           item.isSample = false;
           item.updatedAt = now.toISOString();
@@ -1280,11 +1320,38 @@
         if (raw.status !== 'slotted' && raw.slotIndex != null) {
           throw makeError(`记录「${raw.title}」的名额编号状态不一致。`, 422, 'INVALID_BACKUP');
         }
-        if (raw.status === 'slotted' && (typeof raw.slotIndex !== 'number' || !Number.isSafeInteger(raw.slotIndex) || raw.slotIndex < 1)) {
-          throw makeError(`记录「${raw.title}」的名额编号无效。`, 422, 'INVALID_BACKUP');
+        if (raw.status === 'slotted') {
+          if (typeof raw.slotIndex !== 'number' || !Number.isSafeInteger(raw.slotIndex) || raw.slotIndex < 1) {
+            throw makeError(`记录「${raw.title}」的名额编号无效。`, 422, 'INVALID_BACKUP');
+          }
         }
-        if (raw.sealHash != null && (typeof raw.sealHash !== 'string' || !isIsoTimestamp(raw.sealedAt))) {
-          throw makeError(`记录「${raw.title}」的封印字段无效。`, 422, 'INVALID_BACKUP');
+        if (raw.status === 'slotted' || raw.sealHash != null) {
+          if (![raw.firstStepAction, raw.killList, raw.fearTruth, raw.falsifiableMilestone, raw.reviewDueDate].every(isNonEmptyString)) {
+            throw makeError(`已占名额或已封印记录「${raw.title}」缺少完整的复盘日期或关键字段。`, 422, 'INVALID_BACKUP');
+          }
+        }
+        if (raw.sealHash != null) {
+          if (!['slotted', 'released'].includes(raw.status) || typeof raw.sealHash !== 'string' || !isIsoTimestamp(raw.sealedAt)) {
+            throw makeError(`记录「${raw.title}」的封印状态或字段无效。`, 422, 'INVALID_BACKUP');
+          }
+          const sealObj = {
+            id: raw.id,
+            title: raw.title,
+            originDate: raw.originDate,
+            originQuote: raw.originQuote,
+            firstStepAction: raw.firstStepAction ?? null,
+            killList: raw.killList ?? null,
+            fearTruth: raw.fearTruth ?? null,
+            falsifiableMilestone: raw.falsifiableMilestone ?? null,
+            reviewDueDate: raw.reviewDueDate ?? null,
+            sealedAt: raw.sealedAt,
+            ...(raw.confidencePercent != null ? { confidencePercent: raw.confidencePercent } : {}),
+            ...(raw.killCriteria != null ? { killCriteria: raw.killCriteria } : {}),
+          };
+          const expectedSeal = await sha256Hex(canonicalJson(sealObj));
+          if (raw.sealHash !== expectedSeal) {
+            throw makeError(`记录「${raw.title}」的封印内容与 SHA-256 指纹不一致，已拒绝恢复。`, 422, 'INVALID_BACKUP');
+          }
         }
         if (raw.sealHash == null && (raw.sealedAt != null || raw.verdicts.length > 0)) {
           throw makeError(`记录「${raw.title}」的裁决链状态不一致。`, 422, 'INVALID_BACKUP');
@@ -1292,6 +1359,7 @@
         if (raw.status === 'drifting' && milestones.length > 0) {
           throw makeError(`记录「${raw.title}」未开始前不应包含后续里程碑。`, 422, 'INVALID_BACKUP');
         }
+        let prevVerdictHash = raw.sealHash;
         for (const v of raw.verdicts) {
           if (
             !v ||
@@ -1299,15 +1367,30 @@
             typeof v.id !== 'string' ||
             !ID_RE.test(v.id) ||
             seenIds.has(v.id) ||
+            v.itemId !== raw.id ||
             !isIsoTimestamp(v.createdAt) ||
             !['fulfilled', 'pivoted', 'honest_miss'].includes(v.outcome) ||
             !isNonEmptyString(v.reflection) ||
             typeof v.prevHash !== 'string' ||
-            typeof v.entryHash !== 'string'
+            typeof v.entryHash !== 'string' ||
+            v.prevHash !== prevVerdictHash
           ) {
-            throw makeError(`记录「${raw.title}」包含格式错误的复盘裁决。`, 422, 'INVALID_BACKUP');
+            throw makeError(`记录「${raw.title}」包含格式错误或断裂的复盘裁决。`, 422, 'INVALID_BACKUP');
+          }
+          const expectedEntryHash = await sha256Hex(
+            canonicalJson({
+              itemId: v.itemId,
+              createdAt: v.createdAt,
+              outcome: v.outcome,
+              reflection: v.reflection,
+              prevHash: v.prevHash,
+            })
+          );
+          if (v.entryHash !== expectedEntryHash) {
+            throw makeError(`记录「${raw.title}」的复盘裁决指纹校验未通过，已拒绝恢复。`, 422, 'INVALID_BACKUP');
           }
           seenIds.add(v.id);
+          prevVerdictHash = v.entryHash;
         }
 
         nextItems.push({
@@ -1321,6 +1404,16 @@
           killCriteria: raw.killCriteria ?? null,
           milestones,
         });
+      }
+
+      const slottedIndices = nextItems.filter((i) => i.status === 'slotted').map((i) => i.slotIndex);
+      const importQuota = computeQuota(bundle.profile, slottedIndices.length);
+      if (
+        slottedIndices.length > importQuota.totalOpusSlots ||
+        slottedIndices.some((s) => !Number.isSafeInteger(s) || s < 1 || s > importQuota.totalOpusSlots) ||
+        new Set(slottedIndices).size !== slottedIndices.length
+      ) {
+        throw makeError('备份中的席位编号重复或超出余生额度上限，已拒绝恢复。', 409, 'SLOT_CONFLICT');
       }
 
       const referencedFiles = collectReferencedMediaFilenames(nextItems);
@@ -1356,34 +1449,112 @@
       return { nextItems, nextMedia, totalMediaBytes, profile: bundle.profile, rules: bundle.rules };
     }
 
-    async function previewBackupImport(bundle) {
-      const validated = await validateBackupBundle(bundle);
-      const current = await ensureSeededInternal();
-      const currentById = new Map(current.items.map((it) => [it.id, it]));
-      const incomingIds = new Set(validated.nextItems.map((it) => it.id));
+    function analyzeBackupDiff(existingItems, incomingItems) {
+      const currentById = new Map(existingItems.map((it) => [it.id, it]));
+      const incomingById = new Map(incomingItems.map((it) => [it.id, it]));
 
       let addedCount = 0;
       let updatedCount = 0;
-      for (const it of validated.nextItems) {
+      for (const it of incomingItems) {
         if (currentById.has(it.id)) updatedCount++;
         else addedCount++;
       }
+
       let removedCount = 0;
       let removedPersonalCount = 0;
-      for (const existing of current.items) {
-        if (!incomingIds.has(existing.id)) {
+      const blockedItems = [];
+      const regressedItems = [];
+
+      const stripReleasedMutable = (it) => {
+        const clean = stripInternalFields(it);
+        return { ...clean, verdicts: undefined, updatedAt: undefined };
+      };
+
+      for (const existing of existingItems) {
+        const replacement = incomingById.get(existing.id);
+        if (!replacement) {
           removedCount++;
           if (!existing.isSample) removedPersonalCount++;
         }
+        if (existing.isSample) continue;
+
+        if (replacement && replacement.isSample) {
+          blockedItems.push({ id: existing.id, title: existing.title, reason: '备份试图将个人记录降级为示范' });
+          continue;
+        }
+
+        const existingMilestones = Array.isArray(existing.milestones) ? existing.milestones : [];
+        const existingVerdicts = Array.isArray(existing.verdicts) ? existing.verdicts : [];
+        const hasProtectedMemory = Boolean(
+          existing.sealHash ||
+          existing.presentDate !== null ||
+          existing.presentNote ||
+          existing.presentMediaUrl ||
+          existing.status === 'released' ||
+          existingMilestones.length > 0
+        );
+
+        if (hasProtectedMemory) {
+          let blockReason = null;
+          if (!replacement) blockReason = '备份中缺少这条已完成/已放下的个人回忆';
+          else if (existing.presentDate !== null && replacement.presentDate !== existing.presentDate) blockReason = '会回退或改写已完成日期';
+          else if (existing.presentNote && replacement.presentNote !== existing.presentNote) blockReason = '会覆盖或抹掉已完成后的真实感受';
+          else if (existing.presentMediaUrl && replacement.presentMediaUrl !== existing.presentMediaUrl) blockReason = '会替换或丢失已完成的纪念照片';
+          else if ((replacement.milestones || []).length < existingMilestones.length ||
+            existingMilestones.some((m, k) => canonicalJson(m) !== canonicalJson((replacement.milestones || [])[k]))) {
+            blockReason = '会丢失已记录的后续回忆';
+          } else if (existing.sealHash && replacement.sealHash !== existing.sealHash) {
+            blockReason = '会破坏已锁定字据的封印';
+          } else if (existing.status === 'released' && canonicalJson(stripReleasedMutable(replacement)) !== canonicalJson(stripReleasedMutable(existing))) {
+            blockReason = '会撤销或篡改已放下的记录';
+          } else if ((replacement.verdicts || []).length < existingVerdicts.length ||
+            existingVerdicts.some((v, idx) => (replacement.verdicts || [])[idx]?.entryHash !== v.entryHash)) {
+            blockReason = '会破坏已留存的复盘记录';
+          }
+          if (blockReason) {
+            blockedItems.push({ id: existing.id, title: existing.title, reason: blockReason });
+          }
+          continue;
+        }
+
+        // Uncompleted personal record: warn explicitly if same-ID backup would drop photos, plans, or planned dates
+        if (replacement) {
+          const reasons = [];
+          if (existing.firstStepAction && !replacement.firstStepAction) reasons.push('退回未定计划状态');
+          if (existing.reviewDueDate && replacement.reviewDueDate !== existing.reviewDueDate) reasons.push('丢失或变更计划日期');
+          if (existing.originMediaUrl && replacement.originMediaUrl !== existing.originMediaUrl) reasons.push('丢失或替换当年旧照');
+          if (reasons.length > 0) {
+            regressedItems.push({ id: existing.id, title: existing.title, reason: reasons.join('、') });
+          }
+        }
       }
+
       return {
-        ok: true,
-        expectedRev: Number(current.meta.rev || 0),
-        incomingCount: validated.nextItems.length,
         addedCount,
         updatedCount,
         removedCount,
         removedPersonalCount,
+        blockedItems,
+        regressedItems,
+      };
+    }
+
+    async function previewBackupImport(bundle) {
+      const validated = await validateBackupBundle(bundle);
+      const current = await ensureSeededInternal();
+      const diff = analyzeBackupDiff(current.items, validated.nextItems);
+      return {
+        ok: true,
+        expectedRev: Number(current.meta.rev || 0),
+        incomingCount: validated.nextItems.length,
+        addedCount: diff.addedCount,
+        updatedCount: diff.updatedCount,
+        removedCount: diff.removedCount,
+        removedPersonalCount: diff.removedPersonalCount,
+        blockedCount: diff.blockedItems.length,
+        blockedTitles: diff.blockedItems.slice(0, 3).map((b) => `${b.title}（${b.reason}）`),
+        regressedCount: diff.regressedItems.length,
+        regressedTitles: diff.regressedItems.slice(0, 3).map((r) => `${r.title}（${r.reason}）`),
         mediaCount: Object.keys(validated.nextMedia).length,
         totalMediaBytes: validated.totalMediaBytes,
       };
@@ -1489,6 +1660,11 @@
         if (expectedRev !== liveRev) {
           throw makeError('预览期间账本发生了新改动，已阻止恢复以免误删新记录。请重新选择备份文件确认影响。', 409, 'WRITE_CONFLICT');
         }
+        const diff = analyzeBackupDiff(current.items, validated.nextItems);
+        if (diff.blockedItems.length > 0) {
+          const sampleMsg = diff.blockedItems.slice(0, 2).map((b) => `「${b.title}」${b.reason}`).join('；');
+          throw makeError(`为保护已留存的回忆，已阻止用旧备份覆盖：${sampleMsg}。`, 409, 'SEAL_IMMUTABLE');
+        }
 
         const nextSnap = {
           meta: {
@@ -1582,13 +1758,24 @@
       }
     }
 
+    function softenSampleItem(it) {
+      if (it.isSample && String(it.title || '').includes('waste')) {
+        return {
+          ...it,
+          title: '把那个一直想做的个人小作品做出第一版',
+          originQuote: '总说等资料看全、等放假有整块时间再开始，一晃两年过去了，第一版还没动笔。',
+        };
+      }
+      return it;
+    }
+
     async function exportSingleMarkdown() {
       const state = await getState();
       const stageLabel = (it) => {
         if (it.status === 'released') return '已撕掉放下';
         if (it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0)) return '已做到';
         if (it.status === 'sparked' || it.status === 'slotted' || it.firstStepAction) return '进行中 · 已定计划';
-        return '一直拖着';
+        return '还没开始';
       };
       const lines = [
         '# 改天 · 清账本导出',
@@ -1599,13 +1786,14 @@
         '---',
         '',
       ];
-      state.items.forEach((it, idx) => {
+      state.items.forEach((raw, idx) => {
+        const it = softenSampleItem(raw);
         const span = computeFrozenSpan(it, state.serverToday);
         lines.push(`## ${idx + 1}. ${it.title}`);
         lines.push(`- 状态：${stageLabel(it)}`);
         lines.push(`- 起于：${it.originDate}（历经 ${span.isApprox ? '约 ' : ''}${span.days} 天）`);
         if (it.originQuote && it.originQuote !== it.title) lines.push(`- 当时备注：${it.originQuote}`);
-        if (it.firstStepAction) lines.push(`- 计划/第一步：${it.firstStepAction}`);
+        if (it.firstStepAction) lines.push(`- 计划/第一步${it.reviewDueDate ? `（${it.reviewDueDate}）` : ''}：${it.firstStepAction}`);
         if (it.presentNote) lines.push(`- 做到后感受（${it.presentDate || state.serverToday}）：${it.presentNote}`);
         if (it.releaseNote) lines.push(`- 放下理由：${it.releaseNote}`);
         for (const m of it.milestones || []) {
@@ -1624,9 +1812,23 @@
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
           .replace(/"/g, '&quot;');
+
+      // Deduplicate media data URLs so shared photos are stored ONCE (avoiding Nx file bloat!)
+      const assetKeyByUrl = new Map();
+      const mediaAssets = {};
+      const registerAsset = (url) => {
+        if (!url || typeof url !== 'string') return null;
+        if (assetKeyByUrl.has(url)) return assetKeyByUrl.get(url);
+        const key = `m${assetKeyByUrl.size}`;
+        assetKeyByUrl.set(url, key);
+        mediaAssets[key] = url;
+        return key;
+      };
+
       const stageCounts = { completed: 0, in_progress: 0, pending: 0, released: 0 };
       const cards = state.items
-        .map((it) => {
+        .map((raw) => {
+          const it = softenSampleItem(raw);
           const span = computeFrozenSpan(it, state.serverToday);
           const isCompleted = Boolean(it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0));
           const stageKey =
@@ -1644,21 +1846,23 @@
               : stageKey === 'completed'
                 ? `已做到${it.presentDate ? ' · ' + it.presentDate : ''} · 跨越 ${span.isApprox ? '约 ' : ''}${span.days} 天`
                 : stageKey === 'in_progress'
-                  ? '进行中 · 已定计划'
-                  : `一直拖着 · 已拖 ${span.isApprox ? '约 ' : ''}${span.days} 天`;
+                  ? it.reviewDueDate ? `进行中 · 计划 ${it.reviewDueDate}` : '进行中 · 已定计划'
+                  : `还没开始 · 已过 ${span.isApprox ? '约 ' : ''}${span.days} 天`;
+          const origKey = registerAsset(it.originMediaUrl);
+          const presKey = registerAsset(it.presentMediaUrl);
           const imgs = [
-            it.originMediaUrl ? `<figure><img src="${esc(it.originMediaUrl)}" alt="当年照片" /><figcaption>起于 ${esc(it.originDate)}</figcaption></figure>` : '',
-            it.presentMediaUrl ? `<figure><img src="${esc(it.presentMediaUrl)}" alt="做到照片" /><figcaption>做到于 ${esc(it.presentDate || state.serverToday)}</figcaption></figure>` : '',
+            origKey ? `<figure><img data-asset="${esc(origKey)}" alt="当年照片" /><figcaption>起于 ${esc(it.originDate)}</figcaption></figure>` : '',
+            presKey ? `<figure><img data-asset="${esc(presKey)}" alt="做到照片" /><figcaption>做到于 ${esc(it.presentDate || state.serverToday)}</figcaption></figure>` : '',
           ]
             .filter(Boolean)
             .join('');
           const ms = (it.milestones || [])
-            .map(
-              (m) =>
-                `<div class="ms"><strong>${esc(m.date)}</strong> ${esc(m.note)}${
-                  m.mediaUrl ? `<img src="${esc(m.mediaUrl)}" alt="后续照片" />` : ''
-                }</div>`
-            )
+            .map((m) => {
+              const mKey = registerAsset(m.mediaUrl);
+              return `<div class="ms"><strong>${esc(m.date)}</strong> ${esc(m.note)}${
+                mKey ? `<img data-asset="${esc(mKey)}" alt="后续照片" />` : ''
+              }</div>`;
+            })
             .join('');
           const searchHaystack = [
             it.title,
@@ -1685,6 +1889,7 @@
         })
         .join('\n');
 
+      const assetsPayload = JSON.stringify(mediaAssets).replaceAll('<', '\\u003c');
       return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -1698,7 +1903,7 @@
     main{max-width:780px;margin:0 auto}
     header{border-bottom:2px solid #231f1b;padding-bottom:1rem;margin-bottom:1.35rem}
     h1{margin:0 0 .35rem;font-size:1.85rem}
-    .sub{margin:0;color:#7b7166;font-family:system-ui,sans-serif;font-size:.88rem}
+    .sub{margin:0;color:#675e54;font-family:system-ui,sans-serif;font-size:.88rem}
     .stats{display:flex;flex-wrap:wrap;gap:.55rem 1.2rem;margin-top:.75rem;font-family:system-ui,sans-serif;font-size:.82rem;color:#4d453d}
     .toolbar{display:flex;flex-wrap:wrap;gap:.55rem;align-items:center;justify-content:space-between;margin-bottom:1.25rem;font-family:system-ui,sans-serif}
     .pills{display:flex;flex-wrap:wrap;gap:.35rem}
@@ -1709,21 +1914,21 @@
     .pbtn{background:#1f6349;border:1px solid #1f6349;color:#fff;border-radius:8px;padding:.36rem .78rem;font-size:.8rem;cursor:pointer}
     .card{background:#fffdf9;border:1px solid #e5ddd0;border-radius:12px;padding:1.35rem 1.5rem;margin-bottom:1.1rem;break-inside:avoid}
     .card.is-hidden{display:none}
-    .meta{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;font-family:system-ui,sans-serif;font-size:.78rem;color:#7b7166;margin-bottom:.45rem}
+    .meta{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;font-family:system-ui,sans-serif;font-size:.78rem;color:#675e54;margin-bottom:.45rem}
     .pill{padding:.12rem .52rem;border-radius:999px;font-weight:600}
     .pill.is-completed{background:#e7f3ee;color:#1f6349}
-    .pill.is-in_progress{background:#f4ecdc;color:#9b7432}
+    .pill.is-in_progress{background:#f4ecdc;color:#7a581d}
     .pill.is-pending{background:#faecea;color:#b4322a}
-    .pill.is-released{background:#f1ece2;color:#7b7166}
+    .pill.is-released{background:#f1ece2;color:#675e54}
     .card h2{margin:.2rem 0 .6rem;font-size:1.25rem}
     blockquote{margin:.5rem 0 .85rem;padding:.5rem .9rem;border-left:3px solid #9b7432;background:#f4ecdc;color:#4d453d}
-    .done{color:#1f6349}.rel{color:#7b7166}
+    .done{color:#1f6349}.rel{color:#675e54}
     .photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem;margin-top:.8rem}
     figure{margin:0}img{max-width:100%;max-height:360px;object-fit:contain;border-radius:8px;display:block;background:#f1ece2}
-    figcaption{font-family:system-ui,sans-serif;font-size:.76rem;color:#7b7166;margin-top:.25rem}
+    figcaption{font-family:system-ui,sans-serif;font-size:.76rem;color:#675e54;margin-top:.25rem}
     .ms-list{margin-top:.8rem;padding-left:.85rem;border-left:2px solid #9b7432}
     .ms{font-size:.9rem;margin-bottom:.5rem}
-    .empty{text-align:center;color:#7b7166;padding:2rem 1rem;font-family:system-ui,sans-serif}
+    .empty{text-align:center;color:#675e54;padding:2rem 1rem;font-family:system-ui,sans-serif}
     @media print{.toolbar{display:none!important}body{background:#fff;padding:0}.card{border-color:#d5cfc3}}
   </style>
 </head>
@@ -1735,17 +1940,17 @@
       <div class="stats">
         <span>已做到：<strong>${stageCounts.completed}</strong></span>
         <span>进行中：<strong>${stageCounts.in_progress}</strong></span>
-        <span>一直拖着：<strong>${stageCounts.pending}</strong></span>
+        <span>还没开始：<strong>${stageCounts.pending}</strong></span>
         <span>已撕掉：<strong>${stageCounts.released}</strong></span>
       </div>
     </header>
     <div class="toolbar">
       <div class="pills" role="group" aria-label="按进度筛选">
-        <button type="button" class="fbtn is-active" data-filter="all">全部 (${state.items.length})</button>
-        <button type="button" class="fbtn" data-filter="completed">已做到 (${stageCounts.completed})</button>
-        <button type="button" class="fbtn" data-filter="in_progress">进行中 (${stageCounts.in_progress})</button>
-        <button type="button" class="fbtn" data-filter="pending">一直拖着 (${stageCounts.pending})</button>
-        <button type="button" class="fbtn" data-filter="released">已撕掉 (${stageCounts.released})</button>
+        <button type="button" class="fbtn is-active" data-filter="all" aria-pressed="true">全部 (${state.items.length})</button>
+        <button type="button" class="fbtn" data-filter="completed" aria-pressed="false">已做到 (${stageCounts.completed})</button>
+        <button type="button" class="fbtn" data-filter="in_progress" aria-pressed="false">进行中 (${stageCounts.in_progress})</button>
+        <button type="button" class="fbtn" data-filter="pending" aria-pressed="false">还没开始 (${stageCounts.pending})</button>
+        <button type="button" class="fbtn" data-filter="released" aria-pressed="false">已撕掉 (${stageCounts.released})</button>
       </div>
       <div class="tools-right">
         <input id="capsule-search" class="search" type="search" placeholder="搜索离线回忆…" aria-label="搜索离线回忆" />
@@ -1755,8 +1960,16 @@
     <div id="capsule-list">${cards || '<p class="empty">暂无记录。</p>'}</div>
     <p id="capsule-empty" class="empty" style="display:none;">当前筛选条件下没有匹配的记录。</p>
   </main>
+  <script type="application/json" id="capsule-assets">${assetsPayload}</script>
   <script>
     (function () {
+      try {
+        var assets = JSON.parse(document.getElementById('capsule-assets').textContent || '{}');
+        document.querySelectorAll('img[data-asset]').forEach(function (img) {
+          var src = assets[img.getAttribute('data-asset')];
+          if (src) img.setAttribute('src', src);
+        });
+      } catch (e) {}
       var activeFilter = 'all';
       var query = '';
       var cards = Array.prototype.slice.call(document.querySelectorAll('#capsule-list .card'));
@@ -1775,7 +1988,11 @@
       document.querySelectorAll('.fbtn').forEach(function (btn) {
         btn.addEventListener('click', function () {
           activeFilter = btn.getAttribute('data-filter') || 'all';
-          document.querySelectorAll('.fbtn').forEach(function (b) { b.classList.toggle('is-active', b === btn); });
+          document.querySelectorAll('.fbtn').forEach(function (b) {
+            var active = b === btn;
+            b.classList.toggle('is-active', active);
+            b.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
           apply();
         });
       });

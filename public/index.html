@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#f6f2ea" />
+  <meta name="app-build" content="dev" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="改天" />
@@ -123,6 +124,14 @@
          主内容舞台
          ====================================================================== -->
     <main class="app-main">
+      <!-- 静默 PWA 新版本就绪提示条（绝不打断编辑或自动强刷） -->
+      <div id="pwa-update-banner" class="alert-strip alert-strip-update hidden" role="status" aria-live="polite">
+        <span>发现新版「改天」已就绪，刷新即可生效（本地记录不受影响）。</span>
+        <div style="display:flex;gap:0.45rem;align-items:center;">
+          <button type="button" id="btn-pwa-reload-update" class="btn btn-pine-outline">立即刷新</button>
+          <button type="button" id="btn-pwa-dismiss-update" class="text-link-quiet">稍后</button>
+        </div>
+      </div>
       <!-- ====================================================================
            视图 1：待结清（默认首页 — 所见即所得的真实清单 + 极简就地速记）
            ==================================================================== -->
@@ -165,21 +174,21 @@
                 <div class="quick-add-group">
                   <span class="quick-group-label">属于</span>
                   <div class="pill-choice-row" role="group" aria-label="选择分类">
-                    <button type="button" class="choice-chip is-selected" data-add-cat="kinship">家人</button>
-                    <button type="button" class="choice-chip" data-add-cat="bond">老友</button>
-                    <button type="button" class="choice-chip" data-add-cat="opus">想做的事</button>
-                    <button type="button" class="choice-chip" data-add-cat="self">自己</button>
+                    <button type="button" class="choice-chip is-selected" data-add-cat="kinship" aria-pressed="true">家人</button>
+                    <button type="button" class="choice-chip" data-add-cat="bond" aria-pressed="false">老友</button>
+                    <button type="button" class="choice-chip" data-add-cat="opus" aria-pressed="false">想做的事</button>
+                    <button type="button" class="choice-chip" data-add-cat="self" aria-pressed="false">自己</button>
                   </div>
                 </div>
 
                 <div class="quick-add-group">
                   <span class="quick-group-label">大概拖了</span>
                   <div class="pill-choice-row" role="group" aria-label="大概拖了多久">
-                    <button type="button" class="choice-chip" data-add-years="0">最近刚说起</button>
-                    <button type="button" class="choice-chip" data-add-years="1">约 1 年</button>
-                    <button type="button" class="choice-chip is-selected" data-add-years="3">约 3 年</button>
-                    <button type="button" class="choice-chip" data-add-years="5">5 年以上</button>
-                    <button type="button" class="choice-chip" data-add-years="custom">具体日期</button>
+                    <button type="button" class="choice-chip is-selected" data-add-years="0" aria-pressed="true">最近刚说起</button>
+                    <button type="button" class="choice-chip" data-add-years="1" aria-pressed="false">约 1 年</button>
+                    <button type="button" class="choice-chip" data-add-years="3" aria-pressed="false">约 3 年</button>
+                    <button type="button" class="choice-chip" data-add-years="5" aria-pressed="false">5 年以上</button>
+                    <button type="button" class="choice-chip" data-add-years="custom" aria-pressed="false">具体日期</button>
                   </div>
                   <span id="quick-gap-pill" class="quick-gap-pill mono-num"></span>
                 </div>
@@ -195,11 +204,11 @@
               </div>
 
               <div class="quick-photo-row">
-                <label class="photo-pick-trigger">
+                <button type="button" id="btn-pick-quick-photo" class="photo-pick-trigger">
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
                   <span>附一张当年旧照（可选）</span>
-                  <input id="quick-add-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" class="hidden" />
-                </label>
+                </button>
+                <input id="quick-add-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" class="hidden" aria-label="选择当年旧照" />
                 <div id="quick-photo-preview" class="photo-preview-bar hidden"></div>
               </div>
 
@@ -224,7 +233,7 @@
 
         <!-- 极轻一行示范提示（仅含初始示范记录时出现） -->
         <div id="sample-banner" class="sample-banner-quiet hidden">
-          <span id="sample-banner-text">下面有示范记录，帮你看清「一直拖着 / 进行中 / 已做到」的效果，随时可以一键清空。</span>
+          <span id="sample-banner-text">下面有示范记录，帮你看清「还没开始 / 进行中 / 已做到」的效果，随时可以一键清空。</span>
           <button type="button" id="btn-clear-samples" class="text-link-quiet">清空示范，只留自己的</button>
         </div>
 
@@ -239,19 +248,27 @@
 
           <div class="toolbar-controls-row">
             <div class="filter-pills" role="group" aria-label="按进度筛选">
-              <button type="button" class="filter-pill is-active" data-pending-filter="active">全部待结清 <span id="cnt-pending-all" class="mono-num"></span></button>
-              <button type="button" class="filter-pill" data-pending-filter="in_progress">进行中 <span id="cnt-in-progress" class="mono-num"></span></button>
-              <button type="button" class="filter-pill" data-pending-filter="pending">一直拖着 <span id="cnt-waiting" class="mono-num"></span></button>
+              <button type="button" class="filter-pill is-active" data-pending-filter="active" aria-pressed="true">全部待结清 <span id="cnt-pending-all" class="mono-num"></span></button>
+              <button type="button" class="filter-pill" data-pending-filter="in_progress" aria-pressed="false">进行中 <span id="cnt-in-progress" class="mono-num"></span></button>
+              <button type="button" class="filter-pill" data-pending-filter="pending" aria-pressed="false">还没开始 <span id="cnt-waiting" class="mono-num"></span></button>
             </div>
 
             <div class="sort-stats-group">
               <select id="pending-sort-select" class="sort-select" aria-label="排序方式">
-                <option value="overdue">进行中优先 · 按拖得最久</option>
+                <option value="overdue">进行中优先 · 按临近计划/挂念久</option>
                 <option value="updated">按最近更新</option>
                 <option value="oldest">按最早说起</option>
               </select>
               <span id="pending-stats-summary" class="field-hint mono-num"></span>
             </div>
+          </div>
+
+          <div class="cat-filter-row" role="group" aria-label="按分类筛选">
+            <button type="button" class="cat-chip is-active" data-pending-cat="all" aria-pressed="true">全部分类</button>
+            <button type="button" class="cat-chip" data-pending-cat="kinship" aria-pressed="false">家人</button>
+            <button type="button" class="cat-chip" data-pending-cat="bond" aria-pressed="false">老友</button>
+            <button type="button" class="cat-chip" data-pending-cat="opus" aria-pressed="false">想做的事</button>
+            <button type="button" class="cat-chip" data-pending-cat="self" aria-pressed="false">自己</button>
           </div>
         </div>
 
@@ -281,9 +298,9 @@
 
           <div class="toolbar-controls-row">
             <div class="filter-pills" role="group" aria-label="筛选已了结类型">
-              <button type="button" class="filter-pill is-active" data-history-filter="history">全部 <span id="cnt-history-all" class="mono-num"></span></button>
-              <button type="button" class="filter-pill" data-history-filter="completed">已做到 <span id="cnt-completed" class="mono-num"></span></button>
-              <button type="button" class="filter-pill" data-history-filter="released">已撕掉 <span id="cnt-released" class="mono-num"></span></button>
+              <button type="button" class="filter-pill is-active" data-history-filter="history" aria-pressed="true">全部 <span id="cnt-history-all" class="mono-num"></span></button>
+              <button type="button" class="filter-pill" data-history-filter="completed" aria-pressed="false">已做到 <span id="cnt-completed" class="mono-num"></span></button>
+              <button type="button" class="filter-pill" data-history-filter="released" aria-pressed="false">已撕掉 <span id="cnt-released" class="mono-num"></span></button>
             </div>
             <span id="history-stats-summary" class="field-hint mono-num"></span>
           </div>
@@ -293,46 +310,18 @@
       </section>
 
       <!-- ====================================================================
-           视图 3：设置与备份（清爽直白，像系统设置一样好用）
+           视图 3：设置与备份（先讲清数据在哪、怎么带走，再调阅读与声音）
            ==================================================================== -->
       <section id="view-settings" class="app-view" role="tabpanel" aria-label="设置与备份">
         <header class="view-header">
           <div>
             <h1 class="view-title">设置与备份</h1>
-            <p class="view-subtitle">换一张舒服的纸色，或者把你的记录印成纪念册、离线保存带走。</p>
+            <p class="view-subtitle">查看你的数据存储位置，随时印成纪念册、备份带走，或者换一张舒服的纸色。</p>
           </div>
         </header>
 
         <section class="clean-drawer-card">
-          <h2>阅读与声音</h2>
-          <div class="prefs-grid">
-            <div class="pref-row">
-              <div>
-                <strong>纸张配色</strong>
-                <p class="field-hint" style="margin:0;">白天推荐暖棉纸，晚上翻看可切到夜间书房。</p>
-              </div>
-              <div class="theme-switcher-pills" role="group" aria-label="选择纸张配色">
-                <button type="button" class="theme-opt-btn is-active" data-set-theme="cotton">暖棉纸</button>
-                <button type="button" class="theme-opt-btn" data-set-theme="ivory">素宣白</button>
-                <button type="button" class="theme-opt-btn" data-set-theme="night">夜间书房</button>
-              </div>
-            </div>
-
-            <div class="pref-row">
-              <div>
-                <strong>盖章与提示音效</strong>
-                <p class="field-hint" style="margin:0;">完成打卡、撕掉放下和倒计时结束时的轻柔提示音。</p>
-              </div>
-              <label class="toggle-switch-label">
-                <input id="chk-pref-sound" type="checkbox" checked />
-                <span>开启音效</span>
-              </label>
-            </div>
-          </div>
-        </section>
-
-        <section class="clean-drawer-card">
-          <h2>留念与备份</h2>
+          <h2>数据存储与备份</h2>
           <p id="settings-privacy-note" class="section-subnote">所有文字与照片都只存在你自己的设备本地，不上传云端，也不需要登录账号。</p>
 
           <div id="storage-health-card" class="storage-health-card">
@@ -354,6 +343,10 @@
               <span id="storage-persist-note" class="field-hint">建议开启浏览器持久存储保护，并定期导出一份 `.JSON` 备份防清缓存丢失。</span>
               <button type="button" id="btn-request-persist" class="btn btn-quiet">开启防清理保护</button>
             </div>
+            <div id="pwa-version-row" class="storage-persist-row hidden">
+              <span id="pwa-version-note" class="field-hint mono-num">离线缓存就绪</span>
+              <button type="button" id="btn-check-sw-update" class="btn btn-quiet">检查更新</button>
+            </div>
           </div>
 
           <div class="settings-export-list">
@@ -368,7 +361,7 @@
             <div class="pref-row">
               <div>
                 <strong>做成纪念册 / 保存 PDF</strong>
-                <p class="field-hint" style="margin:0;">排成书页版式，打开后打印或存成精美 PDF 留念。</p>
+                <p class="field-hint" style="margin:0;">排成书页版式，支持选范围打印或存成精美 PDF 留念。</p>
               </div>
               <a id="link-open-book" href="./book.html" target="_blank" rel="noopener" class="btn btn-primary">打开纪念册</a>
             </div>
@@ -376,7 +369,7 @@
             <div class="pref-row">
               <div>
                 <strong>存一份离线回忆网页</strong>
-                <p class="field-hint" style="margin:0;">打包成单个网页文件，存进网盘或发给自己，以后没网也能直接打开。</p>
+                <p class="field-hint" style="margin:0;">打包成单个网页文件，存进网盘或发给自己，以后没网也能直接打开搜索与打印。</p>
               </div>
               <a id="link-export-capsule" href="/api/export/capsule.html" class="btn" download>下载网页 (.HTML)</a>
             </div>
@@ -384,14 +377,12 @@
             <div class="pref-row">
               <div>
                 <strong>换设备无损备份 / 恢复</strong>
-                <p class="field-hint" style="margin:0;">包含全部文字与原图，手机与电脑之间可随时一键互导还原。</p>
+                <p class="field-hint" style="margin:0;">包含全部记录与已保存的照片，手机与电脑之间可随时互导还原（请妥善保管含私人文字和照片的备份文件）。</p>
               </div>
               <div style="display:flex;gap:0.5rem;flex-wrap:wrap;align-items:center;">
                 <a id="link-export-backup" href="/api/export/backup.json" class="btn" download>导出备份</a>
-                <label class="btn btn-quiet" style="cursor:pointer;">
-                  <span>恢复备份</span>
-                  <input id="input-restore-backup" type="file" accept="application/json,.json" class="hidden" />
-                </label>
+                <button type="button" id="btn-trigger-restore" class="btn btn-quiet">恢复备份</button>
+                <input id="input-restore-backup" type="file" accept="application/json,.json" class="hidden" aria-label="选择备份文件恢复" />
               </div>
             </div>
             <div id="restore-confirm-box" class="interceptor-alert hidden" style="margin-top:0.25rem;"></div>
@@ -406,12 +397,40 @@
             </details>
           </div>
         </section>
+
+        <section class="clean-drawer-card">
+          <h2>阅读与声音</h2>
+          <div class="prefs-grid">
+            <div class="pref-row">
+              <div>
+                <strong>纸张配色</strong>
+                <p class="field-hint" style="margin:0;">白天推荐暖棉纸，晚上翻看可切到夜间书房。</p>
+              </div>
+              <div class="theme-switcher-pills" role="group" aria-label="选择纸张配色">
+                <button type="button" class="theme-opt-btn is-active" data-set-theme="cotton" aria-pressed="true">暖棉纸</button>
+                <button type="button" class="theme-opt-btn" data-set-theme="ivory" aria-pressed="false">素宣白</button>
+                <button type="button" class="theme-opt-btn" data-set-theme="night" aria-pressed="false">夜间书房</button>
+              </div>
+            </div>
+
+            <div class="pref-row">
+              <div>
+                <strong>盖章与提示音效</strong>
+                <p class="field-hint" style="margin:0;">完成留念、撕掉放下和倒计时结束时的轻柔提示音。</p>
+              </div>
+              <label class="toggle-switch-label">
+                <input id="chk-pref-sound" type="checkbox" checked />
+                <span>开启音效</span>
+              </label>
+            </div>
+          </div>
+        </section>
       </section>
     </main>
 
     <!-- 移动端底部固定 3-Tab 导航栏 -->
     <nav class="mobile-bottom-nav mobile-bottom-nav-3" aria-label="底部导航">
-      <button type="button" class="mobile-nav-item is-active" data-route="pending">
+      <button type="button" class="mobile-nav-item is-active" data-route="pending" aria-current="page">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="18" rx="2.5"/><path d="M8 10h8M8 15h5"/></svg>
         <span>待结清</span>
       </button>
@@ -432,7 +451,7 @@
   <div id="detail-drawer-backdrop" class="detail-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="detail-drawer-title">
     <aside class="detail-slideover">
       <div class="detail-slideover-head">
-        <span id="detail-status-pill" class="detail-status-pill">一直拖着</span>
+        <span id="detail-status-pill" class="detail-status-pill">还没开始</span>
         <button type="button" id="btn-close-detail" class="icon-only-btn" aria-label="关闭详情">
           <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12"/></svg>
         </button>

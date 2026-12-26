@@ -822,11 +822,166 @@ test('browser local-store engine (GitHub Pages / PWA mode) lifecycle & desktop S
   const mdText = String(await phone2.exportSingleMarkdown());
   assert.ok(mdText.includes('约小陈周六吃火锅') && mdText.includes('已做到'));
 
-  // Commemorative book supports synced paper themes with white @media print override, clickable TOC anchors, and long-word wrapping
+  // Commemorative book supports synced paper themes with white @media print override, clickable TOC anchors, scope/privacy controls, lightbox, and decode-before-print
   const bookHtml = readFileSync(resolve('public/book.html'), 'utf8');
   assert.ok(bookHtml.includes('html[data-theme="night"]') && bookHtml.includes('remainder_theme_v1'));
   assert.ok(bookHtml.includes('href="#story-') && bookHtml.includes('id="story-'));
-  assert.ok(bookHtml.includes('overflow-wrap: anywhere'));
+  assert.ok(bookHtml.includes('id="sel-book-scope"') && bookHtml.includes('id="chk-hide-release"') && bookHtml.includes('id="book-lightbox"'));
+  assert.ok(bookHtml.includes('img.decode') && bookHtml.includes('overflow-wrap: anywhere'));
+});
+
+test('Deep polish regressions: same-ID restore memory guard, RAM-only storage refusal, plan reviewDueDate + RFC5545 ICS, deduplicated HTML archive, and WCAG semantic controls', async (t) => {
+  const vm = await import('node:vm');
+  const localStoreCode = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const makeLsCtx = (extra: Record<string, unknown> = {}) => {
+    const c: Record<string, unknown> = {
+      console, TextEncoder, Buffer, Uint8Array, Uint32Array, DataView, ArrayBuffer,
+      crypto: globalThis.crypto, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map,
+      String, Number, Boolean, Error, RegExp, Promise,
+      ...extra,
+    };
+    c.globalThis = c;
+    vm.createContext(c);
+    vm.runInContext(localStoreCode, c);
+    const target = (c.window as Record<string, unknown> | undefined) ?? c;
+    return target.GaitianLocalStore as { createLocalStore: (o?: Record<string, unknown>) => Record<string, (...a: unknown[]) => Promise<unknown>> };
+  };
+
+  // 1. Browser restore MUST block same-ID older backup from wiping completed memories/photos/notes!
+  const lsApi = makeLsCtx().createLocalStore({ clock });
+  await lsApi.handleApi('/api/samples', { method: 'DELETE' });
+  const s1 = (await lsApi.handleApi('/api/items', {
+    method: 'POST',
+    body: { category: 'kinship', title: '带爸妈去体检', originDate: '2025-01-01', originQuote: '今年一定安排' },
+  })) as LedgerStateResponse;
+  const itemId = s1.items[0].id;
+  const oldBackup = JSON.parse(JSON.stringify(await lsApi.exportBackup())) as BackupBundle;
+
+  // Plan with explicit reviewDueDate (intent: 'plan' does NOT lock presentDate!)
+  const afterPlan = (await lsApi.handleApi(`/api/items/${encodeURIComponent(itemId)}/spark`, {
+    method: 'POST',
+    body: { intent: 'plan', firstStepAction: '本周六上午八点陪爸妈去三甲医院体检', reviewDueDate: '2027-01-03' },
+  })) as LedgerStateResponse;
+  assert.equal(afterPlan.items[0].reviewDueDate, '2027-01-03');
+  assert.equal(afterPlan.items[0].presentDate, null);
+
+  // Previewing oldBackup over planned item warns of same-ID regression (regressedCount === 1, blockedCount === 0)
+  const planDiff = (await lsApi.previewBackupImport(oldBackup)) as Record<string, number>;
+  assert.equal(planDiff.regressedCount, 1);
+  assert.equal(planDiff.blockedCount, 0);
+
+  // Complete the item with feeling + photo -> now oldBackup MUST be blocked in preview AND import!
+  await lsApi.handleApi(`/api/items/${encodeURIComponent(itemId)}/spark`, {
+    method: 'POST',
+    body: { intent: 'complete', presentNote: '全部指标都很健康，松了一口气', presentDate: '2026-12-25', presentMediaDataUrl: original },
+  });
+  const doneDiff = (await lsApi.previewBackupImport(oldBackup)) as Record<string, number>;
+  assert.equal(doneDiff.removedPersonalCount, 0);
+  assert.equal(doneDiff.blockedCount, 1, 'Preview must flag same-ID completed memory regression as blocked');
+  await assert.rejects(
+    () => lsApi.importBackup(oldBackup),
+    (err: { code?: string; status?: number }) => err.code === 'SEAL_IMMUTABLE' && err.status === 409
+  );
+  const stillDone = (await lsApi.getState()) as LedgerStateResponse;
+  assert.equal(stillDone.items[0].presentNote, '全部指标都很健康，松了一口气');
+
+  // 2. Desktop SQLite also supports intent:'plan' reviewDueDate AND blocks same-ID presentNote/photo erasure even if presentDate matches
+  const desktopDir = tempDir(t);
+  const store = new RemainderStore(desktopDir, clock);
+  try {
+    store.deleteSamples();
+    store.createItem({ category: 'bond', title: '约老林吃烤鱼', originDate: '2025-05-01', originQuote: '改天约' });
+    const dId = store.getState().items[0].id;
+    store.spark(dId, { intent: 'plan', firstStepAction: '周五发消息约周六晚上烤鱼', reviewDueDate: '2027-01-09' });
+    assert.equal(store.getState().items[0].reviewDueDate, '2027-01-09');
+    assert.equal(store.getState().items[0].presentDate, null);
+
+    store.spark(dId, { intent: 'complete', presentNote: '见到了聊了三小时', presentDate: '2026-12-25', presentMediaDataUrl: original });
+    const latestBackup = store.exportBackup();
+    const tamperedNoteWipe: BackupBundle = {
+      ...latestBackup,
+      items: latestBackup.items.map((it) => ({ ...it, presentNote: null })),
+    };
+    const { bundleHash: _ignore, ...payloadNoHash } = tamperedNoteWipe;
+    tamperedNoteWipe.bundleHash = hash(canonicalJson(payloadNoHash));
+    assert.throws(() => store.importBackup(tamperedNoteWipe), { code: 'SEAL_IMMUTABLE' });
+  } finally {
+    store.close();
+  }
+
+  // 3. Browser with NEITHER IndexedDB NOR working localStorage MUST reject instead of pretending RAM-only save succeeded
+  const ramBlockedStore = makeLsCtx({ window: {} }).createLocalStore({ clock });
+  await assert.rejects(
+    () => ramBlockedStore.getState(),
+    (err: { code?: string }) => err.code === 'STORAGE_UNAVAILABLE'
+  );
+
+  // 4. Offline HTML archive deduplicates repeated Base64 photos into capsule-assets (8 items sharing 1 photo -> embedded ONCE!)
+  const dedupStore = makeLsCtx().createLocalStore({ clock });
+  await dedupStore.handleApi('/api/samples', { method: 'DELETE' });
+  for (let i = 0; i < 8; i++) {
+    await dedupStore.handleApi('/api/items', {
+      method: 'POST',
+      body: { category: 'bond', title: `共享照片事项 ${i}`, originDate: '2026-12-25', originQuote: '测试去重', originMediaDataUrl: original },
+    });
+  }
+  const dedupHtml = String(await dedupStore.exportCapsuleHtml());
+  assert.equal(dedupHtml.split(original).length - 1, 1, 'Shared photo data URL must be embedded exactly once across 8 referencing cards');
+  assert.ok(dedupHtml.includes('id="capsule-assets"') && dedupHtml.includes('data-asset="m0"'));
+
+  // 5. Frontend checks: default quickAddYears==='0', category filtering & nearer reviewDueDate sorting, RFC 5545 folded UTC ICS, and non-nested semantic card buttons
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  const appCtx: Record<string, unknown> = {
+    document: { getElementById: () => null, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    TextEncoder,
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(appCtx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), appCtx);
+
+  assert.equal(vm.runInContext('quickAddYears', appCtx), '0', 'Quick-Add must default to 0 (最近刚说起), never fake 3 years');
+
+  const orderedByPlanAndCat = JSON.parse(String(vm.runInContext(`JSON.stringify((() => {
+    const items = [
+      { id: 'p-far', title: '远期计划', category: 'bond', status: 'sparked', firstStepAction: '下月约饭', reviewDueDate: '2027-01-20', originDate: '2025', elapsedDays: 500 },
+      { id: 'p-near', title: '临近计划', category: 'kinship', status: 'sparked', firstStepAction: '明天回家', reviewDueDate: '2026-12-26', originDate: '2026', elapsedDays: 10 },
+      { id: 'p-nodate', title: '无日期计划', category: 'kinship', status: 'sparked', firstStepAction: '有空联系', reviewDueDate: null, originDate: '2023', elapsedDays: 1000 },
+    ];
+    return {
+      allActive: filterAndSortItems(items, 'active', '', 'overdue', 'all').map(i => i.id),
+      onlyKin: filterAndSortItems(items, 'active', '', 'overdue', 'kinship').map(i => i.id),
+      cardHtml: buildMasterCardHtml(items[1]),
+      icsWithDate: buildPlanIcsContent(items[1], { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+      icsTonight: buildPlanIcsContent({ id: 't1', title: '今晚给妈妈打一通很长很温暖不催挂的长视频电话顺便聊聊过年回家的机票安排', category: 'kinship', firstStepAction: '今晚八点打视频电话', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    };
+  })())`, appCtx))) as {
+    allActive: string[];
+    onlyKin: string[];
+    cardHtml: string;
+    icsWithDate: { content: string; targetYmd: string; timeLabel: string };
+    icsTonight: { content: string; targetYmd: string; timeLabel: string };
+  };
+  assert.deepEqual(orderedByPlanAndCat.allActive, ['p-near', 'p-far', 'p-nodate']);
+  assert.deepEqual(orderedByPlanAndCat.onlyKin, ['p-near', 'p-nodate']);
+  assert.ok(orderedByPlanAndCat.cardHtml.includes('<button type="button" class="master-card-main"') && !orderedByPlanAndCat.cardHtml.includes('role="button"'));
+  assert.equal(orderedByPlanAndCat.icsWithDate.targetYmd, '2026-12-26');
+  const expectedIcsStart = new Date(2026, 11, 26, 10, 0, 0).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  const expectedIcsEnd = new Date(2026, 11, 26, 10, 30, 0).toISOString().replace(/[-:]|\.\d{3}/g, '');
+  assert.ok(orderedByPlanAndCat.icsWithDate.content.includes('DTSTAMP:20261225T080000Z'));
+  assert.ok(orderedByPlanAndCat.icsWithDate.content.includes(`DTSTART:${expectedIcsStart}`));
+  assert.ok(orderedByPlanAndCat.icsWithDate.content.includes(`DTEND:${expectedIcsEnd}`));
+  assert.equal(orderedByPlanAndCat.icsTonight.targetYmd, '2026-12-25');
+  assert.equal(orderedByPlanAndCat.icsTonight.timeLabel, '20:00');
+  for (const line of orderedByPlanAndCat.icsTonight.content.split('\r\n')) {
+    assert.ok(Buffer.byteLength(line, 'utf8') <= 75, `ICS line exceeded 75 octets: ${line}`);
+  }
+
+  // 6. SW & CI release pipeline hygiene checks
+  const swCode = readFileSync(resolve('public/sw.js'), 'utf8');
+  assert.ok(swCode.includes("cache: 'no-cache'") && swCode.includes('resp.status >= 500') && swCode.includes('SKIP_WAITING'));
+  const ciYaml = readFileSync(resolve('.github/workflows/deploy-pages.yml'), 'utf8');
+  assert.ok(ciYaml.includes('Stamp PWA Cache Version') && ciYaml.includes('GITHUB_SHA'));
 });
 
 test('data-safety hardening: plan/complete intent split, pure-photo completion, strict backup rejection, concurrent writes, and frozen wait span', async (t) => {
@@ -1497,4 +1652,721 @@ test('Milestone 2 UX polish: live invitation preview/edit, completed summary rec
   for (const fn of elListeners.get('btn-pwa-install:click') || []) await fn({});
   assert.equal(promptCalled, 1);
   assert.equal((getMockEl('pwa-install-row').classList as { contains: (c: string) => boolean }).contains('hidden'), true);
+});
+
+test('Round 2 Codex review blocking regressions: non-empty memory overwrite, personal-to-sample downgrade, slotted dueDate lock, browser seal/verdict verification, quota-full read/export, revive draft guard, weekday UTC ICS, and WCAG AA token contrast', async (t) => {
+  const vm = await import('node:vm');
+  const localStoreCode = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const rehashBundle = <T extends object>(bundle: T): T & { bundleHash: string } => {
+    const payload = JSON.parse(JSON.stringify(bundle)) as Record<string, unknown>;
+    delete payload.bundleHash;
+    return { ...(payload as T), bundleHash: hash(canonicalJson(payload)) };
+  };
+  const makeLsCtx = (extra: Record<string, unknown> = {}) => {
+    const c: Record<string, unknown> = {
+      console, TextEncoder, Buffer, Uint8Array, Uint32Array, DataView, ArrayBuffer,
+      crypto: globalThis.crypto, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map,
+      String, Number, Boolean, Error, RegExp, Promise,
+      ...extra,
+    };
+    c.globalThis = c;
+    vm.createContext(c);
+    vm.runInContext(localStoreCode, c);
+    const target = (c.window as Record<string, unknown> | undefined) ?? c;
+    return target.GaitianLocalStore as { createLocalStore: (o?: Record<string, unknown>) => Record<string, (...a: unknown[]) => Promise<unknown>> };
+  };
+
+  // BLOCK #1 & #2: Same-ID non-empty presentNote/presentMediaUrl replacement AND uncompleted personal->sample downgrade MUST be blocked on BOTH desktop & browser!
+  const desktopDir = tempDir(t);
+  const dStore = new RemainderStore(desktopDir, clock);
+  let completedDesktopBundle: BackupBundle;
+  let uncompletedPersonalId: string;
+  let sealedVerdictBundle: BackupBundle;
+  try {
+    dStore.deleteSamples();
+    dStore.createItem({ category: 'bond', title: '陪老同学喝茶', originDate: '2025-02-01', originQuote: '改天喝茶' });
+    const doneId = dStore.getState().items[0].id;
+    dStore.spark(doneId, {
+      intent: 'complete',
+      firstStepAction: '本周六下午三点去茶馆碰面',
+      presentNote: '聊了一整个下午非常踏实',
+      presentDate: '2026-12-25',
+      presentMediaDataUrl: original,
+    });
+    dStore.createItem({ category: 'self', title: '整理书房书架', originDate: '2026-01-01', originQuote: '一直没动' });
+    uncompletedPersonalId = dStore.getState().items.find((i) => i.title === '整理书房书架')!.id;
+    completedDesktopBundle = dStore.exportBackup();
+
+    // Test BLOCK #1 on desktop: replacing non-empty presentNote with a different non-empty string (same presentDate) -> SEAL_IMMUTABLE
+    const swappedNote = rehashBundle({
+      ...completedDesktopBundle,
+      items: completedDesktopBundle.items.map((it) => (it.id === doneId ? { ...it, presentNote: '被篡改替换的新文字' } : it)),
+    }) as unknown as BackupBundle;
+    assert.throws(() => dStore.importBackup(swappedNote), { code: 'SEAL_IMMUTABLE' });
+
+    // Test BLOCK #1 on desktop: replacing non-empty presentMediaUrl with a DIFFERENT valid blob -> SEAL_IMMUTABLE
+    const altSha = hash(Buffer.from(progress.split(',')[1], 'base64'));
+    const altFilename = `${altSha}.png`;
+    const swappedMedia = rehashBundle({
+      ...completedDesktopBundle,
+      mediaBlobs: { [altFilename]: { mimeType: 'image/png', base64: progress.split(',')[1] } },
+      items: completedDesktopBundle.items.map((it) => (it.id === doneId ? { ...it, presentMediaUrl: `/api/media/${altFilename}` } : it)),
+    }) as unknown as BackupBundle;
+    assert.throws(() => dStore.importBackup(swappedMedia), { code: 'SEAL_IMMUTABLE' });
+
+    // Test BLOCK #2 on desktop: downgrading an uncompleted personal item back to isSample: true -> SEAL_IMMUTABLE
+    const sampleDowngrade = rehashBundle({
+      ...completedDesktopBundle,
+      items: completedDesktopBundle.items.map((it) => (it.id === uncompletedPersonalId ? { ...it, isSample: true } : it)),
+    }) as unknown as BackupBundle;
+    assert.throws(() => dStore.importBackup(sampleDowngrade), { code: 'SEAL_IMMUTABLE' });
+
+    // Test BLOCK #3 on desktop: unsealed slotted item CANNOT clear reviewDueDate via spark(intent:'plan'), MUST stay exportable & re-importable
+    dStore.createRule(rule);
+    const ruleId = dStore.getState().rules[0].id;
+    dStore.slot(uncompletedPersonalId, {
+      firstStepAction: '今晚清理书架第一层并拍照归档',
+      killList: '停刷两小时短视频',
+      fearTruth: '怕整理到一半没耐心',
+      falsifiableMilestone: '2027-01-10 前书架清空归类并拍完对比照',
+      reviewDueDate: '2027-01-10',
+      acknowledgedRuleIds: [ruleId],
+      sealNow: false,
+    });
+    assert.throws(
+      () => dStore.spark(uncompletedPersonalId, { intent: 'plan', firstStepAction: '本周六上午继续整理书架第二层', reviewDueDate: null }),
+      { statusCode: 422 }
+    );
+    dStore.spark(uncompletedPersonalId, { intent: 'plan', firstStepAction: '本周六上午继续整理书架第二层', reviewDueDate: '2027-01-18' });
+    assert.equal(dStore.getState().items.find((i) => i.id === uncompletedPersonalId)!.reviewDueDate, '2027-01-18');
+    // Now seal + add verdict to build a sealed backup for BLOCK #4 browser verification
+    dStore.sealItem(uncompletedPersonalId, {});
+    dStore.verdict(uncompletedPersonalId, { outcome: 'fulfilled', reflection: '已经按约整理完成并留好对照照片' });
+    sealedVerdictBundle = dStore.exportBackup();
+  } finally {
+    dStore.close();
+  }
+
+  // Test BLOCK #1, #2, #3, #4 on browser local-store.js!
+  const browserStore = makeLsCtx().createLocalStore({ clock });
+  await browserStore.importBackup(completedDesktopBundle);
+  const bDone = ((await browserStore.getState()) as LedgerStateResponse).items.find((i) => i.title === '陪老同学喝茶')!;
+  const bSwappedNote = rehashBundle({
+    ...completedDesktopBundle,
+    items: completedDesktopBundle.items.map((it) => (it.id === bDone.id ? { ...it, presentNote: '浏览器被替换感言' } : it)),
+  });
+  const bSwappedPreview = (await browserStore.previewBackupImport(bSwappedNote)) as Record<string, number>;
+  assert.equal(bSwappedPreview.blockedCount, 1);
+  await assert.rejects(() => browserStore.importBackup(bSwappedNote), (e: { code?: string }) => e.code === 'SEAL_IMMUTABLE');
+
+  const altShaB = hash(Buffer.from(progress.split(',')[1], 'base64'));
+  const altFileB = `${altShaB}.png`;
+  const bSwappedMedia = rehashBundle({
+    ...completedDesktopBundle,
+    mediaBlobs: { [altFileB]: { mimeType: 'image/png', base64: progress.split(',')[1] } },
+    items: completedDesktopBundle.items.map((it) => (it.id === bDone.id ? { ...it, presentMediaUrl: `/api/media/${altFileB}` } : it)),
+  });
+  await assert.rejects(() => browserStore.importBackup(bSwappedMedia), (e: { code?: string }) => e.code === 'SEAL_IMMUTABLE');
+
+  const bSampleDowngrade = rehashBundle({
+    ...completedDesktopBundle,
+    items: completedDesktopBundle.items.map((it) => (it.id === uncompletedPersonalId ? { ...it, isSample: true } : it)),
+  });
+  const bDowngradePrev = (await browserStore.previewBackupImport(bSampleDowngrade)) as Record<string, number>;
+  assert.equal(bDowngradePrev.blockedCount, 1);
+  await assert.rejects(() => browserStore.importBackup(bSampleDowngrade), (e: { code?: string }) => e.code === 'SEAL_IMMUTABLE');
+
+  // Browser preview detects reviewDueDate erasure on uncompleted planned item
+  const plannedStore = makeLsCtx().createLocalStore({ clock });
+  await plannedStore.handleApi('/api/samples', { method: 'DELETE' });
+  const pState = (await plannedStore.handleApi('/api/items', {
+    method: 'POST',
+    body: { category: 'self', title: '带计划日期事项', originDate: '2026-01-01', originQuote: '测试计划日期' },
+  })) as LedgerStateResponse;
+  const pId = pState.items[0].id;
+  await plannedStore.handleApi(`/api/items/${encodeURIComponent(pId)}/spark`, {
+    method: 'POST',
+    body: { intent: 'plan', firstStepAction: '明天上午去公园跑三公里', reviewDueDate: '2026-12-26' },
+  });
+  const pBundle = JSON.parse(JSON.stringify(await plannedStore.exportBackup())) as BackupBundle;
+  const pLostDate = rehashBundle({
+    ...pBundle,
+    items: pBundle.items.map((it) => ({ ...it, reviewDueDate: null })),
+  });
+  const pPrev = (await plannedStore.previewBackupImport(pLostDate)) as Record<string, number>;
+  assert.equal(pPrev.regressedCount, 1, 'Preview must warn when backup erases reviewDueDate on a planned item');
+
+  // Browser BLOCK #3: unsealed slotted item refuses clearing reviewDueDate
+  const slottedBrowser = makeLsCtx().createLocalStore({ clock });
+  const unsealedSlotted = rehashBundle({
+    ...sealedVerdictBundle,
+    items: sealedVerdictBundle.items.map((it) =>
+      it.id === uncompletedPersonalId ? { ...it, sealHash: null, sealedAt: null, verdicts: [] } : it
+    ),
+  });
+  await slottedBrowser.importBackup(unsealedSlotted);
+  await assert.rejects(
+    () => slottedBrowser.handleApi(`/api/items/${encodeURIComponent(uncompletedPersonalId)}/spark`, {
+      method: 'POST',
+      body: { intent: 'plan', firstStepAction: '周六清理书架', reviewDueDate: null },
+    }),
+    (e: { status?: number }) => e.status === 422
+  );
+
+  // Browser BLOCK #4: cryptographic verification of sealHash, verdict entryHash chain, and required slotted fields!
+  const verifyBrowser = makeLsCtx().createLocalStore({ clock });
+  const tamperedSeal = rehashBundle({
+    ...sealedVerdictBundle,
+    items: sealedVerdictBundle.items.map((it) =>
+      it.id === uncompletedPersonalId ? { ...it, killList: '偷偷改掉封存内容' } : it
+    ),
+  });
+  await assert.rejects(() => verifyBrowser.previewBackupImport(tamperedSeal), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+  await assert.rejects(() => verifyBrowser.importBackup(tamperedSeal), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  const tamperedVerdict = rehashBundle({
+    ...sealedVerdictBundle,
+    items: sealedVerdictBundle.items.map((it) =>
+      it.id === uncompletedPersonalId
+        ? { ...it, verdicts: it.verdicts.map((v) => ({ ...v, reflection: '篡改过的核验记录内容' })) }
+        : it
+    ),
+  });
+  await assert.rejects(() => verifyBrowser.importBackup(tamperedVerdict), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  const missingSlottedDue = rehashBundle({
+    ...unsealedSlotted,
+    items: (unsealedSlotted.items as Array<Record<string, unknown>>).map((it) =>
+      it.id === uncompletedPersonalId ? { ...it, reviewDueDate: null } : it
+    ),
+  });
+  await assert.rejects(() => verifyBrowser.importBackup(missingSlottedDue), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  // Round-2 BLOCK #1: browser MUST reject (1) sealed item downgraded to sparked + null slotIndex, (2) slotIndex > totalOpusSlots, (3) duplicate slotIndex!
+  const sealedAsSparked = rehashBundle({
+    ...sealedVerdictBundle,
+    items: sealedVerdictBundle.items.map((it) =>
+      it.id === uncompletedPersonalId ? { ...it, status: 'sparked', slotIndex: null } : it
+    ),
+  });
+  await assert.rejects(() => verifyBrowser.previewBackupImport(sealedAsSparked), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+  await assert.rejects(() => verifyBrowser.importBackup(sealedAsSparked), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  const outOfRangeSlot = rehashBundle({
+    ...unsealedSlotted,
+    items: (unsealedSlotted.items as Array<Record<string, unknown>>).map((it) =>
+      it.id === uncompletedPersonalId ? { ...it, slotIndex: 999 } : it
+    ),
+  });
+  await assert.rejects(() => verifyBrowser.previewBackupImport(outOfRangeSlot), (e: { code?: string }) => e.code === 'SLOT_CONFLICT');
+  await assert.rejects(() => verifyBrowser.importBackup(outOfRangeSlot), (e: { code?: string }) => e.code === 'SLOT_CONFLICT');
+
+  const dupSlotItem = {
+    ...(unsealedSlotted.items as Array<Record<string, unknown>>).find((it) => it.id === uncompletedPersonalId)!,
+    id: 'dup-slot-item-2',
+    title: '重复名额项',
+    slotIndex: 1,
+  };
+  const dupSlotBundle = rehashBundle({
+    ...unsealedSlotted,
+    items: [...(unsealedSlotted.items as Array<Record<string, unknown>>), dupSlotItem],
+  });
+  await assert.rejects(() => verifyBrowser.previewBackupImport(dupSlotBundle), (e: { code?: string }) => e.code === 'SLOT_CONFLICT');
+  await assert.rejects(() => verifyBrowser.importBackup(dupSlotBundle), (e: { code?: string }) => e.code === 'SLOT_CONFLICT');
+
+  // Untampered sealed + verdict bundle imports cleanly into browser!
+  const importedSealed = (await verifyBrowser.importBackup(sealedVerdictBundle)) as LedgerStateResponse;
+  assert.equal(importedSealed.items.find((i) => i.id === uncompletedPersonalId)!.verdicts.length, 1);
+
+  // BLOCK #5: Quota-full localStorage (without IndexedDB) MUST still allow read & backup export while failing writes with STORAGE_QUOTA_EXCEEDED!
+  const existingFallbackMedia = Object.fromEntries(
+    Object.entries(completedDesktopBundle.mediaBlobs).map(([k, v]) => [
+      k,
+      { filename: k, mimeType: v.mimeType, base64: v.base64, byteLength: Buffer.from(v.base64, 'base64').length },
+    ])
+  );
+  const existingFallbackPayload = JSON.stringify({
+    meta: { seeded: true, rev: 3, profile: completedDesktopBundle.profile, lastBackupAt: null },
+    items: completedDesktopBundle.items,
+    rules: [],
+    media: existingFallbackMedia,
+  });
+  const fullLocalStorage = {
+    getItem(k: string) { return k === 'gaitian_ledger_fallback_v1' ? existingFallbackPayload : null; },
+    setItem() {
+      const e = new Error('QuotaExceededError');
+      e.name = 'QuotaExceededError';
+      throw e;
+    },
+    removeItem() {},
+  };
+  const quotaReadStore = makeLsCtx({ window: { localStorage: fullLocalStorage }, localStorage: fullLocalStorage }).createLocalStore({ clock });
+  const readableState = (await quotaReadStore.getState()) as LedgerStateResponse;
+  assert.equal(readableState.items.length, 2, 'Quota-full localStorage must remain readable');
+  const rescueBackup = (await quotaReadStore.exportBackup()) as BackupBundle;
+  assert.equal(rescueBackup.items.length, 2, 'Quota-full localStorage must allow backup export');
+  await assert.rejects(
+    () => quotaReadStore.handleApi('/api/items', { method: 'POST', body: { category: 'self', title: '写入满额应报错', originDate: '2026', originQuote: '测试' } }),
+    (e: { code?: string }) => e.code === 'STORAGE_QUOTA_EXCEEDED'
+  );
+
+  // BLOCK #6 & #7: Revive non-empty draft guard + photo/quote reset + sessionStorage draft round-trip + exact weekday UTC ICS!
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  const els = new Map<string, Record<string, unknown>>();
+  const listeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const sessMap = new Map<string, string>();
+  const getEl = (id: string) => {
+    if (!els.has(id)) {
+      const classes = new Set<string>(
+        ['detail-drawer-backdrop', 'quick-photo-preview', 'photo-lightbox-modal', 'receipt-modal', 'tail-end-modal', 'focus-timer-modal', 'diptych-preview-modal'].includes(id)
+          ? ['hidden']
+          : []
+      );
+      els.set(id, {
+        id,
+        value: '',
+        textContent: '',
+        innerHTML: '',
+        style: {},
+        dataset: {},
+        classList: {
+          add(c: string) { classes.add(c); },
+          remove(c: string) { classes.delete(c); },
+          toggle(c: string, force?: boolean) {
+            if (force === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); }
+            else if (force) classes.add(c);
+            else classes.delete(c);
+          },
+          contains(c: string) { return classes.has(c); },
+        },
+        setAttribute() {},
+        removeAttribute() {},
+        focus() {},
+        scrollIntoView() {},
+        addEventListener(ev: string, fn: (e: unknown) => unknown) {
+          const k = `${id}:${ev}`;
+          if (!listeners.has(k)) listeners.set(k, []);
+          listeners.get(k)!.push(fn);
+        },
+      });
+    }
+    return els.get(id)!;
+  };
+  const appCtx: Record<string, unknown> = {
+    window: { location: { protocol: 'https:', hostname: 'chen0085.github.io', search: '', hash: '' }, addEventListener() {}, scrollTo() {}, history: { state: null, pushState() {}, back() {} } },
+    document: { body: getEl('body'), getElementById: getEl, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    sessionStorage: {
+      getItem: (k: string) => sessMap.get(k) ?? null,
+      setItem: (k: string, v: string) => sessMap.set(k, v),
+      removeItem: (k: string) => sessMap.delete(k),
+    },
+    TextEncoder,
+    requestAnimationFrame: (cb: () => void) => { cb(); return 0; },
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(appCtx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), appCtx);
+  vm.runInContext('bindEvents()', appCtx);
+
+  // Save/restore partial Quick-Add draft including customDate, category & years
+  getEl('quick-add-title').value = '未提交草稿';
+  getEl('quick-add-quote').value = '草稿备注';
+  getEl('quick-add-custom-date').value = '2022-08';
+  vm.runInContext(`setQuickAddCategory('kinship', true); setQuickAddYears('custom'); saveQuickAddDraft();`, appCtx);
+  getEl('quick-add-title').value = '';
+  getEl('quick-add-quote').value = '';
+  getEl('quick-add-custom-date').value = '';
+  vm.runInContext(`quickAddCategory = 'self'; quickAddYears = '0'; restoreQuickAddDraft();`, appCtx);
+  assert.equal(getEl('quick-add-title').value, '未提交草稿');
+  assert.equal(getEl('quick-add-quote').value, '草稿备注');
+  assert.equal(getEl('quick-add-custom-date').value, '2022-08');
+  assert.equal(vm.runInContext('quickAddCategory', appCtx), 'kinship');
+  assert.equal(vm.runInContext('quickAddYears', appCtx), 'custom');
+
+  // Revive released item guards existing draft (requires 2nd click) AND resets stale quote, customDate & quickAddPhotoState!
+  vm.runInContext(`
+    appState = { serverToday: '2026-12-25', items: [{ id: 'rel-1', title: '学一首吉他曲', category: 'self', originDate: '2022', originQuote: '学一首吉他曲', status: 'released', releaseNote: '先放下', elapsedDays: 1000 }] };
+    quickAddPhotoState = { origDataUrl: 'data:image/png;base64,OLD', origBytes: 100 };
+  `, appCtx);
+  const reviveBtn = { dataset: { id: 'rel-1' }, textContent: '重新记一件', classList: { add() {}, remove() {} } };
+  // 1st click must guard existing draft without overwriting
+  for (const fn of listeners.get('detail-drawer-body:click') || []) {
+    await fn({ target: { closest: (sel: string) => (sel === '.btn-revive-released' ? reviveBtn : null) } });
+  }
+  assert.equal(getEl('quick-add-title').value, '未提交草稿', 'First revive click must not overwrite existing draft');
+  assert.ok(String(reviveBtn.textContent).includes('再点一次覆盖'));
+  // 2nd click confirms overwrite and cleanly resets quote, customDate, and leaked photo state!
+  for (const fn of listeners.get('detail-drawer-body:click') || []) {
+    await fn({ target: { closest: (sel: string) => (sel === '.btn-revive-released' ? reviveBtn : null) } });
+  }
+  assert.equal(getEl('quick-add-title').value, '学一首吉他曲');
+  assert.equal(getEl('quick-add-quote').value, '', 'Stale draft quote must be cleared on revive');
+  assert.equal(getEl('quick-add-custom-date').value, '', 'Stale draft customDate must be cleared on revive');
+  assert.equal(vm.runInContext('quickAddPhotoState', appCtx), null, 'Stale draft photo state must not leak onto revived item');
+
+  // Desktop backup preview UI parity: real #input-restore-backup change handler blocks non-empty presentNote replacement AND personal->sample downgrade!
+  appCtx.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (h: string) => (h.toLowerCase() === 'x-ledger-state-hash' ? 'a'.repeat(64) : null) },
+    json: async () => ({
+      items: [
+        { id: 'a', title: '回忆甲', isSample: false, status: 'sparked', presentDate: '2026-12-25', presentNote: '原感言', presentMediaUrl: null, milestones: [] },
+        { id: 'b', title: '个人乙', isSample: false, status: 'drifting', presentDate: null, presentNote: null, reviewDueDate: '2026-12-28', milestones: [] },
+      ],
+    }),
+  });
+  vm.runInContext(`storageMode = 'desktop'; window.location.hostname = '127.0.0.1';`, appCtx);
+  const desktopPreviewFile = {
+    name: 'old-backup.json',
+    text: async () =>
+      JSON.stringify({
+        items: [
+          { id: 'a', title: '回忆甲', isSample: false, status: 'sparked', presentDate: '2026-12-25', presentNote: '篡改感言', presentMediaUrl: null, milestones: [] },
+          { id: 'b', title: '个人乙', isSample: true, status: 'drifting', presentDate: null, presentNote: null, reviewDueDate: null, milestones: [] },
+        ],
+      }),
+  };
+  for (const fn of listeners.get('input-restore-backup:change') || []) {
+    await fn({ target: { files: [desktopPreviewFile], value: 'old-backup.json' } });
+  }
+  const restorePreviewHtml = String(getEl('restore-confirm-box').innerHTML);
+  assert.ok(restorePreviewHtml.includes('已阻止覆盖'), 'Desktop preview must block overwrite on replaced presentNote or personal->sample downgrade');
+  assert.ok(restorePreviewHtml.includes('回忆甲') && restorePreviewHtml.includes('个人乙'));
+  assert.equal(restorePreviewHtml.includes('btn-confirm-restore'), false, 'Blocked desktop restore preview must not render confirm button');
+
+  // Round-2 Advisory #2: Desktop preview also catches same-length milestone content replacement, sealed field edits, and verdict chain rollback!
+  appCtx.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: (h: string) => (h.toLowerCase() === 'x-ledger-state-hash' ? 'b'.repeat(64) : null) },
+    json: async () => ({
+      items: [
+        { id: 'ms1', title: '里程碑甲', isSample: false, status: 'sparked', presentDate: '2026-12-20', presentNote: '做好了', presentMediaUrl: null, milestones: [{ id: 'm1', date: '2026-12-22', note: '原记录', mediaUrl: null }], verdicts: [] },
+        { id: 'sl1', title: '封印乙', isSample: false, status: 'slotted', presentDate: null, presentNote: null, sealHash: 'h1', sealedAt: '2026-12-20T00:00:00Z', originDate: '2025', originQuote: '原话', firstStepAction: '第一步', killList: '原清单', fearTruth: '怕', falsifiableMilestone: '碑', reviewDueDate: '2027-01-10', milestones: [], verdicts: [{ id: 'v1', entryHash: 'eh1', outcome: 'fulfilled', reflection: '已完成' }] },
+      ],
+    }),
+  });
+  const desktopAdvFile = {
+    name: 'tampered.json',
+    text: async () =>
+      JSON.stringify({
+        items: [
+          { id: 'ms1', title: '里程碑甲', isSample: false, status: 'sparked', presentDate: '2026-12-20', presentNote: '做好了', presentMediaUrl: null, milestones: [{ id: 'm1', date: '2026-12-22', note: '被替换的里程碑内容', mediaUrl: null }], verdicts: [] },
+          { id: 'sl1', title: '封印乙', isSample: false, status: 'slotted', presentDate: null, presentNote: null, sealHash: 'h1', sealedAt: '2026-12-20T00:00:00Z', originDate: '2025', originQuote: '原话', firstStepAction: '第一步', killList: '改动清单', fearTruth: '怕', falsifiableMilestone: '碑', reviewDueDate: '2027-01-10', milestones: [], verdicts: [] },
+        ],
+      }),
+  };
+  for (const fn of listeners.get('input-restore-backup:change') || []) {
+    await fn({ target: { files: [desktopAdvFile], value: 'tampered.json' } });
+  }
+  const advHtml = String(getEl('restore-confirm-box').innerHTML);
+  assert.ok(advHtml.includes('已阻止覆盖') && advHtml.includes('里程碑甲') && advHtml.includes('封印乙'));
+
+  // Round-2 BLOCK #2: Saving plan with relative text ("明天去公园跑步") persists reviewDueDate at save time so cross-day ICS NEVER drifts; also rejects past-this-week, multi-candidate, and past-context dates!
+  let capturedPlanBody: Record<string, unknown> | null = null;
+  appCtx.HTMLFormElement = class MockForm {};
+  appCtx.fetch = async (_url: string, opts?: { body?: string }) => {
+    capturedPlanBody = JSON.parse(String(opts?.body || '{}'));
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: () => 'application/json' },
+      json: async () => ({
+        serverToday: '2026-12-25',
+        items: [{ id: 'p-save', title: '公园跑步', category: 'self', status: 'sparked', originDate: '2026-12-01', originQuote: '跑步', firstStepAction: '明天去公园跑步', reviewDueDate: capturedPlanBody?.reviewDueDate, updatedAt: '2026-12-25T10:00:00.000Z', elapsedDays: 24, milestones: [] }],
+        rules: [],
+        profile: completedDesktopBundle.profile,
+        computation: { totalOpusSlots: 3, occupiedSlots: 0, freeSlots: 3 },
+      }),
+    };
+  };
+  const fakePlanForm = Object.assign(new (appCtx.HTMLFormElement as new () => object)(), {
+    classList: { contains: (c: string) => c === 'form-workbench-plan' },
+    dataset: { itemId: 'p-save', sealed: '0' },
+    elements: {
+      namedItem: (name: string) => (name === 'firstStepAction' ? { value: '明天去公园跑步' } : name === 'planDate' ? { value: '' } : null),
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  for (const fn of listeners.get('detail-drawer-body:submit') || []) {
+    await fn({ target: fakePlanForm, preventDefault() {} });
+  }
+  assert.equal((capturedPlanBody as Record<string, unknown> | null)?.reviewDueDate, '2026-12-26', 'Saving relative plan on 2026-12-25 must persist resolved reviewDueDate 2026-12-26');
+
+  // BLOCK #7 & Round-2 BLOCK #2: Exact weekday ICS inference, cross-day stability, past this-week refusal, multi-candidate refusal, and UTC 'Z' timestamps!
+  const icsResults = JSON.parse(String(vm.runInContext(`JSON.stringify({
+    savedDay1: buildPlanIcsContent({ id: 'p-save', title: '跑步', firstStepAction: '明天去公园跑步', reviewDueDate: '2026-12-26', updatedAt: '2026-12-25T10:00:00.000Z' }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    savedDay2: buildPlanIcsContent({ id: 'p-save', title: '跑步', firstStepAction: '明天去公园跑步', reviewDueDate: '2026-12-26', updatedAt: '2026-12-25T10:00:00.000Z' }, { todayStr: '2026-12-26', nowDate: new Date('2026-12-26T08:00:00Z') }),
+    legacyDrift: buildPlanIcsContent({ id: 'p-old', title: '旧计划', firstStepAction: '明天去公园跑步', reviewDueDate: null, updatedAt: '2026-12-25T10:00:00.000Z' }, { todayStr: '2026-12-26', nowDate: new Date('2026-12-26T08:00:00Z') }),
+    pastThisMon: buildPlanIcsContent({ id: 'w-mon', title: '打电话', firstStepAction: '本周一给朋友打电话', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    multiCand: buildPlanIcsContent({ id: 'w-or', title: '看电影', firstStepAction: '周六或周日去看电影', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    lastWeekCtx: buildPlanIcsContent({ id: 'w-last', title: '整理照片', firstStepAction: '把上周六拍的照片整理完', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    sun: buildPlanIcsContent({ id: 'w1', title: '打电话', firstStepAction: '周日给老朋友打电话', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    nextSat: buildPlanIcsContent({ id: 'w2', title: '约饭', firstStepAction: '下周六给朋友打电话', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    nextSun: buildPlanIcsContent({ id: 'w3', title: '看展', firstStepAction: '下周日去看画展', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    thisWknd: buildPlanIcsContent({ id: 'w4', title: '吃饭', firstStepAction: '本周末陪父母吃顿饭', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    nextWknd: buildPlanIcsContent({ id: 'w5', title: '相册', firstStepAction: '下周末整理旧相册', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+    ambiguous: buildPlanIcsContent({ id: 'w6', title: '老友', firstStepAction: '抽空联系老友聊聊', reviewDueDate: null }, { todayStr: '2026-12-25', nowDate: new Date('2026-12-25T08:00:00Z') }),
+  })`, appCtx))) as Record<string, { ok: boolean; targetYmd?: string; content?: string }>;
+  assert.equal(icsResults.savedDay1.targetYmd, '2026-12-26');
+  assert.equal(icsResults.savedDay2.targetYmd, '2026-12-26', 'Exporting on the next day must NOT drift to 2026-12-27');
+  assert.equal(icsResults.legacyDrift.ok, false, 'Dateless legacy relative plan exported on another day must ask user to confirm date');
+  assert.equal(icsResults.pastThisMon.ok, false, 'Already-passed 本周一 on Friday must NOT silently jump to next week');
+  assert.equal(icsResults.multiCand.ok, false, 'Multi-candidate date phrase (周六或周日) must require user choice');
+  assert.equal(icsResults.lastWeekCtx.ok, false, 'Past context 上周六 must NOT match upcoming 周六');
+  assert.equal(icsResults.sun.ok, true);
+  assert.equal(icsResults.sun.targetYmd, '2026-12-27');
+  assert.equal(icsResults.nextSat.targetYmd, '2027-01-02');
+  assert.equal(icsResults.nextSun.targetYmd, '2027-01-03');
+  assert.equal(icsResults.thisWknd.targetYmd, '2026-12-26');
+  assert.equal(icsResults.nextWknd.targetYmd, '2027-01-02');
+  assert.equal(icsResults.ambiguous.ok, false, 'Ambiguous dateless plan must refuse guessing tomorrow');
+  for (const key of ['savedDay1', 'savedDay2', 'sun', 'nextSat', 'nextSun', 'thisWknd', 'nextWknd']) {
+    const content = icsResults[key].content!;
+    assert.match(content, /DTSTAMP:\d{8}T\d{6}Z\r\n/);
+    assert.match(content, /DTSTART:\d{8}T\d{6}Z\r\n/);
+    assert.match(content, /DTEND:\d{8}T\d{6}Z\r\n/);
+  }
+
+  // Round-2 Advisory #1: Complete deterministic WCAG AA contrast audit across ALL 3 themes (including night pine/cinnabar buttons & error toast!)
+  const css = readFileSync(resolve('public/styles.css'), 'utf8');
+  const parseThemeTokens = (selectorRegex: RegExp) => {
+    const m = css.match(selectorRegex);
+    assert.ok(m, `Missing theme block ${selectorRegex}`);
+    const out: Record<string, string> = {};
+    for (const [, name, val] of m![1].matchAll(/(--[a-z0-9-]+):\s*(#[0-9a-fA-F]{6})\s*;/g)) {
+      out[name] = val.toLowerCase();
+    }
+    return out;
+  };
+  const relLum = (hex: string) => {
+    const ch = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4)));
+    return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+  };
+  const contrast = (a: string, b: string) => {
+    const l1 = Math.max(relLum(a), relLum(b));
+    const l2 = Math.min(relLum(a), relLum(b));
+    return (l1 + 0.05) / (l2 + 0.05);
+  };
+  const cotton = parseThemeTokens(/html\[data-theme="cotton"\]\s*\{([\s\S]*?)\}/);
+  const ivory = { ...cotton, ...parseThemeTokens(/html\[data-theme="ivory"\]\s*\{([\s\S]*?)\}/) };
+  const night = { ...cotton, ...parseThemeTokens(/html\[data-theme="night"\]\s*\{([\s\S]*?)\}/) };
+  for (const [name, tok] of Object.entries({ cotton, ivory, night })) {
+    assert.ok(contrast(tok['--stone'], tok['--card-bg']) >= 4.5, `${name}: --stone on --card-bg must be >= 4.5:1`);
+    assert.ok(contrast(tok['--stone'], tok['--paper-bg']) >= 4.5, `${name}: --stone on --paper-bg must be >= 4.5:1`);
+    assert.ok(contrast(tok['--brass-text'], tok['--card-bg']) >= 4.5, `${name}: --brass-text on --card-bg must be >= 4.5:1`);
+    assert.ok(contrast(tok['--brass-text'], tok['--paper-bg']) >= 4.5, `${name}: --brass-text on --paper-bg must be >= 4.5:1`);
+    assert.ok(contrast(tok['--brass-btn-ink'], tok['--brass-text']) >= 4.5, `${name}: --brass-btn-ink on --brass-text must be >= 4.5:1`);
+    assert.ok(contrast(tok['--pine-btn-ink'], tok['--pine']) >= 4.5, `${name}: --pine-btn-ink on --pine must be >= 4.5:1`);
+    assert.ok(contrast(tok['--pine-btn-ink'], tok['--pine-hover']) >= 4.5, `${name}: --pine-btn-ink on --pine-hover must be >= 4.5:1`);
+    assert.ok(contrast(tok['--cinnabar-btn-ink'], tok['--cinnabar']) >= 4.5, `${name}: --cinnabar-btn-ink on --cinnabar must be >= 4.5:1`);
+    assert.ok(contrast(tok['--inv-ink'], tok['--ink']) >= 7.0, `${name}: --inv-ink on --ink must be >= 7.0:1`);
+  }
+  assert.equal(/(?:^|[\s{;])color:\s*var\(--brass\)/.test(css), false, 'Low-contrast --brass must never be used as text color; use --brass-text');
+
+  // Round-2 BLOCK #3 + Advisory #3 & #4: REAL behavioral execution of public/book.html script (loading-state print lock, failed/timeout decode block, inert isolation of #book-print-alert + lightbox Tab/Escape!)
+  const bookHtml = readFileSync(resolve('public/book.html'), 'utf8');
+  assert.ok(bookHtml.includes('id="btn-print-pdf" class="tbtn tbtn-primary" disabled'), 'Print button must be disabled in markup until book finishes loading');
+  const bookScriptMatch = bookHtml.match(/<script type="module">([\s\S]*?)<\/script>/);
+  assert.ok(bookScriptMatch, 'book.html module script must exist');
+  const bookEls = new Map<string, Record<string, unknown>>();
+  const bookListeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const bookDocListeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const makeBookEl = (id: string) => {
+    const classes = new Set<string>(['book-print-alert', 'book-lightbox'].includes(id) ? ['hidden'] : []);
+    const attrs = new Map<string, string>();
+    const el: Record<string, unknown> = {
+      id,
+      value: id === 'sel-book-scope' ? 'all' : '',
+      checked: id === 'chk-hide-samples',
+      disabled: id === 'btn-print-pdf',
+      inert: false,
+      isConnected: true,
+      textContent: id === 'btn-print-pdf' ? '打印 / 保存 PDF' : '',
+      innerHTML: '',
+      style: {},
+      dataset: {},
+      classList: {
+        add(c: string) { classes.add(c); },
+        remove(c: string) { classes.delete(c); },
+        contains(c: string) { return classes.has(c); },
+      },
+      setAttribute(k: string, v: string) { attrs.set(k, String(v)); },
+      getAttribute(k: string) { return attrs.get(k) ?? null; },
+      removeAttribute(k: string) { attrs.delete(k); },
+      focus() { bookDoc.activeElement = el; },
+      addEventListener(ev: string, fn: (e: unknown) => unknown) {
+        const k = `${id}:${ev}`;
+        if (!bookListeners.has(k)) bookListeners.set(k, []);
+        bookListeners.get(k)!.push(fn);
+      },
+    };
+    return el;
+  };
+  const getBookEl = (id: string) => {
+    if (!bookEls.has(id)) bookEls.set(id, makeBookEl(id));
+    return bookEls.get(id)!;
+  };
+  const bookToolbarEl = makeBookEl('print-toolbar');
+  const bookBodyEl = makeBookEl('body');
+  let mockBookImgs: Array<Record<string, unknown>> = [];
+  let printCallCount = 0;
+  let resolveBookState!: (v: unknown) => void;
+  const pendingStatePromise = new Promise((r) => { resolveBookState = r; });
+  const bookDoc: Record<string, unknown> = {
+    documentElement: { dataset: {} },
+    body: bookBodyEl,
+    activeElement: null,
+    getElementById: getBookEl,
+    querySelector: (sel: string) => (sel === '.print-toolbar' ? bookToolbarEl : null),
+    querySelectorAll: (sel: string) => (sel === '#book-root img' ? mockBookImgs : []),
+    addEventListener(ev: string, fn: (e: unknown) => unknown) {
+      if (!bookDocListeners.has(ev)) bookDocListeners.set(ev, []);
+      bookDocListeners.get(ev)!.push(fn);
+    },
+  };
+  const bookWin: Record<string, unknown> = {
+    location: { hostname: 'chen0085.github.io', search: '' },
+    __BOOK_PRINT_TIMEOUT_MS: 25,
+    print() { printCallCount++; },
+    GaitianLocalStore: { defaultStore: { getState: () => pendingStatePromise } },
+  };
+  const bookCtx: Record<string, unknown> = {
+    window: bookWin,
+    document: bookDoc,
+    localStorage: { getItem: () => 'cotton', setItem() {} },
+    URLSearchParams,
+    Date, Math, JSON, Object, Array, Set, Map, Promise, Number, String, Boolean, Error,
+    setTimeout, clearTimeout, console,
+  };
+  vm.createContext(bookCtx);
+  vm.runInContext(bookScriptMatch![1], bookCtx);
+
+  // 1) Before state resolves (loading placeholder), print MUST remain disabled & blocked!
+  assert.equal(getBookEl('btn-print-pdf').disabled, true, 'Print button stays disabled while book is loading');
+  for (const fn of bookListeners.get('btn-print-pdf:click') || []) await fn({});
+  assert.equal(printCallCount, 0, 'Clicking print before book finishes loading MUST NOT print blank placeholder');
+
+  // Resolve state -> book renders and enables print button
+  resolveBookState({
+    serverToday: '2026-12-25',
+    items: [{ id: 'bk1', isSample: false, category: 'bond', title: '带图故事', originDate: '2025-01-01', originQuote: '改天见', status: 'sparked', presentDate: '2026-12-25', presentNote: '见到了', presentMediaUrl: original, elapsedDays: 358, milestones: [] }],
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(getBookEl('btn-print-pdf').disabled, false, 'Print button enables once book renders');
+
+  // 2) Failed decode blocks print and reveals #book-print-alert
+  mockBookImgs = [{ complete: true, naturalWidth: 100, decode: () => Promise.reject(new Error('decode failed')) }];
+  for (const fn of bookListeners.get('btn-print-pdf:click') || []) await fn({});
+  assert.equal(printCallCount, 0, 'Failed image decode must block auto-print');
+  assert.equal((getBookEl('book-print-alert').classList as { contains: (c: string) => boolean }).contains('hidden'), false);
+
+  // 3) While #book-print-alert is visible, opening photo lightbox sets inert=true on toolbar, book-root AND #book-print-alert, traps Tab, and restores focus on Escape!
+  const fakePhotoTrigger = Object.assign(makeBookEl('zoom-trigger-1'), {
+    dataset: { cap: '当时照片' },
+    querySelector: () => ({ currentSrc: original, alt: '当时照片', getAttribute: () => original }),
+  });
+  for (const fn of bookListeners.get('book-root:click') || []) {
+    fn({ target: { closest: (sel: string) => (sel === '.photo-zoom-btn' ? fakePhotoTrigger : null) } });
+  }
+  assert.equal((getBookEl('book-lightbox').classList as { contains: (c: string) => boolean }).contains('hidden'), false);
+  assert.equal(bookToolbarEl.inert, true);
+  assert.equal(getBookEl('book-root').inert, true);
+  assert.equal(getBookEl('book-print-alert').inert, true, '#book-print-alert must also be inert when lightbox is open');
+  let bookTabPrevented = false;
+  for (const fn of bookDocListeners.get('keydown') || []) {
+    fn({ key: 'Tab', preventDefault() { bookTabPrevented = true; } });
+  }
+  assert.equal(bookTabPrevented, true);
+  assert.equal((bookDoc.activeElement as { id?: string })?.id, 'btn-close-book-lightbox');
+  for (const fn of bookDocListeners.get('keydown') || []) {
+    fn({ key: 'Escape', preventDefault() {} });
+  }
+  assert.equal(getBookEl('book-print-alert').inert, false);
+  assert.equal((bookDoc.activeElement as { id?: string })?.id, 'zoom-trigger-1');
+
+  // 4) Timed-out image blocks auto-print with timeout warning
+  mockBookImgs = [{ complete: false, naturalWidth: 0, addEventListener() {} }];
+  for (const fn of bookListeners.get('btn-print-pdf:click') || []) await fn({});
+  assert.equal(printCallCount, 0, 'Timed-out image must block auto-print');
+  assert.ok(String(getBookEl('book-print-alert-text').textContent).includes('超时'));
+
+  // 5) All images decoded cleanly -> prints exactly once!
+  mockBookImgs = [{ complete: true, naturalWidth: 100, decode: () => Promise.resolve() }];
+  for (const fn of bookListeners.get('btn-print-pdf:click') || []) await fn({});
+  assert.equal(printCallCount, 1, 'Healthy decoded images must invoke window.print once');
+
+  // Round-2 Advisory #3: REAL behavioral execution of public/sw.js (SKIP_WAITING waitUntil, 5xx cache fallback, canonical cache write in waitUntil!)
+  const swCode = readFileSync(resolve('public/sw.js'), 'utf8');
+  const swEvents = new Map<string, Array<(e: unknown) => unknown>>();
+  const cacheStore = new Map<string, unknown>();
+  const mockCache = {
+    async put(k: string, v: unknown) { cacheStore.set(k, v); },
+    async match(k: unknown) {
+      const key = typeof k === 'string' ? k : (k as { url?: string })?.url;
+      return key ? cacheStore.get(key) : undefined;
+    },
+  };
+  let skipWaitingCalled = 0;
+  let swFetchBehavior: (url: string, opts?: Record<string, unknown>) => Promise<unknown> = async () => ({ ok: true, status: 200, type: 'basic', clone() { return { body: 'fresh-html' }; } });
+  const swSelf: Record<string, unknown> = {
+    registration: { scope: 'https://chen0085.github.io/gaitian-ledger/' },
+    location: { origin: 'https://chen0085.github.io' },
+    skipWaiting() { skipWaitingCalled++; return Promise.resolve('skipped'); },
+    clients: { claim: () => Promise.resolve() },
+    addEventListener(ev: string, fn: (e: unknown) => unknown) {
+      if (!swEvents.has(ev)) swEvents.set(ev, []);
+      swEvents.get(ev)!.push(fn);
+    },
+  };
+  const swCtx: Record<string, unknown> = {
+    self: swSelf,
+    URL,
+    Response: class MockResponse { body: string; status: number; constructor(b: string, o?: { status?: number }) { this.body = b; this.status = o?.status ?? 200; } },
+    caches: { open: async () => mockCache, keys: async () => [], delete: async () => true },
+    fetch: (u: string, o?: Record<string, unknown>) => swFetchBehavior(u, o),
+    Promise, Error, console,
+  };
+  vm.createContext(swCtx);
+  vm.runInContext(swCode, swCtx);
+
+  // SW 1) SKIP_WAITING passes skipWaiting() promise to event.waitUntil
+  const msgWaits: Array<Promise<unknown>> = [];
+  for (const fn of swEvents.get('message') || []) {
+    fn({ data: { type: 'SKIP_WAITING' }, waitUntil(p: Promise<unknown>) { msgWaits.push(p); } });
+  }
+  assert.equal(skipWaitingCalled, 1);
+  assert.equal(msgWaits.length, 1);
+  await Promise.all(msgWaits);
+
+  // SW 2) 200 fetch with transient query (?nocache=1) writes canonical URL inside event.waitUntil
+  const fetchWaits: Array<Promise<unknown>> = [];
+  let responded: Promise<unknown> | null = null;
+  for (const fn of swEvents.get('fetch') || []) {
+    fn({
+      request: { method: 'GET', url: 'https://chen0085.github.io/gaitian-ledger/index.html?nocache=1', mode: 'navigate', headers: { get: () => 'text/html' } },
+      respondWith(p: Promise<unknown>) { responded = p; },
+      waitUntil(p: Promise<unknown>) { fetchWaits.push(p); },
+    });
+  }
+  await responded;
+  await Promise.all(fetchWaits);
+  assert.ok(cacheStore.has('https://chen0085.github.io/gaitian-ledger/index.html'), 'Canonical URL must be cached inside waitUntil');
+
+  // SW 3) Upstream 503 MUST fall back to cached 200 response instead of propagating 503!
+  swFetchBehavior = async () => ({ ok: false, status: 503, type: 'basic', clone() { return this; } });
+  const resp503Box: { p: Promise<unknown> | null } = { p: null };
+  for (const fn of swEvents.get('fetch') || []) {
+    fn({
+      request: { method: 'GET', url: 'https://chen0085.github.io/gaitian-ledger/index.html', mode: 'navigate', headers: { get: () => 'text/html' } },
+      respondWith(p: Promise<unknown>) { resp503Box.p = p; },
+      waitUntil() {},
+    });
+  }
+  assert.ok(resp503Box.p, 'SW fetch must call respondWith');
+  const fallbackResp = (await resp503Box.p) as { body?: string };
+  assert.equal(fallbackResp.body, 'fresh-html', 'Upstream 503 must fall back to cached canonical asset');
 });

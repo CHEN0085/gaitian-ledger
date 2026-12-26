@@ -181,15 +181,18 @@ let soundEnabled = true;
 
 // Pending & History View States
 let pendingFilter = 'active'; // 'active' | 'in_progress' | 'pending'
+let pendingCategory = 'all'; // 'all' | 'kinship' | 'bond' | 'opus' | 'self'
 let pendingSearch = '';
 let pendingSort = 'overdue';
 let historyFilter = 'history'; // 'history' | 'completed' | 'released'
 let historySearch = '';
+const scrollYByRoute = { pending: 0, history: 0, settings: 0 };
 
-// Quick-Add Composer State
+// Quick-Add Composer State (defaults to '0' = 最近刚说起 so new notes never fabricate 3-year guilt!)
 let quickAddCategory = 'kinship';
 let quickAddCatManual = false;
-let quickAddYears = '3'; // '0' | '1' | '3' | '5' | 'custom'
+let quickAddYears = '0'; // '0' | '1' | '3' | '5' | 'custom'
+const QUICK_DRAFT_STORAGE_KEY = 'gaitian_quick_draft_v1';
 
 // Detail Slide-Over, Workbench & Modal States
 let activeDetailItemId = null;
@@ -201,6 +204,10 @@ let activeReceiptTab = 'ticket'; // 'ticket' | 'invite' | 'summary'
 let activeInviteDefaultText = '';
 let activeAmmoIdx = 0;
 let deferredInstallPrompt = null;
+let swRegistration = null;
+let swUpdateBannerDismissed = false;
+let lastSwUpdateCheckAt = 0;
+let swReloadPending = false;
 let pendingRestoreContext = null; // immutable { bundle, expectedRev, expectedStateHash }
 let restorePreviewSeq = 0;
 let audioCtxSingleton = null;
@@ -757,7 +764,7 @@ function computeTailEndStats(currentAge, expectAge, daysPerYear) {
   return { remainingYears, remainingDays, passedPercent };
 }
 
-function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overdue') {
+function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overdue', categoryFilter = 'all') {
   let list;
   if (filter === 'all') {
     list = [...items];
@@ -779,6 +786,10 @@ function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overd
     });
   } else {
     list = items.filter((it) => it.status === filter);
+  }
+
+  if (categoryFilter && categoryFilter !== 'all') {
+    list = list.filter((it) => it.category === categoryFilter);
   }
 
   const q = String(query || '').trim().toLowerCase();
@@ -806,7 +817,7 @@ function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overd
   } else if (sortMode === 'oldest') {
     list.sort((a, b) => String(a.originDate || '').localeCompare(String(b.originDate || '')));
   } else {
-    // Default 'overdue': in_progress gently first inside active view, then longest waiting first, released last
+    // Default 'overdue': in_progress gently first inside active view (nearer planned date first!), then longest waiting first, released last
     const stageWeight = (it) => {
       const st = getHumanStage(it);
       if (filter === 'active') return st === 'in_progress' ? 0 : 1;
@@ -815,6 +826,11 @@ function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overd
     list.sort((a, b) => {
       const sw = stageWeight(a) - stageWeight(b);
       if (sw !== 0) return sw;
+      if (getHumanStage(a) === 'in_progress' && getHumanStage(b) === 'in_progress') {
+        const da = a.reviewDueDate || '9999-12-31';
+        const db = b.reviewDueDate || '9999-12-31';
+        if (da !== db) return da.localeCompare(db);
+      }
       const dayDiff = Number(b.elapsedDays || 0) - Number(a.elapsedDays || 0);
       if (dayDiff !== 0) return dayDiff;
       return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
@@ -1029,30 +1045,203 @@ async function shareCanvasAsPng(canvas, filename, titleText) {
   return false;
 }
 
-function downloadPlanIcs(rawItem) {
+function addDaysToYmd(baseYmd, offsetDays) {
+  const [y, m, d] = String(baseYmd || '2026-12-25').split('-').map(Number);
+  const dt = new Date(Date.UTC(y, (m || 1) - 1, (d || 1) + offsetDays));
+  return `${String(dt.getUTCFullYear()).padStart(4, '0')}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`;
+}
+
+function computePlanDatePreset(when, todayStr) {
+  const ref = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : new Date().toISOString().slice(0, 10);
+  if (when === '今晚') return ref;
+  if (when === '明天') return addDaysToYmd(ref, 1);
+  if (when === '下周') return addDaysToYmd(ref, 7);
+  if (when === '本周末') {
+    const [y, m, d] = ref.split('-').map(Number);
+    const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); // 0=Sun..6=Sat
+    const daysToSat = dow === 6 ? 0 : dow === 0 ? 0 : 6 - dow;
+    return addDaysToYmd(ref, daysToSat);
+  }
+  return addDaysToYmd(ref, 1);
+}
+
+function formatPlanDueLabel(reviewDueDate, todayStr) {
+  if (!reviewDueDate || !/^\d{4}-\d{2}-\d{2}$/.test(reviewDueDate)) return '';
+  const ref = todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr) ? todayStr : '2026-12-25';
+  const diff = Math.round((utcMidnightMs(reviewDueDate) - utcMidnightMs(ref)) / 86400000);
+  if (diff === 0) return `计划就在今天（${reviewDueDate}）`;
+  if (diff === 1) return `计划在明天（${reviewDueDate}）`;
+  if (diff > 1 && diff <= 14) return `计划 ${reviewDueDate}（${diff} 天后）`;
+  if (diff < 0) return `原定 ${reviewDueDate}（可随时顺延调整）`;
+  return `计划 ${reviewDueDate}`;
+}
+
+function foldIcsLine(line) {
+  const encoder = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+  let bytes = 0;
+  let out = '';
+  for (const ch of Array.from(String(line || ''))) {
+    const size = encoder ? encoder.encode(ch).length : ch.codePointAt(0) > 0x7f ? 3 : 1;
+    if (bytes + size > 75) {
+      out += '\r\n ';
+      bytes = 1;
+    }
+    out += ch;
+    bytes += size;
+  }
+  return out;
+}
+
+function inferPlanDateFromText(planText, refToday) {
+  const text = String(planText || '');
+  if (!refToday || !/^\d{4}-\d{2}-\d{2}$/.test(refToday)) return null;
+
+  const [ry, rm, rd] = refToday.split('-').map(Number);
+  const dow = new Date(Date.UTC(ry, rm - 1, rd)).getUTCDay(); // 0=Sun..6=Sat
+  const monIdx = (dow + 6) % 7; // Mon=0..Sun=6
+  const weekdayMap = { '一': 0, '二': 1, '三': 2, '四': 3, '五': 4, '六': 5, '日': 6, '天': 6 };
+
+  const tokenRe =
+    /(?:\b\d{4}-\d{2}-\d{2}\b|下(?:周|星期)[一二三四五六日天]|下周末|(?:本|这)(?:周|星期)[一二三四五六日天]|(?:本|这)周末|(?<![上下本这])(?:周|星期)[一二三四五六日天]|今晚|今天|明早|明晚|明天|后天|下周)/g;
+  const matches = text.match(tokenRe);
+  if (!matches || matches.length === 0) return null;
+
+  const resolved = new Set();
+  for (const tok of matches) {
+    if (/^\d{4}-\d{2}-\d{2}$/.test(tok)) {
+      const [y, m, d] = tok.split('-').map(Number);
+      const dt = new Date(0);
+      dt.setUTCFullYear(y, m - 1, d);
+      if (!y || dt.toISOString().slice(0, 10) !== tok) return null;
+      resolved.add(tok);
+      continue;
+    }
+    const nextW = tok.match(/^下(?:周|星期)([一二三四五六日天])$/);
+    if (nextW) {
+      resolved.add(addDaysToYmd(refToday, (7 - monIdx) + weekdayMap[nextW[1]]));
+      continue;
+    }
+    if (tok === '下周末') {
+      resolved.add(addDaysToYmd(refToday, (7 - monIdx) + 5));
+      continue;
+    }
+    const thisW = tok.match(/^(?:本|这)(?:周|星期)([一二三四五六日天])$/);
+    if (thisW) {
+      const diff = weekdayMap[thisW[1]] - monIdx;
+      // If a specifically named day of THIS week has already passed, refuse guessing next week!
+      if (diff < 0) return null;
+      resolved.add(addDaysToYmd(refToday, diff));
+      continue;
+    }
+    if (tok === '本周末' || tok === '这周末') {
+      resolved.add(computePlanDatePreset('本周末', refToday));
+      continue;
+    }
+    const bareW = tok.match(/^(?:周|星期)([一二三四五六日天])$/);
+    if (bareW) {
+      const diff = (weekdayMap[bareW[1]] - monIdx + 7) % 7;
+      resolved.add(addDaysToYmd(refToday, diff));
+      continue;
+    }
+    if (tok === '今晚' || tok === '今天') {
+      resolved.add(refToday);
+    } else if (tok === '明天' || tok === '明早' || tok === '明晚') {
+      resolved.add(addDaysToYmd(refToday, 1));
+    } else if (tok === '后天') {
+      resolved.add(addDaysToYmd(refToday, 2));
+    } else if (tok === '下周') {
+      resolved.add(addDaysToYmd(refToday, 7));
+    }
+  }
+  // Multiple distinct candidate dates (e.g. "周六或周日") are ambiguous -> require explicit user choice!
+  if (resolved.size !== 1) return null;
+  return Array.from(resolved)[0];
+}
+
+function buildPlanIcsContent(rawItem, { todayStr, nowDate, hour, minute = 0 } = {}) {
   const item = getHumanDisplayItem(rawItem);
-  const now = new Date();
-  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0, 0);
+  const now = nowDate instanceof Date ? nowDate : new Date();
+  const refToday =
+    todayStr && /^\d{4}-\d{2}-\d{2}$/.test(todayStr)
+      ? todayStr
+      : appState?.serverToday && /^\d{4}-\d{2}-\d{2}$/.test(appState.serverToday)
+        ? appState.serverToday
+        : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  const planText = String(item.firstStepAction || '');
+  let targetYmd = null;
+  if (item.reviewDueDate && /^\d{4}-\d{2}-\d{2}$/.test(item.reviewDueDate)) {
+    targetYmd = item.reviewDueDate;
+  } else {
+    // Only infer relative date phrases from text when there is no cross-day drift (same day as saved, or explicit YYYY-MM-DD in text)
+    const hasExplicitYmd = /\b\d{4}-\d{2}-\d{2}\b/.test(planText);
+    const savedDay = item.updatedAt ? formatLocalDateFromIso(item.updatedAt) : null;
+    if (hasExplicitYmd || !savedDay || savedDay === refToday) {
+      targetYmd = inferPlanDateFromText(planText, refToday);
+    }
+  }
+
+  if (!targetYmd) {
+    return {
+      ok: false,
+      reason: '这条计划还没确定唯一的具体日期，请先在「修改计划」里选定一个日期再导出日历提醒。',
+    };
+  }
+
+  const defaultHour =
+    typeof hour === 'number'
+      ? hour
+      : planText.includes('今晚') || planText.includes('明晚') || planText.includes('晚上') || planText.includes('睡前')
+        ? 20
+        : planText.includes('下午')
+          ? 14
+          : 10;
+
+  const [ty, tm, td] = targetYmd.split('-').map(Number);
+  const startDt = new Date(ty, tm - 1, td, defaultHour, minute, 0);
+  const endDt = new Date(startDt.getTime() + 30 * 60000);
   const pad = (n) => String(n).padStart(2, '0');
-  const fmtLocal = (d) =>
-    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
-  const end = new Date(target.getTime() + 30 * 60000);
+  const toUtcIcs = (d) => d.toISOString().replace(/[-:]|\.\d{3}/g, '');
   const escIcs = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
     'PRODID:-//Gaitian Ledger//CN',
     'BEGIN:VEVENT',
-    `UID:${item.id}@gaitian-ledger`,
-    `DTSTAMP:${fmtLocal(now)}Z`,
-    `DTSTART:${fmtLocal(target)}`,
-    `DTEND:${fmtLocal(end)}`,
+    `UID:${escIcs(item.id)}@gaitian-ledger`,
+    `DTSTAMP:${toUtcIcs(now)}`,
+    `DTSTART:${toUtcIcs(startDt)}`,
+    `DTEND:${toUtcIcs(endDt)}`,
     `SUMMARY:${escIcs(`改天清账：${item.title}`)}`,
     `DESCRIPTION:${escIcs(`已定计划：${item.firstStepAction || item.title}`)}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];
-  downloadTextFile(lines.join('\r\n'), `改天提醒-${item.id.slice(0, 8)}.ics`, 'text/calendar; charset=utf-8', '日历提醒文件 (.ICS) 已导出，点开即可添加到手机或电脑日历。');
+  return {
+    ok: true,
+    content: lines.map(foldIcsLine).join('\r\n') + '\r\n',
+    targetYmd,
+    timeLabel: `${pad(defaultHour)}:${pad(minute)}`,
+  };
+}
+
+function downloadPlanIcs(rawItem) {
+  const built = buildPlanIcsContent(rawItem);
+  if (!built.ok) {
+    showToast(built.reason, true);
+    if (rawItem?.id) {
+      openItemDetail(rawItem.id, 'plan');
+      requestAnimationFrame(() => document.querySelector('#detail-drawer-body input[name="planDate"]')?.focus?.());
+    }
+    return;
+  }
+  downloadTextFile(
+    built.content,
+    `改天提醒-${built.targetYmd}.ics`,
+    'text/calendar; charset=utf-8',
+    `已导出 ${built.targetYmd} ${built.timeLabel} 的日历提醒 (.ICS)，点开即可加入手机或电脑日历。`
+  );
 }
 
 async function copyTextToClipboard(text) {
@@ -1270,10 +1459,76 @@ function syncPwaInstallUi() {
   row.classList.toggle('hidden', !deferredInstallPrompt || isStandalone);
 }
 
+function getAppBuildTag() {
+  const meta = typeof document.querySelector === 'function' ? document.querySelector('meta[name="app-build"]') : null;
+  return meta?.getAttribute?.('content') || 'dev';
+}
+
+function showPwaUpdateBanner() {
+  if (swUpdateBannerDismissed) return;
+  document.getElementById('pwa-update-banner')?.classList.remove('hidden');
+}
+
+function syncPwaVersionUi() {
+  const row = document.getElementById('pwa-version-row');
+  const note = document.getElementById('pwa-version-note');
+  if (!row || !note) return;
+  if (storageMode !== 'browser') {
+    row.classList.add('hidden');
+    return;
+  }
+  const tag = getAppBuildTag();
+  const swReady = Boolean(typeof navigator !== 'undefined' && navigator.serviceWorker?.controller);
+  const waiting = Boolean(swRegistration?.waiting);
+  note.textContent = waiting
+    ? `版本 ${tag} · 已下载新版本，刷新生效`
+    : swReady
+      ? `版本 ${tag} · 离线缓存已就绪`
+      : `版本 ${tag} · 本地浏览器运行中`;
+  row.classList.remove('hidden');
+}
+
+function registerServiceWorkerSafely() {
+  if (typeof window === 'undefined' || window.location?.protocol !== 'https:' || typeof navigator === 'undefined' || !navigator.serviceWorker) {
+    return;
+  }
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (swReloadPending) {
+      swReloadPending = false;
+      window.location?.reload?.();
+    } else {
+      syncPwaVersionUi();
+    }
+  });
+  navigator.serviceWorker
+    .register('./sw.js', { updateViaCache: 'none' })
+    .then((reg) => {
+      swRegistration = reg;
+      lastSwUpdateCheckAt = Date.now();
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        showPwaUpdateBanner();
+      }
+      reg.addEventListener('updatefound', () => {
+        const installing = reg.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            swUpdateBannerDismissed = false;
+            showPwaUpdateBanner();
+            syncPwaVersionUi();
+          }
+        });
+      });
+      syncPwaVersionUi();
+    })
+    .catch(() => {});
+}
+
 function applyStorageModeUi() {
   const isBrowser = storageMode === 'browser';
   syncConnectivityUi();
   syncPwaInstallUi();
+  syncPwaVersionUi();
   const settingsNote = document.getElementById('settings-privacy-note');
   if (settingsNote && isBrowser) {
     settingsNote.textContent =
@@ -1445,7 +1700,9 @@ function applyTheme(theme, persist = true) {
   const labelEl = document.getElementById('theme-cycle-label');
   if (labelEl) labelEl.textContent = THEME_LABELS[valid];
   document.querySelectorAll('.theme-opt-btn[data-set-theme]').forEach((btn) => {
-    btn.classList.toggle('is-active', btn.dataset.setTheme === valid);
+    const active = btn.dataset.setTheme === valid;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-pressed', active ? 'true' : 'false');
   });
   if (persist) {
     try { localStorage.setItem(THEME_STORAGE_KEY, valid); } catch { /* ignore */ }
@@ -1483,9 +1740,13 @@ function loadSavedPreferences() {
   }
 }
 
-function navigateTo(route, { updateHash = true, keepDetail = false } = {}) {
+function navigateTo(route, { updateHash = true, keepDetail = false, resetScroll = false } = {}) {
   const next = VALID_ROUTES.includes(route) ? route : 'pending';
+  if (typeof window !== 'undefined' && typeof window.scrollY === 'number' && currentRoute !== next) {
+    scrollYByRoute[currentRoute] = window.scrollY;
+  }
   if (!keepDetail && activeDetailItemId) closeItemDetail();
+  const routeChanged = currentRoute !== next;
   currentRoute = next;
   document.querySelectorAll('.nav-item[data-route]').forEach((el) => {
     const active = el.dataset.route === next;
@@ -1493,11 +1754,20 @@ function navigateTo(route, { updateHash = true, keepDetail = false } = {}) {
     el.setAttribute('aria-selected', active ? 'true' : 'false');
   });
   document.querySelectorAll('.mobile-nav-item[data-route]').forEach((el) => {
-    el.classList.toggle('is-active', el.dataset.route === next);
+    const active = el.dataset.route === next;
+    el.classList.toggle('is-active', active);
+    if (active) el.setAttribute('aria-current', 'page');
+    else el.removeAttribute('aria-current');
   });
   VALID_ROUTES.forEach((r) => {
     document.getElementById(`view-${r}`)?.classList.toggle('is-active', r === next);
   });
+  if (routeChanged && appState && (next === 'pending' || next === 'history')) {
+    renderLists(appState.items);
+  }
+  if (routeChanged && next === 'settings') {
+    renderStorageHealth();
+  }
   if (updateHash && typeof window !== 'undefined' && window.location && window.location.hash !== `#${next}`) {
     if (window.history && typeof window.history.pushState === 'function') {
       window.history.pushState(null, '', `#${next}`);
@@ -1506,7 +1776,8 @@ function navigateTo(route, { updateHash = true, keepDetail = false } = {}) {
     }
   }
   if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    const targetTop = resetScroll ? 0 : scrollYByRoute[next] || 0;
+    window.scrollTo({ top: targetTop, behavior: 'auto' });
   }
 }
 
@@ -1606,8 +1877,13 @@ function formatStageBadge(item) {
   const st = getHumanStage(item);
   if (st === 'released') return '已撕掉放下';
   if (st === 'completed') return `已做到${item.presentDate ? ` · ${item.presentDate}` : ''}`;
-  if (st === 'in_progress') return '进行中 · 已定计划';
-  return `一直拖着 · 已拖 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`;
+  if (st === 'in_progress') {
+    const dueLabel = formatPlanDueLabel(item.reviewDueDate, appState?.serverToday);
+    return dueLabel ? `进行中 · ${dueLabel}` : '进行中 · 已定计划';
+  }
+  return item.elapsedDays > 0
+    ? `还没开始 · 已过 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天`
+    : '还没开始 · 今天记下';
 }
 
 // ----------------------------------------------------------------------------
@@ -1632,23 +1908,25 @@ function buildMasterCardHtml(raw) {
   const thumbUrl = item.presentMediaUrl || item.originMediaUrl || null;
 
   return `
-    <article id="item-card-${escapeHtml(item.id)}" class="master-card status-${escapeHtml(st)}" data-open-detail="${escapeHtml(item.id)}" tabindex="0" role="button" aria-label="查看：${escapeHtml(item.title)}">
-      <div class="master-cat-icon is-${escapeHtml(st)}">
-        ${getCategorySvg(item.category)}
-      </div>
-      <div class="master-card-body">
-        <div class="master-card-top">
-          <span class="status-line status-text-${escapeHtml(st)}">
-            <span class="status-dot is-${escapeHtml(st)}" aria-hidden="true"></span>
-            ${escapeHtml(statusText)}
-          </span>
-          ${sampleBadge}
-          <span class="field-hint mono-num">起于 ${escapeHtml(item.originDate)}</span>
+    <article id="item-card-${escapeHtml(item.id)}" class="master-card status-${escapeHtml(st)}">
+      <button type="button" class="master-card-main" data-open-detail="${escapeHtml(item.id)}" aria-label="查看：${escapeHtml(item.title)}">
+        <div class="master-cat-icon is-${escapeHtml(st)}">
+          ${getCategorySvg(item.category)}
         </div>
-        <h3 class="master-card-title">${escapeHtml(item.title)}</h3>
-        <p class="master-card-excerpt">${escapeHtml(excerptText)}</p>
-      </div>
-      ${thumbUrl ? `<img class="master-card-thumb" src="${escapeHtml(thumbUrl)}" alt="" loading="lazy" />` : ''}
+        <div class="master-card-body">
+          <div class="master-card-top">
+            <span class="status-line status-text-${escapeHtml(st)}">
+              <span class="status-dot is-${escapeHtml(st)}" aria-hidden="true"></span>
+              ${escapeHtml(statusText)}
+            </span>
+            ${sampleBadge}
+            <span class="field-hint mono-num">起于 ${escapeHtml(item.originDate)}</span>
+          </div>
+          <h3 class="master-card-title">${escapeHtml(item.title)}</h3>
+          <p class="master-card-excerpt">${escapeHtml(excerptText)}</p>
+        </div>
+        ${thumbUrl ? `<img class="master-card-thumb" src="${escapeHtml(thumbUrl)}" alt="" loading="lazy" />` : ''}
+      </button>
       <div class="master-card-right">
         <button type="button" class="icon-only-btn btn-open-receipt" data-id="${escapeHtml(item.id)}" title="查看热敏小票" aria-label="查看热敏小票">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
@@ -1661,7 +1939,7 @@ function buildMasterCardHtml(raw) {
   `;
 }
 
-function renderLists(items) {
+function renderLists(items, { renderAll = false } = {}) {
   const inProgressItems = items.filter((it) => getHumanStage(it) === 'in_progress');
   const waitingItems = items.filter((it) => getHumanStage(it) === 'pending');
   const completedItems = items.filter((it) => getHumanStage(it) === 'completed');
@@ -1691,7 +1969,7 @@ function renderLists(items) {
     } else if (inProgressItems.length > 0) {
       pendingSummary.textContent = `当前有 ${activeTotal} 件待结清（${inProgressItems.length} 件已定好计划正在推进，${waitingItems.length} 件还没定时间）。`;
     } else {
-      pendingSummary.textContent = `当前有 ${waitingItems.length} 件一直拖着的事——点开最在意的一件，先定个具体日子去做，或者干脆撕掉。`;
+      pendingSummary.textContent = `当前有 ${waitingItems.length} 件还没开始的事——挑最在意的一件定个具体日子去做，或者坦然放下。`;
     }
   }
 
@@ -1725,83 +2003,97 @@ function renderLists(items) {
   sampleBanner?.classList.toggle('hidden', sampleCount === 0);
   const sampleTextEl = document.getElementById('sample-banner-text');
   if (sampleTextEl && sampleCount > 0) {
-    sampleTextEl.textContent = `含 ${sampleCount} 条示范记录（帮你看清「一直拖着 / 进行中 / 已做到」的区别），随时可一键清空。`;
+    sampleTextEl.textContent = `含 ${sampleCount} 条示范记录（帮你看清「还没开始 / 进行中 / 已做到」的区别），随时可一键清空。`;
   }
 
-  // Render View 1: Pending List
-  const pendingFiltered = filterAndSortItems(items, pendingFilter, pendingSearch, pendingSort);
-  setText(
-    'pending-stats-summary',
-    pendingFiltered.length === activeTotal ? `共 ${activeTotal} 件` : `找到 ${pendingFiltered.length} / ${activeTotal} 件`
-  );
-  const pendingListEl = document.getElementById('pending-list');
-  if (pendingListEl) {
-    if (pendingFiltered.length === 0) {
-      const hasSearchOrSubFilter = Boolean(pendingSearch.trim()) || pendingFilter !== 'active';
-      pendingListEl.innerHTML = hasSearchOrSubFilter && activeTotal > 0
-        ? `
-          <div class="empty-ledger-box">
-            <p style="font-family:var(--font-serif);font-size:1.08rem;margin:0 0 0.4rem;">没找到匹配的事项</p>
-            <p class="field-hint" style="margin:0 0 1rem;">换个关键词试试，或切回「全部待结清」。</p>
-            <button type="button" class="btn btn-primary" id="btn-empty-clear-pending">查看全部待结清</button>
-          </div>`
-        : `
-          <div class="empty-ledger-box">
-            <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
-            </svg>
-            <p style="font-family:var(--font-serif);font-size:1.12rem;margin:0 0 0.4rem;">这里空空如也，心里真轻松</p>
-            <p class="field-hint" style="margin:0 0 1rem;">直接在上方输入框记一件你一直说着「改天」的具体事吧。</p>
-            <button type="button" class="btn btn-primary" id="btn-empty-focus-add">记一件「改天」</button>
-          </div>`;
-      document.getElementById('btn-empty-clear-pending')?.addEventListener('click', () => {
-        pendingSearch = '';
-        pendingFilter = 'active';
-        const inp = document.getElementById('pending-search-input');
-        if (inp) inp.value = '';
-        document.querySelectorAll('[data-pending-filter]').forEach((b) => b.classList.toggle('is-active', b.dataset.pendingFilter === 'active'));
-        if (appState) renderLists(appState.items);
-      });
-      document.getElementById('btn-empty-focus-add')?.addEventListener('click', () => openQuickAddComposer());
-    } else if (pendingFilter === 'active' && !pendingSearch.trim() && pendingSort === 'overdue') {
-      const grpInProg = pendingFiltered.filter((it) => getHumanStage(it) === 'in_progress');
-      const grpWait = pendingFiltered.filter((it) => getHumanStage(it) === 'pending');
-      const parts = [];
-      if (grpInProg.length > 0) {
-        parts.push(`<div class="section-group-label">进行中 · 已定计划 (${grpInProg.length})</div>`);
-        parts.push(grpInProg.map(buildMasterCardHtml).join(''));
+  // Render View 1: Pending List (only rebuild active tab DOM unless forced)
+  if (renderAll || currentRoute === 'pending') {
+    const pendingFiltered = filterAndSortItems(items, pendingFilter, pendingSearch, pendingSort, pendingCategory);
+    setText(
+      'pending-stats-summary',
+      pendingFiltered.length === activeTotal ? `共 ${activeTotal} 件` : `找到 ${pendingFiltered.length} / ${activeTotal} 件`
+    );
+    const pendingListEl = document.getElementById('pending-list');
+    if (pendingListEl) {
+      if (pendingFiltered.length === 0) {
+        const hasSearchOrSubFilter = Boolean(pendingSearch.trim()) || pendingFilter !== 'active' || pendingCategory !== 'all';
+        pendingListEl.innerHTML = hasSearchOrSubFilter && activeTotal > 0
+          ? `
+            <div class="empty-ledger-box">
+              <p style="font-family:var(--font-serif);font-size:1.08rem;margin:0 0 0.4rem;">没找到匹配的事项</p>
+              <p class="field-hint" style="margin:0 0 1rem;">换个关键词试试，或切回「全部待结清」。</p>
+              <button type="button" class="btn btn-primary" id="btn-empty-clear-pending">查看全部待结清</button>
+            </div>`
+          : `
+            <div class="empty-ledger-box">
+              <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+              </svg>
+              <p style="font-family:var(--font-serif);font-size:1.12rem;margin:0 0 0.4rem;">这里空空如也，心里真轻松</p>
+              <p class="field-hint" style="margin:0 0 1rem;">直接在上方输入框记一件你一直说着「改天」的具体事吧。</p>
+              <button type="button" class="btn btn-primary" id="btn-empty-focus-add">记一件「改天」</button>
+            </div>`;
+        document.getElementById('btn-empty-clear-pending')?.addEventListener('click', () => {
+          pendingSearch = '';
+          pendingFilter = 'active';
+          pendingCategory = 'all';
+          const inp = document.getElementById('pending-search-input');
+          if (inp) inp.value = '';
+          document.querySelectorAll('[data-pending-filter]').forEach((b) => {
+            const active = b.dataset.pendingFilter === 'active';
+            b.classList.toggle('is-active', active);
+            b.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+          document.querySelectorAll('[data-pending-cat]').forEach((b) => {
+            const active = b.dataset.pendingCat === 'all';
+            b.classList.toggle('is-active', active);
+            b.setAttribute('aria-pressed', active ? 'true' : 'false');
+          });
+          if (appState) renderLists(appState.items);
+        });
+        document.getElementById('btn-empty-focus-add')?.addEventListener('click', () => openQuickAddComposer());
+      } else if (pendingFilter === 'active' && !pendingSearch.trim() && pendingSort === 'overdue' && pendingCategory === 'all') {
+        const grpInProg = pendingFiltered.filter((it) => getHumanStage(it) === 'in_progress');
+        const grpWait = pendingFiltered.filter((it) => getHumanStage(it) === 'pending');
+        const parts = [];
+        if (grpInProg.length > 0) {
+          parts.push(`<div class="section-group-label">进行中 · 已定计划 (${grpInProg.length})</div>`);
+          parts.push(grpInProg.map(buildMasterCardHtml).join(''));
+        }
+        if (grpWait.length > 0) {
+          if (grpInProg.length > 0) parts.push(`<div class="section-group-label">还没开始 · 还没定时间 (${grpWait.length})</div>`);
+          parts.push(grpWait.map(buildMasterCardHtml).join(''));
+        }
+        pendingListEl.innerHTML = parts.join('');
+      } else {
+        pendingListEl.innerHTML = pendingFiltered.map(buildMasterCardHtml).join('');
       }
-      if (grpWait.length > 0) {
-        if (grpInProg.length > 0) parts.push(`<div class="section-group-label">一直拖着 · 还没定时间 (${grpWait.length})</div>`);
-        parts.push(grpWait.map(buildMasterCardHtml).join(''));
-      }
-      pendingListEl.innerHTML = parts.join('');
-    } else {
-      pendingListEl.innerHTML = pendingFiltered.map(buildMasterCardHtml).join('');
     }
   }
 
-  // Render View 2: History List
-  const historyFiltered = filterAndSortItems(items, historyFilter, historySearch, 'updated');
-  setText(
-    'history-stats-summary',
-    historyFiltered.length === historyTotal ? `共 ${historyTotal} 件` : `找到 ${historyFiltered.length} / ${historyTotal} 件`
-  );
-  const historyListEl = document.getElementById('history-list');
-  if (historyListEl) {
-    if (historyFiltered.length === 0) {
-      historyListEl.innerHTML = `
-        <div class="empty-ledger-box">
-          <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 9h8M8 13h5"/>
-          </svg>
-          <p style="font-family:var(--font-serif);font-size:1.1rem;margin:0 0 0.4rem;">还没有已了结的记录</p>
-          <p class="field-hint" style="margin:0 0 1rem;">去「待结清」里真正做成一件事并打卡留念，或坦然撕掉不想做的旧念头吧。</p>
-          <button type="button" class="btn btn-primary" id="btn-empty-to-pending">回到待结清</button>
-        </div>`;
-      document.getElementById('btn-empty-to-pending')?.addEventListener('click', () => navigateTo('pending'));
-    } else {
-      historyListEl.innerHTML = historyFiltered.map(buildMasterCardHtml).join('');
+  // Render View 2: History List (only rebuild active tab DOM unless forced)
+  if (renderAll || currentRoute === 'history') {
+    const historyFiltered = filterAndSortItems(items, historyFilter, historySearch, 'updated');
+    setText(
+      'history-stats-summary',
+      historyFiltered.length === historyTotal ? `共 ${historyTotal} 件` : `找到 ${historyFiltered.length} / ${historyTotal} 件`
+    );
+    const historyListEl = document.getElementById('history-list');
+    if (historyListEl) {
+      if (historyFiltered.length === 0) {
+        historyListEl.innerHTML = `
+          <div class="empty-ledger-box">
+            <svg class="empty-svg" width="44" height="44" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="4" y="3" width="16" height="18" rx="2.5"/><path d="M8 9h8M8 13h5"/>
+            </svg>
+            <p style="font-family:var(--font-serif);font-size:1.1rem;margin:0 0 0.4rem;">还没有已了结的记录</p>
+            <p class="field-hint" style="margin:0 0 1rem;">去「待结清」里真正做成一件事并留念，或坦然放下不想做的旧念头吧。</p>
+            <button type="button" class="btn btn-primary" id="btn-empty-to-pending">回到待结清</button>
+          </div>`;
+        document.getElementById('btn-empty-to-pending')?.addEventListener('click', () => navigateTo('pending'));
+      } else {
+        historyListEl.innerHTML = historyFiltered.map(buildMasterCardHtml).join('');
+      }
     }
   }
 }
@@ -2020,13 +2312,19 @@ function buildWorkbenchHtml(rawItem) {
               <button type="button" class="choice-chip" data-plan-when="下周">下周</button>
             </div>
           </div>
-          <div class="field-group">
-            <label>打算什么时候、做哪一小步？</label>
-            <input name="firstStepAction" type="text" ${isSealed ? 'readonly style="opacity:0.7;"' : 'required data-concrete-check="1"'} value="${escapeHtml(currentPlan)}" placeholder="例如：本周六下午给老王发微信约火锅" />
-            <span class="field-hint live-slogan-tip"></span>
+          <div class="form-grid">
+            <div class="field-group" style="margin-bottom:0;">
+              <label>打算什么时候、做哪一小步？</label>
+              <input name="firstStepAction" type="text" ${isSealed ? 'readonly style="opacity:0.7;"' : 'required data-concrete-check="1"'} value="${escapeHtml(currentPlan)}" placeholder="例如：本周六下午给老王发微信约火锅" />
+              <span class="field-hint live-slogan-tip"></span>
+            </div>
+            <div class="field-group" style="margin-bottom:0;">
+              <label>${item.status === 'slotted' ? '复盘/计划日期（已占名额必填）' : '计划日期（可选，用于排序与导出日历）'}</label>
+              <input name="planDate" type="date" ${isSealed ? 'readonly style="opacity:0.7;"' : item.status === 'slotted' ? 'required' : ''} value="${escapeHtml(item.reviewDueDate || '')}" />
+            </div>
           </div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
-          <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
+          <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.85rem;">
             <button type="submit" class="btn btn-primary" data-launch-timer="0">定好计划，开始推进</button>
             ${!isSocial ? '<button type="submit" class="btn" data-launch-timer="1">现在就开 5 分钟专注计时</button>' : ''}
             <button type="button" class="btn btn-quiet btn-close-wb">取消</button>
@@ -2282,10 +2580,11 @@ function renderDetailDrawer() {
   ];
 
   // Plan callout for in_progress items
+  const planDueText = st === 'in_progress' ? formatPlanDueLabel(item.reviewDueDate, appState?.serverToday) : '';
   const planCalloutHtml =
     st === 'in_progress' && item.firstStepAction
       ? `<div class="plan-callout-box">
-          <span class="plan-callout-label">当前已定计划 · 进行中</span>
+          <span class="plan-callout-label">${escapeHtml(planDueText ? `进行中 · ${planDueText}` : '当前已定计划 · 进行中')}</span>
           <span>${escapeHtml(item.firstStepAction)}</span>
         </div>`
       : '';
@@ -2294,11 +2593,11 @@ function renderDetailDrawer() {
   const primaryActions = [];
   if (st === 'pending') {
     primaryActions.push(`<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="plan">定个计划去做</button>`);
-    primaryActions.push(`<button type="button" class="btn-pine-action btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="complete">我已做完，去留念</button>`);
-    primaryActions.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">不想做了，撕掉</button>`);
+    primaryActions.push(`<button type="button" class="btn-pine-action btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="complete">做到了，留个纪念</button>`);
+    primaryActions.push(`<button type="button" class="btn btn-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">决定放下</button>`);
   } else if (st === 'in_progress') {
-    primaryActions.push(`<button type="button" class="btn-pine-action btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="complete">我真的做完了，打卡留念</button>`);
-    primaryActions.push(`<button type="button" class="btn btn-open-receipt" data-id="${escapeHtml(item.id)}">查看小票 / 邀请函</button>`);
+    primaryActions.push(`<button type="button" class="btn-pine-action btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="complete">做到了，留个纪念</button>`);
+    primaryActions.push(`<button type="button" class="btn btn-open-receipt" data-id="${escapeHtml(item.id)}">查看小票 / 邀约函</button>`);
     primaryActions.push(`<button type="button" class="btn btn-quiet btn-open-focus" data-id="${escapeHtml(item.id)}">开 5 分钟专注计时</button>`);
   } else if (st === 'completed') {
     primaryActions.push(`<button type="button" class="btn btn-primary btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="milestone">补记后续 / 传新照</button>`);
@@ -2308,19 +2607,11 @@ function renderDetailDrawer() {
     primaryActions.push(`<button type="button" class="btn btn-open-receipt" data-id="${escapeHtml(item.id)}">查看「已做到」小票</button>`);
   } else if (st === 'released') {
     primaryActions.push(`<button type="button" class="btn btn-save-relief-item" data-id="${escapeHtml(item.id)}">保存释怀签 (.PNG)</button>`);
+    primaryActions.push(`<button type="button" class="btn btn-quiet btn-revive-released" data-id="${escapeHtml(item.id)}">重新记一件</button>`);
     primaryActions.push(`<button type="button" class="btn btn-quiet btn-open-receipt" data-id="${escapeHtml(item.id)}">查看小票</button>`);
   }
 
-  // Contextual Tail-End prompt ONLY for active Kinship / Bond items (organic, not bolted-on!)
-  const tailPromptHtml =
-    isSocial && (st === 'pending' || st === 'in_progress')
-      ? `<div class="detail-tail-prompt">
-          <span>想知道这辈子还能和 TA 当面相聚多少天吗？</span>
-          <button type="button" class="text-link-quiet btn-open-tail-modal" data-tail-cat="${escapeHtml(item.category)}">算算还能见几面 →</button>
-        </div>`
-      : '';
-
-  // Secondary quiet links
+  // Secondary quiet links (opt-in exploration without repetitive guilt nudges)
   const secondaryLinks = [];
   if (st === 'pending') {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-receipt" data-id="${escapeHtml(item.id)}">查看热敏小票</button>`);
@@ -2331,11 +2622,14 @@ function renderDetailDrawer() {
   if (st === 'in_progress') {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-export-plan-ics" data-id="${escapeHtml(item.id)}">加入日历提醒 (.ICS)</button>`);
   }
+  if (isSocial && (st === 'pending' || st === 'in_progress')) {
+    secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-tail-modal" data-tail-cat="${escapeHtml(item.category)}">算算还能见几面</button>`);
+  }
   if (canEditDraft) {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改内容</button>`);
   }
   if (st === 'in_progress') {
-    secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">不想做了，撕掉</button>`);
+    secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="release">决定放下</button>`);
   }
   if (!isSealed || item.isSample) {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-delete-item" data-id="${escapeHtml(item.id)}">删除这条记录</button>`);
@@ -2393,7 +2687,6 @@ function renderDetailDrawer() {
     ${releaseHtml}
     ${notesCells.length > 0 ? `<div class="detail-section-label">完成回忆</div><div class="covenant-grid">${notesCells.join('')}</div>` : ''}
     ${milestonesHtml}
-    ${tailPromptHtml}
 
     ${secondaryLinks.length > 0 ? `<div class="detail-secondary-links">${secondaryLinks.join('')}</div>` : ''}
   `;
@@ -3517,7 +3810,11 @@ function setQuickAddCategory(cat, isManual = true) {
   if (!CATEGORY_LABELS[cat]) return;
   quickAddCategory = cat;
   if (isManual) quickAddCatManual = true;
-  document.querySelectorAll('[data-add-cat]').forEach((b) => b.classList.toggle('is-selected', b.dataset.addCat === cat));
+  document.querySelectorAll('[data-add-cat]').forEach((b) => {
+    const selected = b.dataset.addCat === cat;
+    b.classList.toggle('is-selected', selected);
+    b.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  });
   const tailBtn = document.getElementById('btn-open-tail-from-add');
   if (tailBtn) tailBtn.classList.toggle('hidden', cat !== 'kinship' && cat !== 'bond');
 }
@@ -3534,9 +3831,58 @@ function updateQuickGapPill() {
   pill.textContent = parsed.elapsedDays > 0 ? `距今${parsed.isApprox ? '约 ' : ' '}${parsed.elapsedDays.toLocaleString('zh-CN')} 天` : '从今天开始';
 }
 
+function saveQuickAddDraft() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const title = document.getElementById('quick-add-title')?.value || '';
+    const quote = document.getElementById('quick-add-quote')?.value || '';
+    const customDate = document.getElementById('quick-add-custom-date')?.value || '';
+    if (!title.trim() && !quote.trim() && !customDate.trim() && quickAddYears === '0' && !quickAddCatManual) {
+      sessionStorage.removeItem(QUICK_DRAFT_STORAGE_KEY);
+      return;
+    }
+    sessionStorage.setItem(
+      QUICK_DRAFT_STORAGE_KEY,
+      JSON.stringify({ title, quote, customDate, category: quickAddCategory, catManual: quickAddCatManual, years: quickAddYears })
+    );
+  } catch { /* ignore */ }
+}
+
+function restoreQuickAddDraft() {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const raw = sessionStorage.getItem(QUICK_DRAFT_STORAGE_KEY);
+    if (!raw) return;
+    const parsed = JSON.parse(raw);
+    const titleEl = document.getElementById('quick-add-title');
+    const quoteEl = document.getElementById('quick-add-quote');
+    const customEl = document.getElementById('quick-add-custom-date');
+    if (titleEl && typeof parsed.title === 'string' && !titleEl.value) titleEl.value = parsed.title;
+    if (quoteEl && typeof parsed.quote === 'string' && !quoteEl.value) quoteEl.value = parsed.quote;
+    if (customEl && typeof parsed.customDate === 'string' && !customEl.value) customEl.value = parsed.customDate;
+    if (parsed.category && CATEGORY_LABELS[parsed.category]) setQuickAddCategory(parsed.category, Boolean(parsed.catManual));
+    if (parsed.years && ['0', '1', '3', '5', 'custom'].includes(String(parsed.years))) setQuickAddYears(String(parsed.years));
+    if (customEl && customEl.value) {
+      const prevEl = document.getElementById('quick-date-preview');
+      if (prevEl) prevEl.textContent = previewOriginDateGap(customEl.value);
+    }
+    if (parsed.title?.trim() || parsed.quote?.trim() || parsed.customDate?.trim() || (parsed.years && parsed.years !== '0')) {
+      document.getElementById('quick-add-expanded')?.classList.remove('hidden');
+    }
+  } catch { /* ignore */ }
+}
+
+function clearQuickAddDraft() {
+  try { sessionStorage?.removeItem?.(QUICK_DRAFT_STORAGE_KEY); } catch { /* ignore */ }
+}
+
 function setQuickAddYears(val) {
   quickAddYears = String(val);
-  document.querySelectorAll('[data-add-years]').forEach((b) => b.classList.toggle('is-selected', b.dataset.addYears === quickAddYears));
+  document.querySelectorAll('[data-add-years]').forEach((b) => {
+    const selected = b.dataset.addYears === quickAddYears;
+    b.classList.toggle('is-selected', selected);
+    b.setAttribute('aria-pressed', selected ? 'true' : 'false');
+  });
   const customRow = document.getElementById('quick-custom-date-row');
   const isCustom = quickAddYears === 'custom';
   customRow?.classList.toggle('hidden', !isCustom);
@@ -3545,7 +3891,7 @@ function setQuickAddYears(val) {
 }
 
 function openQuickAddComposer() {
-  navigateTo('pending');
+  navigateTo('pending', { resetScroll: true });
   document.getElementById('quick-add-expanded')?.classList.remove('hidden');
   const input = document.getElementById('quick-add-title');
   if (input) {
@@ -3623,7 +3969,7 @@ function applyState(nextState) {
   renderTopReminders(appState.items, appState.serverToday);
   renderLists(appState.items);
   updateQuickGapPill();
-  renderStorageHealth();
+  if (currentRoute === 'settings') renderStorageHealth();
   if (activeDetailItemId) renderDetailDrawer();
 }
 
@@ -3707,9 +4053,49 @@ function bindEvents() {
     });
   }
 
-  // Keep Focus Timer accurate after phone lock / tab switch
+  // Keep Focus Timer accurate & check for PWA updates calmly after returning to foreground
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden && focusTimer.running) syncFocusTimerFromClock();
+    if (!document.hidden && swRegistration && Date.now() - lastSwUpdateCheckAt > 5 * 60 * 1000) {
+      lastSwUpdateCheckAt = Date.now();
+      swRegistration.update?.().catch(() => {});
+    }
+  });
+
+  // Safe PWA update refresh controls (never forces reload while user is editing)
+  document.getElementById('btn-pwa-reload-update')?.addEventListener('click', () => {
+    if (swRegistration?.waiting) {
+      swReloadPending = true;
+      swRegistration.waiting.postMessage({ type: 'SKIP_WAITING' });
+    } else {
+      window.location?.reload?.();
+    }
+  });
+  document.getElementById('btn-pwa-dismiss-update')?.addEventListener('click', () => {
+    swUpdateBannerDismissed = true;
+    document.getElementById('pwa-update-banner')?.classList.add('hidden');
+  });
+  document.getElementById('btn-check-sw-update')?.addEventListener('click', async () => {
+    if (!swRegistration) {
+      showToast('当前环境未启用离线更新检查，直接刷新页面即可。');
+      return;
+    }
+    try {
+      lastSwUpdateCheckAt = Date.now();
+      await swRegistration.update();
+      if (swRegistration.waiting) {
+        swUpdateBannerDismissed = false;
+        showPwaUpdateBanner();
+        showToast('发现新版本已下载，点上方「立即刷新」即可启用。');
+      } else if (swRegistration.installing) {
+        showToast('发现新版本，正在后台下载，完成后会提示刷新…');
+      } else {
+        showToast('当前已经是最新版本。');
+      }
+      syncPwaVersionUi();
+    } catch {
+      showToast('当前离线或网络受限，暂无法检查更新。');
+    }
   });
 
   // Global Photo Compression Toggle & Clear Photo handlers
@@ -3784,6 +4170,12 @@ function bindEvents() {
   quickTitleInput?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault();
   });
+  document.getElementById('btn-pick-quick-photo')?.addEventListener('click', () => {
+    document.getElementById('quick-add-photo')?.click();
+  });
+  document.getElementById('btn-trigger-restore')?.addEventListener('click', () => {
+    document.getElementById('input-restore-backup')?.click();
+  });
   document.getElementById('quick-add-photo')?.addEventListener('change', (e) => {
     const file = e.target.files?.[0];
     if (!file) {
@@ -3818,7 +4210,9 @@ function bindEvents() {
     if (!quickAddCatManual && quickTitleInput.value.trim().length >= 2) {
       setQuickAddCategory(guessCategoryFromText(quickTitleInput.value), false);
     }
+    saveQuickAddDraft();
   });
+  document.getElementById('quick-add-quote')?.addEventListener('input', () => saveQuickAddDraft());
 
   document.getElementById('btn-collapse-quick-add')?.addEventListener('click', () => {
     document.getElementById('quick-add-expanded')?.classList.add('hidden');
@@ -3839,20 +4233,28 @@ function bindEvents() {
           quickTitleInput.setSelectionRange(openIdx, closeIdx + 1);
         }
       }
+      saveQuickAddDraft();
     });
   });
 
   document.querySelectorAll('[data-add-cat]').forEach((btn) => {
-    btn.addEventListener('click', () => setQuickAddCategory(btn.dataset.addCat, true));
+    btn.addEventListener('click', () => {
+      setQuickAddCategory(btn.dataset.addCat, true);
+      saveQuickAddDraft();
+    });
   });
 
   document.querySelectorAll('[data-add-years]').forEach((btn) => {
-    btn.addEventListener('click', () => setQuickAddYears(btn.dataset.addYears));
+    btn.addEventListener('click', () => {
+      setQuickAddYears(btn.dataset.addYears);
+      saveQuickAddDraft();
+    });
   });
 
   document.getElementById('quick-add-custom-date')?.addEventListener('input', (e) => {
     document.getElementById('quick-date-preview').textContent = previewOriginDateGap(e.target.value);
     updateQuickGapPill();
+    saveQuickAddDraft();
   });
 
   document.getElementById('btn-open-tail-from-add')?.addEventListener('click', () => {
@@ -3909,10 +4311,11 @@ function bindEvents() {
           },
         });
         form.reset();
+        clearQuickAddDraft();
         quickAddCatManual = false;
         resetQuickAddPhotoState();
         renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
-        setQuickAddYears('3');
+        setQuickAddYears('0');
         document.getElementById('quick-date-preview').textContent = '';
         document.getElementById('quick-add-expanded')?.classList.add('hidden');
         // Clear any conflicting search/filter so the newly saved item is immediately visible and highlighted!
@@ -3920,7 +4323,17 @@ function bindEvents() {
         const pendingSearchEl = document.getElementById('pending-search-input');
         if (pendingSearchEl) pendingSearchEl.value = '';
         pendingFilter = 'active';
-        document.querySelectorAll('[data-pending-filter]').forEach((b) => b.classList.toggle('is-active', b.dataset.pendingFilter === 'active'));
+        pendingCategory = 'all';
+        document.querySelectorAll('[data-pending-filter]').forEach((b) => {
+          const active = b.dataset.pendingFilter === 'active';
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        document.querySelectorAll('[data-pending-cat]').forEach((b) => {
+          const active = b.dataset.pendingCat === 'all';
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
         applyState(nextState);
         const created = nextState.items.find((it) => !prevIds.has(it.id)) || nextState.items[nextState.items.length - 1];
         if (created) {
@@ -3935,7 +4348,7 @@ function bindEvents() {
         }
         showToast(
           created && created.elapsedDays > 0
-            ? `已记下！这件事距今已拖 ${formatDaysHuman(created.elapsedDays, created.isApproximateElapsed)}。`
+            ? `已记下！这件事距今已过 ${formatDaysHuman(created.elapsedDays, created.isApproximateElapsed)}。`
             : '已记进待结清清单！随时点开定个具体日子去做。'
         );
       } catch (err) {
@@ -3981,7 +4394,22 @@ function bindEvents() {
   document.querySelectorAll('[data-pending-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       pendingFilter = btn.dataset.pendingFilter;
-      document.querySelectorAll('[data-pending-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      document.querySelectorAll('[data-pending-filter]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+      if (appState) renderLists(appState.items);
+    });
+  });
+  document.querySelectorAll('[data-pending-cat]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      pendingCategory = btn.dataset.pendingCat || 'all';
+      document.querySelectorAll('[data-pending-cat]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
       if (appState) renderLists(appState.items);
     });
   });
@@ -3995,12 +4423,16 @@ function bindEvents() {
   document.querySelectorAll('[data-history-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       historyFilter = btn.dataset.historyFilter;
-      document.querySelectorAll('[data-history-filter]').forEach((b) => b.classList.toggle('is-active', b === btn));
+      document.querySelectorAll('[data-history-filter]').forEach((b) => {
+        const active = b === btn;
+        b.classList.toggle('is-active', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
       if (appState) renderLists(appState.items);
     });
   });
 
-  // Master Lists Delegation (Pending + History)
+  // Master Lists Delegation (Pending + History; native <button> handles Enter/Space automatically)
   const wireListEvents = (listEl) => {
     if (!listEl) return;
     listEl.addEventListener('click', (e) => {
@@ -4013,14 +4445,6 @@ function bindEvents() {
       }
       const card = e.target.closest('[data-open-detail]');
       if (card) openItemDetail(card.dataset.openDetail);
-    });
-    listEl.addEventListener('keydown', (e) => {
-      if (e.key !== 'Enter' && e.key !== ' ') return;
-      const card = e.target.closest('[data-open-detail]');
-      if (card && e.target === card) {
-        e.preventDefault();
-        openItemDetail(card.dataset.openDetail);
-      }
     });
   };
   wireListEvents(document.getElementById('pending-list'));
@@ -4208,8 +4632,16 @@ function bindEvents() {
     if (planWhenBtn && displayItem) {
       const when = planWhenBtn.dataset.planWhen;
       const form = planWhenBtn.closest('form');
-      form?.querySelectorAll('[data-plan-when]').forEach((b) => b.classList.toggle('is-selected', b === planWhenBtn));
+      form?.querySelectorAll('[data-plan-when]').forEach((b) => {
+        const active = b === planWhenBtn;
+        b.classList.toggle('is-selected', active);
+        b.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
       const input = form?.elements.namedItem('firstStepAction');
+      const dateInput = form?.elements.namedItem('planDate');
+      if (dateInput && !dateInput.readOnly) {
+        dateInput.value = computePlanDatePreset(when, appState?.serverToday);
+      }
       if (input && !input.readOnly) {
         const topic = sanitizeTopicForStep(displayItem.title);
         input.value =
@@ -4276,6 +4708,43 @@ function bindEvents() {
       return;
     }
 
+    const reviveBtn = e.target.closest('.btn-revive-released');
+    if (reviveBtn) {
+      const item = appState?.items.find((it) => it.id === reviveBtn.dataset.id);
+      if (item) {
+        const titleEl = document.getElementById('quick-add-title');
+        const quoteEl = document.getElementById('quick-add-quote');
+        const customEl = document.getElementById('quick-add-custom-date');
+        const photoInput = document.getElementById('quick-add-photo');
+        const hasExistingDraft = Boolean(
+          titleEl?.value?.trim() ||
+            quoteEl?.value?.trim() ||
+            customEl?.value?.trim() ||
+            quickAddPhotoState ||
+            quickAddPhotoPending
+        );
+        if (hasExistingDraft && !requireSecondClick(reviveBtn, '上方已有草稿，再点一次覆盖')) {
+          return;
+        }
+        const disp = getHumanDisplayItem(item);
+        resetQuickAddPhotoState();
+        if (photoInput) photoInput.value = '';
+        renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+        if (customEl) customEl.value = '';
+        const datePrevEl = document.getElementById('quick-date-preview');
+        if (datePrevEl) datePrevEl.textContent = '';
+        closeItemDetail();
+        openQuickAddComposer();
+        if (titleEl) titleEl.value = disp.title;
+        if (quoteEl) quoteEl.value = disp.originQuote && disp.originQuote !== disp.title ? disp.originQuote : '';
+        setQuickAddCategory(disp.category || 'self', true);
+        setQuickAddYears('0');
+        saveQuickAddDraft();
+        showToast('已把内容带到上方速记框，确认或微调后点「记下来」即可重新开始。');
+      }
+      return;
+    }
+
     const tailBtn = e.target.closest('.btn-open-tail-modal');
     if (tailBtn) {
       openTailEndModal(tailBtn.dataset.tailCat === 'bond' ? 'friend' : 'parents');
@@ -4329,11 +4798,15 @@ function bindEvents() {
         if (form.classList.contains('form-workbench-plan')) {
           const isSealed = form.dataset.sealed === '1';
           const planText = form.elements.namedItem('firstStepAction').value.trim();
+          const rawPlanDate = form.elements.namedItem('planDate')?.value?.trim() || '';
+          const todayForPlan = appState?.serverToday && /^\d{4}-\d{2}-\d{2}$/.test(appState.serverToday) ? appState.serverToday : null;
+          // Persist uniquely resolvable relative dates (e.g. "明天去跑步") at save time so future-day ICS export never drifts!
+          const resolvedPlanDate = rawPlanDate || (todayForPlan ? inferPlanDateFromText(planText, todayForPlan) : null);
           const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
             method: 'POST',
             body: {
               intent: 'plan',
-              ...(isSealed ? {} : { firstStepAction: planText }),
+              ...(isSealed ? {} : { firstStepAction: planText, reviewDueDate: resolvedPlanDate || null }),
             },
           });
           activeWorkbench = null;
@@ -4763,6 +5236,7 @@ function bindEvents() {
       if (seq !== restorePreviewSeq) return;
       let summaryLine = '';
       let warnLine = '';
+      let blockLine = '';
       let nextCtx = null;
 
       if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
@@ -4773,8 +5247,15 @@ function bindEvents() {
         if (seq !== restorePreviewSeq) return;
         nextCtx = Object.freeze({ bundle, expectedRev: diff.expectedRev, expectedStateHash: null });
         summaryLine = `校验通过（${diff.incomingCount} 条记录 · ${diff.mediaCount} 张照片 / ${formatBytesHuman(diff.totalMediaBytes)}）：将新增 <strong>${diff.addedCount}</strong> 条，保留/更新 <strong>${diff.updatedCount}</strong> 条，移除当前未在备份中的 <strong>${diff.removedCount}</strong> 条。`;
-        if (diff.removedPersonalCount > 0) {
-          warnLine = `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：本次恢复会覆盖移除当前设备上的 ${diff.removedPersonalCount} 条个人记录，建议先导出一份当前备份。</div>`;
+        if (diff.blockedCount > 0) {
+          blockLine = `<div style="margin-top:0.4rem;font-weight:700;">⛔ 已阻止覆盖：这份旧备份会丢失或回退当前设备上的 ${diff.blockedCount} 条已留存回忆（${escapeHtml((diff.blockedTitles || []).join('；'))}）。为防止回忆丢失，系统拒绝直接回滚；请先导出当前最新备份。</div>`;
+        } else {
+          if (diff.regressedCount > 0) {
+            warnLine += `<div style="margin-top:0.35rem;font-weight:600;">⚠ 同记录内容回退提示：有 ${diff.regressedCount} 条记录会变回旧状态（${escapeHtml((diff.regressedTitles || []).join('；'))}）。</div>`;
+          }
+          if (diff.removedPersonalCount > 0) {
+            warnLine += `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：本次恢复会移除当前设备上的 ${diff.removedPersonalCount} 条个人记录，建议先导出一份当前备份。</div>`;
+          }
         }
       } else {
         const resp = await fetch('/api/state');
@@ -4785,25 +5266,91 @@ function bindEvents() {
         if (!expectedStateHash) throw new Error('未能获取本地账本版本校验值，请刷新后重试。');
         nextCtx = Object.freeze({ bundle, expectedRev: null, expectedStateHash });
         const incoming = Array.isArray(bundle.items) ? bundle.items : [];
-        const curIds = new Set((latestState.items || []).map((i) => i.id));
-        const inIds = new Set(incoming.map((i) => i.id));
+        const curItems = latestState.items || [];
+        const curIds = new Set(curItems.map((i) => i.id));
+        const inById = new Map(incoming.map((i) => [i.id, i]));
         const added = incoming.filter((i) => !curIds.has(i.id)).length;
         const kept = incoming.length - added;
-        const removed = (latestState.items || []).filter((i) => !inIds.has(i.id)).length;
-        const removedPersonal = (latestState.items || []).filter((i) => !i.isSample && !inIds.has(i.id)).length;
+        const removed = curItems.filter((i) => !inById.has(i.id)).length;
+        const removedPersonal = curItems.filter((i) => !i.isSample && !inById.has(i.id)).length;
+        const blockedTitles = [];
+        const regressedTitles = [];
+        for (const ex of curItems) {
+          if (ex.isSample) continue;
+          const rep = inById.get(ex.id);
+          if (rep && rep.isSample) {
+            blockedTitles.push(`${ex.title}（个人记录会被降级为示范）`);
+            continue;
+          }
+          const protectedMem = Boolean(ex.sealHash || ex.presentDate !== null || ex.presentNote || ex.presentMediaUrl || ex.status === 'released' || (ex.milestones || []).length > 0);
+          if (protectedMem) {
+            const exMs = ex.milestones || [];
+            const repMs = rep?.milestones || [];
+            const milestoneRegressed =
+              repMs.length < exMs.length ||
+              exMs.some((m, i) => !repMs[i] || repMs[i].id !== m.id || repMs[i].date !== m.date || repMs[i].note !== m.note || repMs[i].mediaUrl !== m.mediaUrl);
+            const exVerdicts = ex.verdicts || [];
+            const repVerdicts = rep?.verdicts || [];
+            const verdictRegressed =
+              repVerdicts.length < exVerdicts.length ||
+              exVerdicts.some((v, i) => !repVerdicts[i] || repVerdicts[i].id !== v.id || repVerdicts[i].entryHash !== v.entryHash || repVerdicts[i].reflection !== v.reflection || repVerdicts[i].outcome !== v.outcome);
+            const sealChanged = Boolean(
+              ex.sealHash &&
+                (!rep ||
+                  rep.sealHash !== ex.sealHash ||
+                  rep.sealedAt !== ex.sealedAt ||
+                  rep.title !== ex.title ||
+                  rep.originDate !== ex.originDate ||
+                  rep.originQuote !== ex.originQuote ||
+                  rep.firstStepAction !== ex.firstStepAction ||
+                  rep.killList !== ex.killList ||
+                  rep.fearTruth !== ex.fearTruth ||
+                  rep.falsifiableMilestone !== ex.falsifiableMilestone ||
+                  rep.reviewDueDate !== ex.reviewDueDate ||
+                  (rep.confidencePercent ?? null) !== (ex.confidencePercent ?? null) ||
+                  (rep.killCriteria ?? null) !== (ex.killCriteria ?? null))
+            );
+            if (
+              !rep ||
+              sealChanged ||
+              verdictRegressed ||
+              milestoneRegressed ||
+              (ex.presentDate !== null && rep.presentDate !== ex.presentDate) ||
+              (ex.presentNote && rep.presentNote !== ex.presentNote) ||
+              (ex.presentMediaUrl && rep.presentMediaUrl !== ex.presentMediaUrl) ||
+              (ex.status === 'released' && (rep.status !== 'released' || rep.releaseNote !== ex.releaseNote || rep.releasedAt !== ex.releasedAt))
+            ) {
+              blockedTitles.push(ex.title);
+            }
+          } else if (
+            rep &&
+            ((ex.firstStepAction && !rep.firstStepAction) ||
+              (ex.reviewDueDate && rep.reviewDueDate !== ex.reviewDueDate) ||
+              (ex.originMediaUrl && rep.originMediaUrl !== ex.originMediaUrl))
+          ) {
+            regressedTitles.push(ex.title);
+          }
+        }
         summaryLine = `即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 ${incoming.length} 条记录（新增 ${added} 条、更新 ${kept} 条、移除当前 ${removed} 条）。`;
-        if (removedPersonal > 0) {
-          warnLine = `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：未在备份中的 ${removedPersonal} 条个人记录将被移除（已锁定字据除外）。</div>`;
+        if (blockedTitles.length > 0) {
+          blockLine = `<div style="margin-top:0.4rem;font-weight:700;">⛔ 已阻止覆盖：这份旧备份会丢失或回退当前账本中 ${blockedTitles.length} 条已留存回忆（${escapeHtml(blockedTitles.slice(0, 3).join('、'))}），请先保留当前最新备份。</div>`;
+        } else {
+          if (regressedTitles.length > 0) {
+            warnLine += `<div style="margin-top:0.35rem;font-weight:600;">⚠ 同记录内容回退提示：有 ${regressedTitles.length} 条未完成记录会丢失计划或旧照片（${escapeHtml(regressedTitles.slice(0, 3).join('、'))}）。</div>`;
+          }
+          if (removedPersonal > 0) {
+            warnLine += `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：未在备份中的 ${removedPersonal} 条个人记录将被移除。</div>`;
+          }
         }
       }
 
       if (seq !== restorePreviewSeq) return;
-      pendingRestoreContext = nextCtx;
+      pendingRestoreContext = blockLine ? null : nextCtx;
       restoreBox.innerHTML = `
-        <div style="margin-bottom:0.55rem;">${summaryLine}${warnLine}</div>
+        <div style="margin-bottom:0.55rem;">${summaryLine}${blockLine || warnLine}</div>
         <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
-          <button type="button" id="btn-confirm-restore" class="btn btn-cinnabar">确认恢复</button>
-          <button type="button" id="btn-cancel-restore" class="btn btn-quiet">取消</button>
+          ${blockLine ? '' : '<button type="button" id="btn-confirm-restore" class="btn btn-cinnabar">确认恢复</button>'}
+          <button type="button" id="btn-cancel-restore" class="btn btn-quiet">${blockLine ? '知道了' : '取消'}</button>
         </div>
       `;
       restoreBox.classList.remove('hidden');
@@ -4889,6 +5436,7 @@ async function connectServerState() {
 async function boot() {
   loadSavedPreferences();
   bindEvents();
+  restoreQuickAddDraft();
   if (typeof window !== 'undefined' && window.location?.hash) {
     const initRoute = window.location.hash.replace(/^#/, '');
     if (VALID_ROUTES.includes(initRoute)) navigateTo(initRoute, { updateHash: false });
@@ -4912,9 +5460,7 @@ async function boot() {
     } catch (err) {
       showToast(`读取本地浏览器存储失败：${err.message}`, true);
     }
-    if (window.location?.protocol === 'https:' && typeof navigator !== 'undefined' && navigator.serviceWorker) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
+    registerServiceWorkerSafely();
     return;
   }
   storageMode = 'server';

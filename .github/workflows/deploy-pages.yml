@@ -41,6 +41,20 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Stamp PWA Cache Version & Build SHA
+        run: |
+          node -e '
+            const fs = require("fs");
+            const sha = String(process.env.GITHUB_SHA || "local").slice(0, 7);
+            const buildTag = "v5-" + sha;
+            const sw = fs.readFileSync("public/sw.js", "utf8").replace(/const CACHE_VERSION = '\''[^'\'']+'\''/, "const CACHE_VERSION = '\''" + buildTag + "'\''");
+            fs.writeFileSync("public/sw.js", sw);
+            for (const file of ["public/index.html", "public/book.html"]) {
+              const html = fs.readFileSync(file, "utf8").replace(/<meta name="app-build" content="[^"]*"\s*\/>/, "<meta name=\"app-build\" content=\"" + buildTag + "\" />");
+              fs.writeFileSync(file, html);
+            }
+            console.log("Stamped Pages artifact with build:", buildTag);
+          '
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload static frontend artifact
