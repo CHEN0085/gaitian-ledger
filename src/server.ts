@@ -107,7 +107,10 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
     if (path === '/api/export/ledger.md') {
       return send(res, store.buildSingleMarkdown(), 'text/markdown; charset=utf-8', 'remainder-ledger.md');
     }
-    if (path === '/api/state') return json(res, store.getState());
+    if (path === '/api/state') {
+      res.setHeader('X-Ledger-State-Hash', store.getStateHash());
+      return json(res, store.getState());
+    }
     if (path === '/api/export/backup.json') return json(res, store.exportBackup(), 'remainder-backup.json');
     if (path === '/api/export/capsule.html') {
       const html = buildPortableCapsuleHtml(store.getState(), filename => {
@@ -140,7 +143,11 @@ async function route(req: IncomingMessage, res: ServerResponse, store: Remainder
   else if (method === 'POST' && path === '/api/export/markdown') return json(res, store.exportMarkdownFolder(join(dataDir, 'exports')));
   else if (method === 'POST' && path === '/api/items') store.createItem(body as CreateItemInput);
   else if (method === 'POST' && path === '/api/rules') store.createRule(body as CreateRuleInput);
-  else if (method === 'POST' && path === '/api/import/backup') store.importBackup(body as BackupBundle);
+  else if (method === 'POST' && path === '/api/import/backup') {
+    const rawExpected = req.headers['x-expected-state-hash'];
+    const expectedHash = typeof rawExpected === 'string' && rawExpected.trim() ? rawExpected.trim() : undefined;
+    store.importBackup(body as BackupBundle, expectedHash);
+  }
   else if (method === 'DELETE' && path === '/api/samples') store.deleteSamples();
   else if (method === 'DELETE' && record) store.deleteRecord(record[1] as 'items' | 'rules', record[2]);
   else if (method === 'POST' && action) {

@@ -1,7 +1,8 @@
 // ============================================================================
-// 改天 · 清账本 — Browser Local-First Storage Engine (IndexedDB + Fallback)
-// Runs 100% offline/private on static hosts (GitHub Pages / Vercel / PWA)
-// Produces and imports 100% schema-compatible BackupBundle JSON with desktop app
+// 改天 · 清账本 — Browser Local-First Storage Engine (Hardened IndexedDB)
+// - Atomic serialized mutations with cross-tab revision conflict protection
+// - Strict no-silent-data-loss error handling (never swallows quota/write errors)
+// - 100% schema & SHA-256 compatible BackupBundle with desktop SQLite store
 // ============================================================================
 (function (globalScope) {
   'use strict';
@@ -15,7 +16,14 @@
   const FALLBACK_KEY = 'gaitian_ledger_fallback_v1';
 
   const MEDIA_PREFIX = '/api/media/';
+  const MEDIA_FILENAME_RE = /^([a-f0-9]{64})\.(png|jpg|webp|gif|svg)$/;
+  const ID_RE = /^[a-zA-Z0-9_-]+$/;
+  const MAX_SINGLE_MEDIA_BYTES = 8 * 1024 * 1024;
+  const MAX_TOTAL_MEDIA_BYTES = 96 * 1024 * 1024;
+  const MAX_LEDGER_JSON_BYTES = 16 * 1024 * 1024;
+
   const VALID_CATEGORIES = ['kinship', 'opus', 'self', 'bond'];
+  const VALID_STATUSES = ['drifting', 'sparked', 'slotted', 'released'];
   const VALID_EMOTIONS = ['perfectionism', 'overwhelm', 'awkwardness', 'waiting_perfect_time', 'low_energy'];
   const VAGUE_PHRASES = [
     '改天', '下次再', '以后多', '以后要', '多努力', '更努力', '更专注',
@@ -44,6 +52,35 @@
     return err;
   }
 
+  function isQuotaError(err) {
+    if (!err) return false;
+    const name = String(err.name || '');
+    const msg = String(err.message || '');
+    return (
+      name === 'QuotaExceededError' ||
+      name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+      err.code === 22 ||
+      err.code === 1014 ||
+      /quota/i.test(msg)
+    );
+  }
+
+  function wrapStorageError(err, actionLabel) {
+    if (err && typeof err.status === 'number' && err.code) return err;
+    if (isQuotaError(err)) {
+      return makeError(
+        `${actionLabel}失败：当前浏览器存储空间已满。请先在「设置与备份」导出备份，再清理部分旧照片或无用记录。`,
+        413,
+        'STORAGE_QUOTA_EXCEEDED'
+      );
+    }
+    return makeError(
+      `${actionLabel}失败：无法访问浏览器本地存储（可能是无痕模式限制或存储权限受限）。你的输入内容已保留，请勿关闭页面。`,
+      500,
+      'STORAGE_ERROR'
+    );
+  }
+
   function formatLocalYmd(date) {
     const d = date instanceof Date ? date : new Date();
     return [
@@ -60,20 +97,20 @@
     return dt.getTime();
   }
 
-  function parseOriginDateAndElapsed(raw, todayYmd) {
+  function parseOriginDateAndElapsed(raw, referenceYmd) {
     if (typeof raw !== 'string' || !/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/.test(raw)) {
       throw makeError('日期请填年份、年月或完整日期（如 2021、2022-06 或 2019-12-25）。', 422, 'INVALID_DATE');
     }
     const precision = raw.length === 4 ? 'year' : raw.length === 7 ? 'month' : 'day';
     let norm = raw + (precision === 'year' ? '-07-01' : precision === 'month' ? '-15' : '');
-    if (precision !== 'day' && todayYmd.startsWith(raw) && norm > todayYmd) norm = todayYmd;
+    if (precision !== 'day' && referenceYmd.startsWith(raw) && norm > referenceYmd) norm = referenceYmd;
     const [y, m, d] = norm.split('-').map(Number);
     const check = new Date(0);
     check.setUTCFullYear(y, m - 1, d);
     if (!y || check.toISOString().slice(0, 10) !== norm) {
       throw makeError('这个日期在日历上不存在，请检查月份和天数。', 422, 'INVALID_DATE');
     }
-    const diff = Math.round((utcMidnightMs(todayYmd) - check.getTime()) / 86400000);
+    const diff = Math.round((utcMidnightMs(referenceYmd) - check.getTime()) / 86400000);
     if (diff < 0) {
       throw makeError('日期不能晚于今天，请填过去说起这件事的时间。', 422, 'INVALID_DATE');
     }
@@ -83,6 +120,13 @@
       elapsedDays: diff,
       isApproximateElapsed: precision !== 'day',
     };
+  }
+
+  function validateFullDate(raw, latestYmd = '9999-12-31') {
+    if (typeof raw !== 'string' || parseOriginDateAndElapsed(raw, latestYmd).precision !== 'day') {
+      throw makeError('请填写完整的年月日（例如 2026-12-25）。', 422, 'INVALID_DATE');
+    }
+    return raw;
   }
 
   function validateConcreteText(raw, label) {
@@ -126,7 +170,10 @@
     return '{' + keys.map((k) => JSON.stringify(k) + ':' + canonicalJson(value[k])).join(',') + '}';
   }
 
-  // Pure-JS SHA-256 fallback (for non-secure contexts or Node vm without WebCrypto)
+  function utf8ByteLength(str) {
+    return new TextEncoder().encode(String(str)).length;
+  }
+
   function sha256PureJs(bytes) {
     const K = [
       0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -189,14 +236,21 @@
   }
 
   function decodeBase64ToBytes(b64) {
-    if (typeof atob === 'function') {
-      const bin = atob(b64);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-      return out;
+    if (typeof b64 !== 'string' || !b64.length) {
+      throw makeError('图片编码内容为空或已损坏。', 422, 'INVALID_MEDIA');
     }
-    if (typeof Buffer !== 'undefined') {
-      return new Uint8Array(Buffer.from(b64, 'base64'));
+    try {
+      if (typeof atob === 'function') {
+        const bin = atob(b64);
+        const out = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+        return out;
+      }
+      if (typeof Buffer !== 'undefined') {
+        return new Uint8Array(Buffer.from(b64, 'base64'));
+      }
+    } catch {
+      throw makeError('图片数据格式已损坏，无法读取。', 422, 'INVALID_MEDIA');
     }
     throw makeError('当前环境不支持图片解码。', 500, 'NO_BASE64');
   }
@@ -230,8 +284,9 @@
     const mimeType = MEDIA_MIME_BY_EXT[ext];
     const base64 = match[2].replace(/\s+/g, '');
     const bytes = decodeBase64ToBytes(base64);
-    if (!bytes.length || bytes.length > 8 * 1024 * 1024) {
-      throw makeError('图片超过 8 MB 限制，请压缩后再试。', 422, 'INVALID_MEDIA');
+    if (!bytes.length) throw makeError('图片内容为空。', 422, 'INVALID_MEDIA');
+    if (bytes.length > MAX_SINGLE_MEDIA_BYTES) {
+      throw makeError('单张图片超过 8 MB 限制，请开启自动压缩后再试。', 413, 'INVALID_MEDIA');
     }
     const hash = await sha256Hex(bytes);
     const filename = `${hash}.${ext}`;
@@ -239,9 +294,16 @@
       filename,
       mimeType,
       base64,
+      byteLength: bytes.length,
       dataUrl: `data:${mimeType};base64,${base64}`,
       refUrl: MEDIA_PREFIX + filename,
     };
+  }
+
+  function estimateBase64Bytes(b64) {
+    if (typeof b64 !== 'string' || !b64.length) return 0;
+    const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor((b64.length * 3) / 4) - padding);
   }
 
   function makeStarterSvgDataUrl(caption, drawing, color) {
@@ -253,11 +315,80 @@
     return 'data:image/svg+xml;base64,' + encodeUtf8ToBase64(svg);
   }
 
+  function isIsoTimestamp(value) {
+    return typeof value === 'string' && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+  }
+
+  function isNonEmptyString(value) {
+    return typeof value === 'string' && value.trim().length > 0;
+  }
+
+  function collectReferencedMediaFilenames(items) {
+    const files = new Set();
+    for (const item of items) {
+      const urls = [item.originMediaUrl, item.presentMediaUrl, ...(item.milestones || []).map((m) => m.mediaUrl)];
+      for (const u of urls) {
+        if (u == null) continue;
+        if (typeof u !== 'string' || !u.startsWith(MEDIA_PREFIX)) {
+          throw makeError('备份中的图片引用格式无效。', 422, 'INVALID_BACKUP');
+        }
+        const name = u.slice(MEDIA_PREFIX.length);
+        if (!MEDIA_FILENAME_RE.test(name)) {
+          throw makeError('备份中的图片指纹文件名无效。', 422, 'INVALID_BACKUP');
+        }
+        files.add(name);
+      }
+    }
+    return files;
+  }
+
+  function budgetJsonBytes(profile, items, rules) {
+    // Matches desktop src/db.ts budgetJsonBytes exactly: excludes _seq and null/empty v1 optional fields
+    const compactItems = (items || []).map((item) => {
+      const copy = { ...item };
+      delete copy._seq;
+      if (copy.emotionTag === null) delete copy.emotionTag;
+      if (copy.confidencePercent === null) delete copy.confidencePercent;
+      if (copy.killCriteria === null) delete copy.killCriteria;
+      if (Array.isArray(copy.milestones) && copy.milestones.length === 0) delete copy.milestones;
+      return copy;
+    });
+    return utf8ByteLength(JSON.stringify({ profile, items: compactItems, rules }));
+  }
+
+  function assertLedgerBudgets(snapshot) {
+    const mediaMap = snapshot.media || {};
+    const used = new Set();
+    for (const it of snapshot.items || []) {
+      const urls = [it.originMediaUrl, it.presentMediaUrl, ...(it.milestones || []).map((m) => m.mediaUrl)];
+      for (const u of urls) {
+        if (typeof u === 'string' && u.startsWith(MEDIA_PREFIX)) used.add(u.slice(MEDIA_PREFIX.length));
+      }
+    }
+    let totalMediaBytes = 0;
+    for (const name of used) {
+      const asset = mediaMap[name];
+      if (asset) totalMediaBytes += typeof asset.byteLength === 'number' ? asset.byteLength : estimateBase64Bytes(asset.base64);
+    }
+    if (totalMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
+      throw makeError('本地照片总容量超出 96 MB 上限，请开启压缩或清理旧图后再存入。', 413, 'MEDIA_QUOTA_EXCEEDED');
+    }
+    const textBytes = budgetJsonBytes(
+      snapshot.meta?.profile || DEFAULT_QUOTA_PROFILE,
+      snapshot.items || [],
+      snapshot.rules || []
+    );
+    if (textBytes > MAX_LEDGER_JSON_BYTES) {
+      throw makeError('账本文本总容量超出 16 MB 上限，请精简超长文本。', 413, 'LEDGER_QUOTA_EXCEEDED');
+    }
+    return totalMediaBytes;
+  }
+
   // --------------------------------------------------------------------------
-  // Persistence Adapter (IndexedDB primary, localStorage/memory fallback)
+  // Strict Persistence Adapter (IndexedDB primary — NEVER silently degrades!)
   // --------------------------------------------------------------------------
   function createPersistence() {
-    let memData = { meta: {}, items: [], rules: [], media: {} };
+    let memData = { meta: { seeded: false, rev: 0, profile: null, lastBackupAt: null }, items: [], rules: [], media: {} };
     let dbPromise = null;
 
     function hasIdb() {
@@ -281,8 +412,16 @@
               if (!db.objectStoreNames.contains(STORE_MEDIA)) db.createObjectStore(STORE_MEDIA, { keyPath: 'filename' });
             };
             req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error || new Error('IndexedDB open failed'));
+            req.onerror = () => {
+              dbPromise = null;
+              reject(req.error || new Error('IndexedDB open failed'));
+            };
+            req.onblocked = () => {
+              dbPromise = null;
+              reject(new Error('IndexedDB open blocked by another tab'));
+            };
           } catch (err) {
+            dbPromise = null;
             reject(err);
           }
         });
@@ -290,100 +429,191 @@
       return dbPromise;
     }
 
-    function loadFallback() {
-      try {
-        if (globalScope.localStorage) {
-          const raw = globalScope.localStorage.getItem(FALLBACK_KEY);
-          if (raw) return JSON.parse(raw);
-        }
-      } catch { /* use memory */ }
-      return memData;
+    function cloneSnapshot(snap) {
+      return JSON.parse(JSON.stringify(snap));
     }
 
-    function saveFallback(data) {
-      memData = data;
-      try {
-        if (globalScope.localStorage) {
-          globalScope.localStorage.setItem(FALLBACK_KEY, JSON.stringify(data));
+    function loadFallbackStrict() {
+      if (globalScope.localStorage) {
+        const raw = globalScope.localStorage.getItem(FALLBACK_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          parsed.meta = { seeded: false, rev: 0, profile: null, lastBackupAt: null, ...(parsed.meta || {}) };
+          return parsed;
         }
-      } catch { /* ignore quota in fallback */ }
+      }
+      return cloneSnapshot(memData);
+    }
+
+    function saveFallbackStrict(snapshot) {
+      const next = cloneSnapshot(snapshot);
+      if (globalScope.localStorage) {
+        try {
+          globalScope.localStorage.setItem(FALLBACK_KEY, JSON.stringify(next));
+        } catch (err) {
+          throw wrapStorageError(err, '保存记录');
+        }
+      }
+      memData = next;
     }
 
     async function readAll() {
-      if (!hasIdb()) return loadFallback();
+      if (!hasIdb()) return loadFallbackStrict();
       try {
         const db = await openDb();
         return await new Promise((resolve, reject) => {
           const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA], 'readonly');
-          const out = { meta: {}, items: [], rules: [], media: {} };
           const metaStore = tx.objectStore(STORE_META);
           const seededReq = metaStore.get('seeded');
           const profileReq = metaStore.get('profile');
+          const revReq = metaStore.get('rev');
+          const lastBackupReq = metaStore.get('lastBackupAt');
           const itemsReq = tx.objectStore(STORE_ITEMS).getAll();
           const rulesReq = tx.objectStore(STORE_RULES).getAll();
           const mediaReq = tx.objectStore(STORE_MEDIA).getAll();
           tx.oncomplete = () => {
-            out.meta.seeded = seededReq.result || false;
-            out.meta.profile = profileReq.result || null;
-            out.items = (itemsReq.result || []).sort((a, b) => (a._seq || 0) - (b._seq || 0));
-            out.rules = rulesReq.result || [];
-            for (const m of mediaReq.result || []) out.media[m.filename] = m;
-            resolve(out);
+            const media = {};
+            for (const m of mediaReq.result || []) media[m.filename] = m;
+            resolve({
+              meta: {
+                seeded: Boolean(seededReq.result),
+                profile: profileReq.result || null,
+                rev: Number(revReq.result || 0),
+                lastBackupAt: lastBackupReq.result || null,
+              },
+              items: (itemsReq.result || []).sort((a, b) => (a._seq || 0) - (b._seq || 0)),
+              rules: rulesReq.result || [],
+              media,
+            });
           };
-          tx.onerror = () => reject(tx.error);
+          tx.onerror = () => reject(tx.error || new Error('IndexedDB read failed'));
+          tx.onabort = () => reject(tx.error || new Error('IndexedDB read aborted'));
         });
-      } catch {
-        return loadFallback();
+      } catch (err) {
+        throw wrapStorageError(err, '读取本地账本');
       }
     }
 
-    async function writeAll(snapshot) {
+    // Atomic commit with revision conflict detection + incremental writes where possible
+    async function commit(snapshot, { expectedRev = null, fullReplace = false, upsertItems = null, deleteItemIds = null, upsertMedia = null, deleteMediaNames = null } = {}) {
+      const nextRev = Number(snapshot.meta.rev || 0) + 1;
+      snapshot.meta.rev = nextRev;
+
       if (!hasIdb()) {
-        saveFallback(snapshot);
+        const current = loadFallbackStrict();
+        if (expectedRev !== null && Number(current.meta?.rev || 0) !== expectedRev) {
+          throw makeError('检测到其他页面刚刚修改了账本，请刷新后重试，以免覆盖数据。', 409, 'WRITE_CONFLICT');
+        }
+        saveFallbackStrict(snapshot);
         return;
       }
+
       try {
         const db = await openDb();
         await new Promise((resolve, reject) => {
           const tx = db.transaction([STORE_META, STORE_ITEMS, STORE_RULES, STORE_MEDIA], 'readwrite');
+          let rejected = false;
+          const fail = (err) => {
+            if (rejected) return;
+            rejected = true;
+            try { tx.abort(); } catch { /* ignore */ }
+            reject(err);
+          };
+
           const metaStore = tx.objectStore(STORE_META);
-          metaStore.put(Boolean(snapshot.meta.seeded), 'seeded');
-          if (snapshot.meta.profile) metaStore.put(snapshot.meta.profile, 'profile');
+          const checkRevReq = metaStore.get('rev');
+          checkRevReq.onsuccess = () => {
+            const liveRev = Number(checkRevReq.result || 0);
+            if (expectedRev !== null && liveRev !== expectedRev) {
+              fail(makeError('检测到另一个标签页刚刚更新了账本，已阻止覆盖。请刷新后再操作。', 409, 'WRITE_CONFLICT'));
+              return;
+            }
+            try {
+              metaStore.put(Boolean(snapshot.meta.seeded), 'seeded');
+              if (snapshot.meta.profile) metaStore.put(snapshot.meta.profile, 'profile');
+              metaStore.put(nextRev, 'rev');
+              if (snapshot.meta.lastBackupAt !== undefined) {
+                metaStore.put(snapshot.meta.lastBackupAt, 'lastBackupAt');
+              }
 
-          const itemStore = tx.objectStore(STORE_ITEMS);
-          itemStore.clear();
-          snapshot.items.forEach((it, idx) => itemStore.put({ ...it, _seq: idx + 1 }));
+              const itemStore = tx.objectStore(STORE_ITEMS);
+              const ruleStore = tx.objectStore(STORE_RULES);
+              const mediaStore = tx.objectStore(STORE_MEDIA);
 
-          const ruleStore = tx.objectStore(STORE_RULES);
-          ruleStore.clear();
-          snapshot.rules.forEach((r) => ruleStore.put(r));
+              if (fullReplace || (!upsertItems && !deleteItemIds && !upsertMedia && !deleteMediaNames)) {
+                itemStore.clear();
+                snapshot.items.forEach((it, idx) => itemStore.put({ ...it, _seq: it._seq || idx + 1 }));
+                ruleStore.clear();
+                snapshot.rules.forEach((r) => ruleStore.put(r));
+                mediaStore.clear();
+                Object.values(snapshot.media || {}).forEach((m) => mediaStore.put(m));
+              } else {
+                if (Array.isArray(upsertItems)) {
+                  for (const it of upsertItems) itemStore.put(it);
+                }
+                if (Array.isArray(deleteItemIds)) {
+                  for (const id of deleteItemIds) itemStore.delete(id);
+                }
+                if (Array.isArray(upsertMedia)) {
+                  for (const m of upsertMedia) mediaStore.put(m);
+                }
+                if (Array.isArray(deleteMediaNames)) {
+                  for (const name of deleteMediaNames) mediaStore.delete(name);
+                }
+              }
+            } catch (innerErr) {
+              fail(innerErr);
+            }
+          };
+          checkRevReq.onerror = () => fail(checkRevReq.error || new Error('IndexedDB rev check failed'));
 
-          const mediaStore = tx.objectStore(STORE_MEDIA);
-          mediaStore.clear();
-          Object.values(snapshot.media || {}).forEach((m) => mediaStore.put(m));
-
-          tx.oncomplete = () => resolve();
-          tx.onerror = () => reject(tx.error);
+          tx.oncomplete = () => { if (!rejected) resolve(); };
+          tx.onerror = (ev) => fail(ev?.target?.error || tx.error || new Error('IndexedDB write failed'));
+          tx.onabort = (ev) => fail(ev?.target?.error || tx.error || new Error('IndexedDB write aborted'));
         });
-      } catch {
-        saveFallback(snapshot);
+      } catch (err) {
+        throw wrapStorageError(err, '保存记录');
       }
     }
 
-    return { readAll, writeAll };
+    return { readAll, commit, isIndexedDb: hasIdb };
   }
 
   // --------------------------------------------------------------------------
-  // Core Store Engine (mirrors desktop RemainderStore contract cleanly)
+  // Core Store Engine (Serialized Mutation Queue + Full Desktop Parity)
   // --------------------------------------------------------------------------
   function createLocalStore(options = {}) {
     const clock = typeof options.clock === 'function' ? options.clock : () => new Date();
     const persistence = options.persistence || createPersistence();
+    let mutationChain = Promise.resolve();
 
-    async function ensureSeeded() {
+    function enqueueMutation(fn) {
+      const next = mutationChain.then(fn, fn);
+      mutationChain = next.catch(() => {});
+      return next;
+    }
+
+    async function commitSafe(snap, opts) {
+      try {
+        await persistence.commit(snap, opts);
+      } catch (err) {
+        throw wrapStorageError(err, '保存记录');
+      }
+    }
+
+    function nextSeq(items) {
+      let max = 0;
+      for (const it of items) {
+        if (typeof it._seq === 'number' && it._seq > max) max = it._seq;
+      }
+      return max + 1;
+    }
+
+    async function ensureSeededInternal() {
       const data = await persistence.readAll();
       if (data.meta && data.meta.seeded && data.meta.profile) return data;
 
+      const expectedRev = Number(data.meta?.rev || 0);
       const now = clock();
       const today = formatLocalYmd(now);
       const stamp = now.toISOString();
@@ -424,9 +654,10 @@
         [bookNowAsset.filename]: bookNowAsset,
       };
 
-      const makeBaseItem = (category, title, originDate, originQuote, mediaRef) => {
+      const makeBaseItem = (seq, category, title, originDate, originQuote, mediaRef) => {
         const parsed = parseOriginDateAndElapsed(originDate, today);
         return {
+          _seq: seq,
           id: randomId(),
           isSample: true,
           category,
@@ -460,6 +691,7 @@
       };
 
       const samplePending = makeBaseItem(
+        1,
         'kinship',
         '「妈，下次回家教我做那道红烧带鱼」',
         '2019-12-25',
@@ -469,6 +701,7 @@
       samplePending.emotionTag = 'waiting_perfect_time';
 
       const sampleInProgress = makeBaseItem(
+        2,
         'opus',
         '把那个一直想做的个人小作品做出第一版',
         '2024-06',
@@ -482,6 +715,7 @@
       sampleInProgress.emotionTag = 'perfectionism';
 
       const sampleCompleted = makeBaseItem(
+        3,
         'self',
         '那本买了四年一直没翻过第三十页的旧书与旧琴',
         '2022-04',
@@ -498,13 +732,15 @@
       const seededSnapshot = {
         meta: {
           seeded: true,
+          rev: expectedRev,
           profile: { ...DEFAULT_QUOTA_PROFILE, updatedAt: stamp },
+          lastBackupAt: null,
         },
         items: [samplePending, sampleInProgress, sampleCompleted],
         rules: [],
         media,
       };
-      await persistence.writeAll(seededSnapshot);
+      await commitSafe(seededSnapshot, { expectedRev, fullReplace: true });
       return seededSnapshot;
     }
 
@@ -519,17 +755,24 @@
       return refUrl;
     }
 
+    function stripInternalFields(item) {
+      const copy = { ...item };
+      delete copy._seq;
+      return copy;
+    }
+
     function buildStateResponse(snapshot) {
       const today = formatLocalYmd(clock());
       const mediaMap = snapshot.media || {};
       const items = (snapshot.items || []).map((raw) => {
-        const parsed = parseOriginDateAndElapsed(raw.originDate, today);
+        const clean = stripInternalFields(raw);
+        const parsed = parseOriginDateAndElapsed(clean.originDate, today);
         return {
-          ...raw,
-          originMediaUrl: resolveMediaUrl(raw.originMediaUrl, mediaMap),
-          presentMediaUrl: resolveMediaUrl(raw.presentMediaUrl, mediaMap),
-          milestones: Array.isArray(raw.milestones)
-            ? raw.milestones.map((m) => ({ ...m, mediaUrl: resolveMediaUrl(m.mediaUrl, mediaMap) }))
+          ...clean,
+          originMediaUrl: resolveMediaUrl(clean.originMediaUrl, mediaMap),
+          presentMediaUrl: resolveMediaUrl(clean.presentMediaUrl, mediaMap),
+          milestones: Array.isArray(clean.milestones)
+            ? clean.milestones.map((m) => ({ ...m, mediaUrl: resolveMediaUrl(m.mediaUrl, mediaMap) }))
             : [],
           elapsedDays: parsed.elapsedDays,
           isApproximateElapsed: parsed.isApproximateElapsed,
@@ -546,7 +789,7 @@
       };
     }
 
-    function pruneUnusedMedia(snapshot) {
+    function computeUnusedMediaNames(snapshot) {
       const used = new Set();
       const collect = (ref) => {
         if (typeof ref === 'string' && ref.startsWith(MEDIA_PREFIX)) used.add(ref.slice(MEDIA_PREFIX.length));
@@ -556,405 +799,787 @@
         collect(it.presentMediaUrl);
         for (const m of it.milestones || []) collect(m.mediaUrl);
       }
-      const nextMedia = {};
-      for (const name of used) {
-        if (snapshot.media[name]) nextMedia[name] = snapshot.media[name];
+      const removed = [];
+      for (const name of Object.keys(snapshot.media || {})) {
+        if (!used.has(name)) {
+          removed.push(name);
+          delete snapshot.media[name];
+        }
       }
-      snapshot.media = nextMedia;
+      return removed;
     }
 
     async function getState() {
-      const snap = await ensureSeeded();
+      const snap = await enqueueMutation(() => ensureSeededInternal());
       return buildStateResponse(snap);
     }
 
     async function createItem(input) {
-      const snap = await ensureSeeded();
-      const now = clock();
-      const today = formatLocalYmd(now);
-      const stamp = now.toISOString();
-      const category = VALID_CATEGORIES.includes(input.category) ? input.category : 'self';
-      const title = String(input.title || '').trim();
-      if (!title) throw makeError('请填写标题。');
-      const originQuote = String(input.originQuote || '').trim() || title;
-      const parsed = parseOriginDateAndElapsed(String(input.originDate || '').trim(), today);
-      const emotionTag = input.emotionTag && VALID_EMOTIONS.includes(input.emotionTag) ? input.emotionTag : null;
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const now = clock();
+        const today = formatLocalYmd(now);
+        const stamp = now.toISOString();
+        const category = VALID_CATEGORIES.includes(input.category) ? input.category : 'self';
+        const title = String(input.title || '').trim();
+        if (!title) throw makeError('请填写标题。');
+        const originQuote = String(input.originQuote || '').trim() || title;
+        const parsed = parseOriginDateAndElapsed(String(input.originDate || '').trim(), today);
+        const emotionTag = input.emotionTag && VALID_EMOTIONS.includes(input.emotionTag) ? input.emotionTag : null;
 
-      let originMediaUrl = null;
-      if (input.originMediaDataUrl) {
-        const asset = await decodeDataUrlToAsset(input.originMediaDataUrl);
-        snap.media[asset.filename] = asset;
-        originMediaUrl = asset.refUrl;
-      }
+        const upsertMedia = [];
+        let originMediaUrl = null;
+        if (input.originMediaDataUrl) {
+          const asset = await decodeDataUrlToAsset(input.originMediaDataUrl);
+          snap.media[asset.filename] = asset;
+          upsertMedia.push(asset);
+          originMediaUrl = asset.refUrl;
+        }
 
-      snap.items.push({
-        id: randomId(),
-        isSample: false,
-        category,
-        title,
-        originDate: String(input.originDate).trim(),
-        originDatePrecision: parsed.precision,
-        originQuote,
-        originMediaUrl,
-        emotionTag,
-        status: 'drifting',
-        slotIndex: null,
-        firstStepAction: null,
-        presentNote: null,
-        presentDate: null,
-        presentMediaUrl: null,
-        killList: null,
-        fearTruth: null,
-        falsifiableMilestone: null,
-        reviewDueDate: null,
-        confidencePercent: null,
-        killCriteria: null,
-        releaseNote: null,
-        releasedAt: null,
-        sealHash: null,
-        sealedAt: null,
-        createdAt: stamp,
-        updatedAt: stamp,
-        verdicts: [],
-        milestones: [],
+        const item = {
+          _seq: nextSeq(snap.items),
+          id: randomId(),
+          isSample: false,
+          category,
+          title,
+          originDate: String(input.originDate).trim(),
+          originDatePrecision: parsed.precision,
+          originQuote,
+          originMediaUrl,
+          emotionTag,
+          status: 'drifting',
+          slotIndex: null,
+          firstStepAction: null,
+          presentNote: null,
+          presentDate: null,
+          presentMediaUrl: null,
+          killList: null,
+          fearTruth: null,
+          falsifiableMilestone: null,
+          reviewDueDate: null,
+          confidencePercent: null,
+          killCriteria: null,
+          releaseNote: null,
+          releasedAt: null,
+          sealHash: null,
+          sealedAt: null,
+          createdAt: stamp,
+          updatedAt: stamp,
+          verdicts: [],
+          milestones: [],
+        };
+        snap.items.push(item);
+        assertLedgerBudgets(snap);
+
+        await commitSafe(snap, {
+          expectedRev,
+          upsertItems: [item],
+          upsertMedia,
+        });
+        return buildStateResponse(snap);
       });
-
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
     }
 
     async function updateDraft(id, input) {
-      const snap = await ensureSeeded();
-      const item = snap.items.find((it) => it.id === id);
-      if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
-      if (item.sealHash) throw makeError('已锁定的字据不能修改原始底稿。', 409, 'IMMUTABLE');
-      if (item.status !== 'drifting' || item.presentDate !== null) {
-        throw makeError('已开始推进或已了结的记录不能修改原始底稿。', 409, 'ITEM_LOCKED');
-      }
-      const now = clock();
-      const today = formatLocalYmd(now);
-      if (input.category !== undefined) {
-        if (!VALID_CATEGORIES.includes(input.category)) throw makeError('请选择有效的分类。');
-        item.category = input.category;
-      }
-      if (input.title !== undefined) {
-        const t = String(input.title || '').trim();
-        if (!t) throw makeError('请填写标题。');
-        item.title = t;
-      }
-      if (input.originDate !== undefined) {
-        const rawDate = String(input.originDate || '').trim();
-        item.originDatePrecision = parseOriginDateAndElapsed(rawDate, today).precision;
-        item.originDate = rawDate;
-      }
-      if (input.originQuote !== undefined) {
-        const q = String(input.originQuote || '').trim();
-        if (!q) throw makeError('请填写当时的原话或备注。');
-        item.originQuote = q;
-      }
-      if (input.emotionTag !== undefined) {
-        item.emotionTag = input.emotionTag && VALID_EMOTIONS.includes(input.emotionTag) ? input.emotionTag : null;
-      }
-      if (input.originMediaDataUrl !== undefined) {
-        if (input.originMediaDataUrl === null) {
-          item.originMediaUrl = null;
-        } else {
-          const asset = await decodeDataUrlToAsset(input.originMediaDataUrl);
-          snap.media[asset.filename] = asset;
-          item.originMediaUrl = asset.refUrl;
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const item = snap.items.find((it) => it.id === id);
+        if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
+        if (item.sealHash) throw makeError('已锁定的字据不能修改原始底稿。', 409, 'IMMUTABLE');
+        if (item.status !== 'drifting' || item.presentDate !== null) {
+          throw makeError('已开始推进或已了结的记录不能修改原始底稿。', 409, 'ITEM_LOCKED');
         }
-      }
-      item.isSample = false;
-      item.updatedAt = now.toISOString();
-      pruneUnusedMedia(snap);
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
+        const now = clock();
+        const today = formatLocalYmd(now);
+        if (input.category !== undefined) {
+          if (!VALID_CATEGORIES.includes(input.category)) throw makeError('请选择有效的分类。');
+          item.category = input.category;
+        }
+        if (input.title !== undefined) {
+          const t = String(input.title || '').trim();
+          if (!t) throw makeError('请填写标题。');
+          item.title = t;
+        }
+        if (input.originDate !== undefined) {
+          const rawDate = String(input.originDate || '').trim();
+          item.originDatePrecision = parseOriginDateAndElapsed(rawDate, today).precision;
+          item.originDate = rawDate;
+        }
+        if (input.originQuote !== undefined) {
+          const q = String(input.originQuote || '').trim();
+          if (!q) throw makeError('请填写当时的原话或备注。');
+          item.originQuote = q;
+        }
+        if (input.emotionTag !== undefined) {
+          item.emotionTag = input.emotionTag && VALID_EMOTIONS.includes(input.emotionTag) ? input.emotionTag : null;
+        }
+        const upsertMedia = [];
+        if (input.originMediaDataUrl !== undefined) {
+          if (input.originMediaDataUrl === null) {
+            item.originMediaUrl = null;
+          } else {
+            const asset = await decodeDataUrlToAsset(input.originMediaDataUrl);
+            snap.media[asset.filename] = asset;
+            upsertMedia.push(asset);
+            item.originMediaUrl = asset.refUrl;
+          }
+        }
+        item.isSample = false;
+        item.updatedAt = now.toISOString();
+        const deleteMediaNames = computeUnusedMediaNames(snap);
+        assertLedgerBudgets(snap);
+
+        await commitSafe(snap, {
+          expectedRev,
+          upsertItems: [item],
+          upsertMedia,
+          deleteMediaNames,
+        });
+        return buildStateResponse(snap);
+      });
     }
 
     async function spark(id, input) {
-      const snap = await ensureSeeded();
-      const item = snap.items.find((it) => it.id === id);
-      if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
-      if (item.status === 'released') throw makeError('已经放下的记录不能再打卡。', 409, 'ITEM_RELEASED');
-
-      const now = clock();
-      const today = formatLocalYmd(now);
-
-      if (input.firstStepAction !== undefined) {
-        if (item.sealHash && input.firstStepAction !== item.firstStepAction) {
-          throw makeError('已锁定字据不能修改第一步。', 409, 'IMMUTABLE');
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const item = snap.items.find((it) => it.id === id);
+        if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
+        if (item.status === 'released') throw makeError('已经放下的记录不能再打卡。', 409, 'ITEM_RELEASED');
+        if (input.intent !== undefined && input.intent !== 'plan' && input.intent !== 'complete') {
+          throw makeError('无效的操作类型。', 422, 'INVALID_INPUT');
         }
-        item.firstStepAction = validateConcreteText(input.firstStepAction, '计划或第一步');
-      }
-      if (!item.firstStepAction) {
-        throw makeError('请写下打算什么时候、做哪一小步。', 422, 'INVALID_INPUT');
-      }
 
-      if (input.presentNote !== undefined) {
-        if (input.presentNote === null) {
-          item.presentNote = null;
-        } else {
-          item.presentNote = String(input.presentNote).trim() || null;
+        const now = clock();
+        const today = formatLocalYmd(now);
+
+        if (input.firstStepAction !== undefined) {
+          if (item.sealHash && input.firstStepAction !== item.firstStepAction) {
+            throw makeError('已锁定字据不能修改第一步。', 409, 'IMMUTABLE');
+          }
+          item.firstStepAction = validateConcreteText(input.firstStepAction, '计划或第一步');
         }
-      }
-
-      if (input.presentDate !== undefined && input.presentDate !== null) {
-        const parsed = parseOriginDateAndElapsed(String(input.presentDate), today);
-        if (parsed.precision !== 'day') throw makeError('请填写完整的年月日。', 422, 'INVALID_DATE');
-        if (item.presentDate && item.presentDate !== input.presentDate) {
-          throw makeError('初始完成日期已锁定。', 409, 'IMMUTABLE');
+        if (!item.firstStepAction) {
+          throw makeError('请写下打算什么时候、做哪一小步。', 422, 'INVALID_INPUT');
         }
-        const origParsed = parseOriginDateAndElapsed(item.originDate, today);
-        if (String(input.presentDate) < origParsed.normalizedDate) {
-          throw makeError('完成日期不能早于说起这件事的日期。', 422, 'INVALID_DATE');
+
+        const upsertMedia = [];
+        if (input.intent === 'plan') {
+          if (item.presentNote || item.presentMediaUrl || (Array.isArray(item.milestones) && item.milestones.length > 0)) {
+            throw makeError('这件事已经打卡做完了，不能再用旧计划覆盖。', 409, 'ALREADY_COMPLETED');
+          }
+          if (item.status === 'drifting') item.status = 'sparked';
+          item.isSample = false;
+          item.updatedAt = now.toISOString();
+          assertLedgerBudgets(snap);
+          await commitSafe(snap, { expectedRev, upsertItems: [item] });
+          return buildStateResponse(snap);
         }
-        item.presentDate = String(input.presentDate);
-      }
 
-      if (input.presentMediaDataUrl !== undefined) {
-        if (input.presentMediaDataUrl === null) {
-          item.presentMediaUrl = null;
-        } else {
-          const asset = await decodeDataUrlToAsset(input.presentMediaDataUrl);
-          snap.media[asset.filename] = asset;
-          item.presentMediaUrl = asset.refUrl;
+        if (input.presentNote !== undefined) {
+          if (input.presentNote === null) {
+            item.presentNote = null;
+          } else {
+            item.presentNote = String(input.presentNote).trim() || null;
+          }
         }
-      }
 
-      if ((item.presentNote || item.presentMediaUrl) && !item.presentDate) {
-        item.presentDate = today;
-      }
+        if (input.presentDate !== undefined && input.presentDate !== null) {
+          const nextDate = validateFullDate(String(input.presentDate), today);
+          if (item.presentDate && item.presentDate !== nextDate) {
+            throw makeError(`完成日期已固定为 ${item.presentDate}，不可改写。`, 409, 'PRESENT_DATE_LOCKED');
+          }
+          parseOriginDateAndElapsed(item.originDate, nextDate);
+          item.presentDate = nextDate;
+        }
 
-      if (item.status === 'drifting') item.status = 'sparked';
-      item.isSample = false;
-      item.updatedAt = now.toISOString();
-      pruneUnusedMedia(snap);
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
+        if (input.presentMediaDataUrl !== undefined) {
+          if (input.presentMediaDataUrl === null) {
+            item.presentMediaUrl = null;
+          } else {
+            const asset = await decodeDataUrlToAsset(input.presentMediaDataUrl);
+            snap.media[asset.filename] = asset;
+            upsertMedia.push(asset);
+            item.presentMediaUrl = asset.refUrl;
+          }
+        }
+
+        if (input.intent === 'complete' && !item.presentNote && !item.presentMediaUrl) {
+          throw makeError('请写一句做完后的真实感受，或者上传一张照片。', 422, 'INVALID_INPUT');
+        }
+
+        if ((item.presentNote || item.presentMediaUrl || input.intent === 'complete') && !item.presentDate) {
+          parseOriginDateAndElapsed(item.originDate, today);
+          item.presentDate = today;
+        }
+
+        if (item.status === 'drifting') item.status = 'sparked';
+        item.isSample = false;
+        item.updatedAt = now.toISOString();
+        const deleteMediaNames = computeUnusedMediaNames(snap);
+        assertLedgerBudgets(snap);
+
+        await commitSafe(snap, {
+          expectedRev,
+          upsertItems: [item],
+          upsertMedia,
+          deleteMediaNames,
+        });
+        return buildStateResponse(snap);
+      });
     }
 
     async function addMilestone(id, input) {
-      const snap = await ensureSeeded();
-      const item = snap.items.find((it) => it.id === id);
-      if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
-      if (item.status === 'released') throw makeError('已放下的记录不能继续补记。', 409, 'ITEM_RELEASED');
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const item = snap.items.find((it) => it.id === id);
+        if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
+        if (item.status === 'released') throw makeError('已放下的记录不能继续补记。', 409, 'ITEM_RELEASED');
 
-      const now = clock();
-      const today = formatLocalYmd(now);
-      const dateStr = String(input.date || today).trim();
-      const parsed = parseOriginDateAndElapsed(dateStr, today);
-      if (parsed.precision !== 'day') throw makeError('请填写完整的年月日。', 422, 'INVALID_DATE');
-      const note = String(input.note || '').trim();
-      if (!note) throw makeError('请填写后续进展或感受。');
+        const now = clock();
+        const today = formatLocalYmd(now);
+        const dateStr = validateFullDate(String(input.date || today).trim(), today);
+        parseOriginDateAndElapsed(item.originDate, dateStr);
+        const note = String(input.note || '').trim();
+        if (!note) throw makeError('请填写后续进展或感受。');
 
-      let mediaUrl = null;
-      if (input.mediaDataUrl) {
-        const asset = await decodeDataUrlToAsset(input.mediaDataUrl);
-        snap.media[asset.filename] = asset;
-        mediaUrl = asset.refUrl;
-      }
+        const upsertMedia = [];
+        let mediaUrl = null;
+        if (input.mediaDataUrl) {
+          const asset = await decodeDataUrlToAsset(input.mediaDataUrl);
+          snap.media[asset.filename] = asset;
+          upsertMedia.push(asset);
+          mediaUrl = asset.refUrl;
+        }
 
-      if (!Array.isArray(item.milestones)) item.milestones = [];
-      item.milestones.push({
-        id: randomId(),
-        date: dateStr,
-        note,
-        mediaUrl,
-        createdAt: now.toISOString(),
+        if (!Array.isArray(item.milestones)) item.milestones = [];
+        item.milestones.push({
+          id: randomId(),
+          date: dateStr,
+          note,
+          mediaUrl,
+          createdAt: now.toISOString(),
+        });
+        item.isSample = false;
+        item.updatedAt = now.toISOString();
+        assertLedgerBudgets(snap);
+
+        await commitSafe(snap, {
+          expectedRev,
+          upsertItems: [item],
+          upsertMedia,
+        });
+        return buildStateResponse(snap);
       });
-      item.isSample = false;
-      item.updatedAt = now.toISOString();
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
     }
 
     async function release(id, input) {
-      const snap = await ensureSeeded();
-      const item = snap.items.find((it) => it.id === id);
-      if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
-      const note = String(input.releaseNote || '').trim();
-      if (!note) throw makeError('请写一句告别的话。');
-      const now = clock();
-      item.status = 'released';
-      item.slotIndex = null;
-      item.releaseNote = note;
-      item.releasedAt = now.toISOString();
-      item.isSample = false;
-      item.updatedAt = now.toISOString();
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const item = snap.items.find((it) => it.id === id);
+        if (!item) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
+        const note = String(input.releaseNote || '').trim();
+        if (!note) throw makeError('请写一句告别的话。');
+        const now = clock();
+        item.status = 'released';
+        item.slotIndex = null;
+        item.releaseNote = note;
+        item.releasedAt = now.toISOString();
+        item.isSample = false;
+        item.updatedAt = now.toISOString();
+        assertLedgerBudgets(snap);
+
+        await commitSafe(snap, { expectedRev, upsertItems: [item] });
+        return buildStateResponse(snap);
+      });
     }
 
     async function deleteItem(id) {
-      const snap = await ensureSeeded();
-      const idx = snap.items.findIndex((it) => it.id === id);
-      if (idx < 0) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
-      if (snap.items[idx].sealHash && !snap.items[idx].isSample) {
-        throw makeError('已锁定的字据不能删除。', 409, 'IMMUTABLE');
-      }
-      snap.items.splice(idx, 1);
-      pruneUnusedMedia(snap);
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const idx = snap.items.findIndex((it) => it.id === id);
+        if (idx < 0) throw makeError('没有这条记录。', 404, 'NOT_FOUND');
+        if (snap.items[idx].sealHash && !snap.items[idx].isSample) {
+          throw makeError('已锁定的字据不能删除。', 409, 'IMMUTABLE');
+        }
+        snap.items.splice(idx, 1);
+        const deleteMediaNames = computeUnusedMediaNames(snap);
+
+        await commitSafe(snap, {
+          expectedRev,
+          deleteItemIds: [id],
+          deleteMediaNames,
+        });
+        return buildStateResponse(snap);
+      });
     }
 
     async function deleteSamples() {
-      const snap = await ensureSeeded();
-      snap.items = snap.items.filter((it) => !it.isSample);
-      snap.rules = (snap.rules || []).filter((r) => !r.isSample);
-      pruneUnusedMedia(snap);
-      await persistence.writeAll(snap);
-      return buildStateResponse(snap);
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        snap.items = snap.items.filter((it) => !it.isSample);
+        snap.rules = (snap.rules || []).filter((r) => !r.isSample);
+        computeUnusedMediaNames(snap);
+
+        await commitSafe(snap, { expectedRev, fullReplace: true });
+        return buildStateResponse(snap);
+      });
     }
 
-    async function exportBackup() {
-      const snap = await ensureSeeded();
-      const mediaBlobs = {};
-      const mediaMap = snap.media || {};
-
-      const normalizeMediaRef = async (ref) => {
-        if (!ref) return null;
-        if (ref.startsWith(MEDIA_PREFIX)) {
-          const filename = ref.slice(MEDIA_PREFIX.length);
-          const asset = mediaMap[filename];
-          if (asset) mediaBlobs[filename] = { mimeType: asset.mimeType, base64: asset.base64 };
-          return ref;
-        }
-        if (ref.startsWith('data:')) {
-          const asset = await decodeDataUrlToAsset(ref);
-          mediaBlobs[asset.filename] = { mimeType: asset.mimeType, base64: asset.base64 };
-          return asset.refUrl;
-        }
-        return ref;
-      };
-
-      const cleanItems = [];
-      for (const raw of snap.items) {
-        const cleanMilestones = [];
-        for (const m of raw.milestones || []) {
-          cleanMilestones.push({
-            id: m.id,
-            date: m.date,
-            note: m.note,
-            mediaUrl: await normalizeMediaRef(m.mediaUrl),
-            createdAt: m.createdAt,
-          });
-        }
-        // Keep exact StoredItem keys matching desktop RemainderStore export schema
-        cleanItems.push({
-          id: raw.id,
-          isSample: Boolean(raw.isSample),
-          category: raw.category,
-          title: raw.title,
-          originDate: raw.originDate,
-          originDatePrecision: raw.originDatePrecision,
-          originQuote: raw.originQuote,
-          originMediaUrl: await normalizeMediaRef(raw.originMediaUrl),
-          emotionTag: raw.emotionTag ?? null,
-          status: raw.status,
-          slotIndex: raw.slotIndex ?? null,
-          firstStepAction: raw.firstStepAction ?? null,
-          presentNote: raw.presentNote ?? null,
-          presentDate: raw.presentDate ?? null,
-          presentMediaUrl: await normalizeMediaRef(raw.presentMediaUrl),
-          killList: raw.killList ?? null,
-          fearTruth: raw.fearTruth ?? null,
-          falsifiableMilestone: raw.falsifiableMilestone ?? null,
-          reviewDueDate: raw.reviewDueDate ?? null,
-          confidencePercent: raw.confidencePercent ?? null,
-          killCriteria: raw.killCriteria ?? null,
-          releaseNote: raw.releaseNote ?? null,
-          releasedAt: raw.releasedAt ?? null,
-          sealHash: raw.sealHash ?? null,
-          sealedAt: raw.sealedAt ?? null,
-          createdAt: raw.createdAt,
-          updatedAt: raw.updatedAt,
-          verdicts: Array.isArray(raw.verdicts) ? raw.verdicts : [],
-          milestones: cleanMilestones,
-        });
+    // Strict backup validation (shared by previewBackupImport & importBackup)
+    async function validateBackupBundle(bundle) {
+      if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) {
+        throw makeError('备份文件格式无效，请选择「改天 · 清账本」导出的 .json 文件。', 422, 'INVALID_BACKUP');
       }
-
-      const payload = {
-        schemaVersion: 1,
-        exportedAt: clock().toISOString(),
-        profile: snap.meta.profile || { ...DEFAULT_QUOTA_PROFILE, updatedAt: clock().toISOString() },
-        items: cleanItems,
-        rules: Array.isArray(snap.rules) ? snap.rules : [],
-        mediaBlobs,
-      };
-      const bundleHash = await sha256Hex(canonicalJson(payload));
-      return { ...payload, bundleHash };
-    }
-
-    async function importBackup(bundle) {
-      if (!bundle || typeof bundle !== 'object' || bundle.schemaVersion !== 1 || !Array.isArray(bundle.items)) {
-        throw makeError('备份文件格式不正确，请确认是「改天 · 清账本」导出的 .json 文件。', 422, 'INVALID_BACKUP');
+      if (bundle.schemaVersion !== 1 || !isNonEmptyString(bundle.bundleHash)) {
+        throw makeError('备份缺少完整指纹或版本不兼容，已拒绝恢复以防数据损坏。', 422, 'INVALID_BACKUP');
       }
       const { bundleHash, ...payload } = bundle;
-      if (bundleHash) {
-        const expected = await sha256Hex(canonicalJson(payload));
-        if (expected !== bundleHash) {
-          throw makeError('备份指纹校验未通过，文件可能已损坏。', 422, 'INVALID_BACKUP');
-        }
+      const expectedHash = await sha256Hex(canonicalJson(payload));
+      if (expectedHash !== bundleHash) {
+        throw makeError('备份整体指纹校验未通过，文件可能已损坏或被改写。', 422, 'INVALID_BACKUP');
       }
-      const nextMedia = {};
-      const blobs = bundle.mediaBlobs && typeof bundle.mediaBlobs === 'object' ? bundle.mediaBlobs : {};
-      for (const [filename, blob] of Object.entries(blobs)) {
-        if (!blob || typeof blob.base64 !== 'string' || typeof blob.mimeType !== 'string') continue;
-        nextMedia[filename] = {
-          filename,
-          mimeType: blob.mimeType,
-          base64: blob.base64,
-          dataUrl: `data:${blob.mimeType};base64,${blob.base64}`,
-          refUrl: MEDIA_PREFIX + filename,
-        };
+      if (
+        !bundle.profile ||
+        typeof bundle.profile !== 'object' ||
+        Array.isArray(bundle.profile) ||
+        !isIsoTimestamp(bundle.profile.updatedAt) ||
+        !isIsoTimestamp(bundle.exportedAt) ||
+        !Array.isArray(bundle.items) ||
+        !Array.isArray(bundle.rules) ||
+        !bundle.mediaBlobs ||
+        typeof bundle.mediaBlobs !== 'object' ||
+        Array.isArray(bundle.mediaBlobs)
+      ) {
+        throw makeError('备份结构不完整，请确认文件未被截断。', 422, 'INVALID_BACKUP');
+      }
+      // Strict profile numeric bounds (matches src/engine.ts computeQuota)
+      const prof = bundle.profile;
+      const validProfile =
+        typeof prof.horizonYears === 'number' && Number.isFinite(prof.horizonYears) && prof.horizonYears > 0 && prof.horizonYears <= 80 &&
+        typeof prof.sleepAndSurvivalHoursPerDay === 'number' && Number.isFinite(prof.sleepAndSurvivalHoursPerDay) && prof.sleepAndSurvivalHoursPerDay >= 0 && prof.sleepAndSurvivalHoursPerDay <= 24 &&
+        typeof prof.obligationHoursPerDay === 'number' && Number.isFinite(prof.obligationHoursPerDay) && prof.obligationHoursPerDay >= 0 && prof.obligationHoursPerDay <= 24 &&
+        typeof prof.fragmentationTaxPercent === 'number' && Number.isFinite(prof.fragmentationTaxPercent) && prof.fragmentationTaxPercent >= 0 && prof.fragmentationTaxPercent <= 100 &&
+        typeof prof.blockHours === 'number' && Number.isFinite(prof.blockHours) && prof.blockHours > 0 && prof.blockHours <= 24 &&
+        typeof prof.blocksPerOpus === 'number' && Number.isFinite(prof.blocksPerOpus) && prof.blocksPerOpus > 0;
+      if (!validProfile) {
+        throw makeError('备份中的时间配置数值无效。', 422, 'INVALID_BACKUP');
       }
 
       const today = formatLocalYmd(clock());
+      const seenIds = new Set();
+      for (const r of bundle.rules) {
+        if (
+          !r ||
+          typeof r !== 'object' ||
+          typeof r.isSample !== 'boolean' ||
+          !isIsoTimestamp(r.createdAt) ||
+          !isNonEmptyString(r.excusePattern) ||
+          !isNonEmptyString(r.redFlagSignal) ||
+          !isNonEmptyString(r.hardInterceptor) ||
+          typeof r.id !== 'string' ||
+          !ID_RE.test(r.id) ||
+          seenIds.has(r.id)
+        ) {
+          throw makeError('备份中包含格式错误的规则条目。', 422, 'INVALID_BACKUP');
+        }
+        seenIds.add(r.id);
+      }
+
       const nextItems = [];
-      for (const raw of bundle.items) {
-        if (!raw || typeof raw !== 'object' || !raw.id || !raw.title || !raw.originDate) {
-          throw makeError('备份中存在不完整的记录条目。', 422, 'INVALID_BACKUP');
+      for (let idx = 0; idx < bundle.items.length; idx++) {
+        const raw = bundle.items[idx];
+        if (
+          !raw ||
+          typeof raw !== 'object' ||
+          typeof raw.isSample !== 'boolean' ||
+          !VALID_CATEGORIES.includes(raw.category) ||
+          !VALID_STATUSES.includes(raw.status) ||
+          !isNonEmptyString(raw.title) ||
+          !isNonEmptyString(raw.originQuote) ||
+          !isIsoTimestamp(raw.createdAt) ||
+          !isIsoTimestamp(raw.updatedAt) ||
+          !Array.isArray(raw.verdicts) ||
+          typeof raw.id !== 'string' ||
+          !ID_RE.test(raw.id) ||
+          seenIds.has(raw.id)
+        ) {
+          throw makeError('备份中存在无效或编号重复的记录条目。', 422, 'INVALID_BACKUP');
         }
-        const parsed = parseOriginDateAndElapsed(String(raw.originDate), today);
-        const normRef = async (u) => {
-          if (!u) return null;
-          if (typeof u === 'string' && u.startsWith('data:')) {
-            const asset = await decodeDataUrlToAsset(u);
-            nextMedia[asset.filename] = asset;
-            return asset.refUrl;
+        seenIds.add(raw.id);
+
+        if (typeof raw.originDate !== 'string') {
+          throw makeError(`记录「${raw.title}」的起始日期类型无效（必须为字符串）。`, 422, 'INVALID_BACKUP');
+        }
+        const parsedOrigin = parseOriginDateAndElapsed(raw.originDate, today);
+        if (typeof raw.originDatePrecision !== 'string' || raw.originDatePrecision !== parsedOrigin.precision) {
+          throw makeError(`记录「${raw.title}」的日期精度与日期不匹配。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.presentDate !== null && raw.presentDate !== undefined) {
+          if (typeof raw.presentDate !== 'string') {
+            throw makeError(`记录「${raw.title}」的完成日期类型无效。`, 422, 'INVALID_BACKUP');
           }
-          return u;
-        };
-        const ms = [];
-        for (const m of Array.isArray(raw.milestones) ? raw.milestones : []) {
-          ms.push({ ...m, mediaUrl: await normRef(m.mediaUrl) });
+          validateFullDate(raw.presentDate, today);
+          parseOriginDateAndElapsed(raw.originDate, raw.presentDate);
         }
+        const milestones = raw.milestones === undefined ? [] : raw.milestones;
+        if (!Array.isArray(milestones)) {
+          throw makeError('备份中的后续记录格式无效。', 422, 'INVALID_BACKUP');
+        }
+        for (const m of milestones) {
+          if (
+            !m ||
+            typeof m !== 'object' ||
+            typeof m.date !== 'string' ||
+            !isNonEmptyString(m.note) ||
+            !isIsoTimestamp(m.createdAt) ||
+            typeof m.id !== 'string' ||
+            !ID_RE.test(m.id) ||
+            seenIds.has(m.id)
+          ) {
+            throw makeError('备份中的后续进展记录无效或编号重复。', 422, 'INVALID_BACKUP');
+          }
+          seenIds.add(m.id);
+          validateFullDate(m.date, today);
+          parseOriginDateAndElapsed(raw.originDate, m.date);
+        }
+
+        if (raw.status === 'released' && (!isIsoTimestamp(raw.releasedAt) || !isNonEmptyString(raw.releaseNote))) {
+          throw makeError(`记录「${raw.title}」的放下信息不完整。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.status !== 'released' && (raw.releasedAt != null || raw.releaseNote != null)) {
+          throw makeError(`记录「${raw.title}」的放下状态不一致。`, 422, 'INVALID_BACKUP');
+        }
+        // Strict field type parity with desktop src/db.ts validateStoredItem
+        if (raw.emotionTag != null && (typeof raw.emotionTag !== 'string' || !VALID_EMOTIONS.includes(raw.emotionTag))) {
+          throw makeError(`记录「${raw.title}」的情绪标签无效。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.confidencePercent != null && (!Number.isInteger(raw.confidencePercent) || raw.confidencePercent < 0 || raw.confidencePercent > 100)) {
+          throw makeError(`记录「${raw.title}」的把握度数值无效。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.killCriteria != null && !isNonEmptyString(raw.killCriteria)) {
+          throw makeError(`记录「${raw.title}」的止损条件格式无效。`, 422, 'INVALID_BACKUP');
+        }
+        const optionalTextFields = [
+          raw.firstStepAction, raw.presentNote, raw.releaseNote,
+          raw.killList, raw.fearTruth, raw.falsifiableMilestone, raw.reviewDueDate,
+        ];
+        if (!optionalTextFields.every((v) => v === null || v === undefined || isNonEmptyString(v))) {
+          throw makeError(`记录「${raw.title}」包含非字符串或空文本字段。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.reviewDueDate != null) validateFullDate(raw.reviewDueDate);
+        if (raw.status === 'sparked' && !isNonEmptyString(raw.firstStepAction)) {
+          throw makeError(`记录「${raw.title}」缺少行动计划或第一步。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.status !== 'slotted' && raw.slotIndex != null) {
+          throw makeError(`记录「${raw.title}」的名额编号状态不一致。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.status === 'slotted' && (typeof raw.slotIndex !== 'number' || !Number.isSafeInteger(raw.slotIndex) || raw.slotIndex < 1)) {
+          throw makeError(`记录「${raw.title}」的名额编号无效。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.sealHash != null && (typeof raw.sealHash !== 'string' || !isIsoTimestamp(raw.sealedAt))) {
+          throw makeError(`记录「${raw.title}」的封印字段无效。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.sealHash == null && (raw.sealedAt != null || raw.verdicts.length > 0)) {
+          throw makeError(`记录「${raw.title}」的裁决链状态不一致。`, 422, 'INVALID_BACKUP');
+        }
+        if (raw.status === 'drifting' && milestones.length > 0) {
+          throw makeError(`记录「${raw.title}」未开始前不应包含后续里程碑。`, 422, 'INVALID_BACKUP');
+        }
+        for (const v of raw.verdicts) {
+          if (
+            !v ||
+            typeof v !== 'object' ||
+            typeof v.id !== 'string' ||
+            !ID_RE.test(v.id) ||
+            seenIds.has(v.id) ||
+            !isIsoTimestamp(v.createdAt) ||
+            !['fulfilled', 'pivoted', 'honest_miss'].includes(v.outcome) ||
+            !isNonEmptyString(v.reflection) ||
+            typeof v.prevHash !== 'string' ||
+            typeof v.entryHash !== 'string'
+          ) {
+            throw makeError(`记录「${raw.title}」包含格式错误的复盘裁决。`, 422, 'INVALID_BACKUP');
+          }
+          seenIds.add(v.id);
+        }
+
         nextItems.push({
+          _seq: idx + 1,
           ...raw,
-          originDatePrecision: raw.originDatePrecision || parsed.precision,
-          originMediaUrl: await normRef(raw.originMediaUrl),
-          presentMediaUrl: await normRef(raw.presentMediaUrl),
+          originDate: raw.originDate,
+          originDatePrecision: parsedOrigin.precision,
+          presentDate: raw.presentDate ?? null,
           emotionTag: raw.emotionTag ?? null,
           confidencePercent: raw.confidencePercent ?? null,
           killCriteria: raw.killCriteria ?? null,
-          verdicts: Array.isArray(raw.verdicts) ? raw.verdicts : [],
-          milestones: ms,
+          milestones,
         });
       }
 
-      const nextSnap = {
-        meta: {
-          seeded: true,
-          profile: bundle.profile || { ...DEFAULT_QUOTA_PROFILE, updatedAt: clock().toISOString() },
-        },
-        items: nextItems,
-        rules: Array.isArray(bundle.rules) ? bundle.rules : [],
-        media: nextMedia,
+      const referencedFiles = collectReferencedMediaFilenames(nextItems);
+      const blobKeys = Object.keys(bundle.mediaBlobs);
+      if (referencedFiles.size !== blobKeys.length) {
+        throw makeError('备份中的照片清单与记录引用数量不一致，可能缺图或损坏。', 422, 'INVALID_BACKUP');
+      }
+
+      const nextMedia = {};
+      let totalMediaBytes = 0;
+      for (const filename of referencedFiles) {
+        const blob = bundle.mediaBlobs[filename];
+        const ext = filename.split('.')[1];
+        if (!blob || typeof blob !== 'object' || !isNonEmptyString(blob.base64) || blob.mimeType !== MEDIA_MIME_BY_EXT[ext]) {
+          throw makeError(`备份缺少或损坏了照片文件：${filename}`, 422, 'INVALID_BACKUP');
+        }
+        const asset = await decodeDataUrlToAsset(`data:${blob.mimeType};base64,${blob.base64}`);
+        if (asset.filename !== filename) {
+          throw makeError('备份中的照片内容与 SHA-256 指纹不匹配，已拒绝恢复。', 422, 'INVALID_BACKUP');
+        }
+        totalMediaBytes += asset.byteLength;
+        nextMedia[filename] = asset;
+      }
+
+      if (totalMediaBytes > MAX_TOTAL_MEDIA_BYTES) {
+        throw makeError('备份中的照片总容量超出 96 MB 上限。', 413, 'MEDIA_QUOTA_EXCEEDED');
+      }
+      const textBytes = budgetJsonBytes(bundle.profile, nextItems, bundle.rules);
+      if (textBytes > MAX_LEDGER_JSON_BYTES) {
+        throw makeError('备份中的文本总容量超出 16 MB 上限。', 413, 'LEDGER_QUOTA_EXCEEDED');
+      }
+
+      return { nextItems, nextMedia, totalMediaBytes, profile: bundle.profile, rules: bundle.rules };
+    }
+
+    async function previewBackupImport(bundle) {
+      const validated = await validateBackupBundle(bundle);
+      const current = await ensureSeededInternal();
+      const currentById = new Map(current.items.map((it) => [it.id, it]));
+      const incomingIds = new Set(validated.nextItems.map((it) => it.id));
+
+      let addedCount = 0;
+      let updatedCount = 0;
+      for (const it of validated.nextItems) {
+        if (currentById.has(it.id)) updatedCount++;
+        else addedCount++;
+      }
+      let removedCount = 0;
+      let removedPersonalCount = 0;
+      for (const existing of current.items) {
+        if (!incomingIds.has(existing.id)) {
+          removedCount++;
+          if (!existing.isSample) removedPersonalCount++;
+        }
+      }
+      return {
+        ok: true,
+        expectedRev: Number(current.meta.rev || 0),
+        incomingCount: validated.nextItems.length,
+        addedCount,
+        updatedCount,
+        removedCount,
+        removedPersonalCount,
+        mediaCount: Object.keys(validated.nextMedia).length,
+        totalMediaBytes: validated.totalMediaBytes,
       };
-      pruneUnusedMedia(nextSnap);
-      await persistence.writeAll(nextSnap);
-      return buildStateResponse(nextSnap);
+    }
+
+    async function exportBackup() {
+      return enqueueMutation(async () => {
+        const snap = await ensureSeededInternal();
+        const expectedRev = Number(snap.meta.rev || 0);
+        const mediaBlobs = {};
+        const mediaMap = snap.media || {};
+
+        const normalizeMediaRef = async (ref) => {
+          if (!ref) return null;
+          if (ref.startsWith(MEDIA_PREFIX)) {
+            const filename = ref.slice(MEDIA_PREFIX.length);
+            const asset = mediaMap[filename];
+            if (!asset) throw makeError(`导出失败：本地缺失引用的照片 ${filename}。`, 409, 'MEDIA_MISSING');
+            mediaBlobs[filename] = { mimeType: asset.mimeType, base64: asset.base64 };
+            return ref;
+          }
+          if (ref.startsWith('data:')) {
+            const asset = await decodeDataUrlToAsset(ref);
+            mediaBlobs[asset.filename] = { mimeType: asset.mimeType, base64: asset.base64 };
+            return asset.refUrl;
+          }
+          return ref;
+        };
+
+        const cleanItems = [];
+        for (const raw of snap.items) {
+          const cleanMilestones = [];
+          for (const m of raw.milestones || []) {
+            cleanMilestones.push({
+              id: m.id,
+              date: m.date,
+              note: m.note,
+              mediaUrl: await normalizeMediaRef(m.mediaUrl),
+              createdAt: m.createdAt,
+            });
+          }
+          cleanItems.push({
+            id: raw.id,
+            isSample: Boolean(raw.isSample),
+            category: raw.category,
+            title: raw.title,
+            originDate: raw.originDate,
+            originDatePrecision: raw.originDatePrecision,
+            originQuote: raw.originQuote,
+            originMediaUrl: await normalizeMediaRef(raw.originMediaUrl),
+            emotionTag: raw.emotionTag ?? null,
+            status: raw.status,
+            slotIndex: raw.slotIndex ?? null,
+            firstStepAction: raw.firstStepAction ?? null,
+            presentNote: raw.presentNote ?? null,
+            presentDate: raw.presentDate ?? null,
+            presentMediaUrl: await normalizeMediaRef(raw.presentMediaUrl),
+            killList: raw.killList ?? null,
+            fearTruth: raw.fearTruth ?? null,
+            falsifiableMilestone: raw.falsifiableMilestone ?? null,
+            reviewDueDate: raw.reviewDueDate ?? null,
+            confidencePercent: raw.confidencePercent ?? null,
+            killCriteria: raw.killCriteria ?? null,
+            releaseNote: raw.releaseNote ?? null,
+            releasedAt: raw.releasedAt ?? null,
+            sealHash: raw.sealHash ?? null,
+            sealedAt: raw.sealedAt ?? null,
+            createdAt: raw.createdAt,
+            updatedAt: raw.updatedAt,
+            verdicts: Array.isArray(raw.verdicts) ? raw.verdicts : [],
+            milestones: cleanMilestones,
+          });
+        }
+
+        const exportedAt = clock().toISOString();
+        const payload = {
+          schemaVersion: 1,
+          exportedAt,
+          profile: snap.meta.profile || { ...DEFAULT_QUOTA_PROFILE, updatedAt: exportedAt },
+          items: cleanItems,
+          rules: Array.isArray(snap.rules) ? snap.rules : [],
+          mediaBlobs,
+        };
+        const bundleHash = await sha256Hex(canonicalJson(payload));
+
+        // Record lastBackupAt in meta cleanly
+        snap.meta.lastBackupAt = exportedAt;
+        try {
+          await commitSafe(snap, { expectedRev, upsertItems: [] });
+        } catch { /* non-blocking if rev moved */ }
+
+        return { ...payload, bundleHash };
+      });
+    }
+
+    async function importBackup(bundle, importOpts = {}) {
+      return enqueueMutation(async () => {
+        const validated = await validateBackupBundle(bundle);
+        const current = await ensureSeededInternal();
+        const liveRev = Number(current.meta.rev || 0);
+        const expectedRev =
+          typeof importOpts.expectedRev === 'number' ? importOpts.expectedRev : liveRev;
+        if (expectedRev !== liveRev) {
+          throw makeError('预览期间账本发生了新改动，已阻止恢复以免误删新记录。请重新选择备份文件确认影响。', 409, 'WRITE_CONFLICT');
+        }
+
+        const nextSnap = {
+          meta: {
+            seeded: true,
+            rev: expectedRev,
+            profile: validated.profile,
+            lastBackupAt: current.meta.lastBackupAt || null,
+          },
+          items: validated.nextItems,
+          rules: validated.rules,
+          media: validated.nextMedia,
+        };
+        computeUnusedMediaNames(nextSnap);
+        // Pre-validate full state construction BEFORE committing to persistence!
+        const nextState = buildStateResponse(nextSnap);
+        await commitSafe(nextSnap, { expectedRev, fullReplace: true });
+        return nextState;
+      });
+    }
+
+    async function getStorageStats() {
+      const snap = await ensureSeededInternal();
+      const mediaValues = Object.values(snap.media || {});
+      const mediaBytes = mediaValues.reduce(
+        (sum, m) => sum + (typeof m.byteLength === 'number' ? m.byteLength : estimateBase64Bytes(m.base64)),
+        0
+      );
+      let persisted = null;
+      let browserUsageBytes = null;
+      let browserQuotaBytes = null;
+      try {
+        if (globalScope.navigator?.storage?.persisted) {
+          persisted = await globalScope.navigator.storage.persisted();
+        }
+        if (globalScope.navigator?.storage?.estimate) {
+          const est = await globalScope.navigator.storage.estimate();
+          if (typeof est.usage === 'number') browserUsageBytes = est.usage;
+          if (typeof est.quota === 'number') browserQuotaBytes = est.quota;
+        }
+      } catch { /* optional */ }
+      return {
+        backend: persistence.isIndexedDb() ? 'IndexedDB' : 'localStorage',
+        itemCount: snap.items.length,
+        personalCount: snap.items.filter((i) => !i.isSample).length,
+        mediaCount: mediaValues.length,
+        mediaBytes,
+        lastBackupAt: snap.meta.lastBackupAt || null,
+        persisted,
+        browserUsageBytes,
+        browserQuotaBytes,
+      };
+    }
+
+    async function requestPersistentStorage() {
+      try {
+        if (globalScope.navigator?.storage?.persist) {
+          return await globalScope.navigator.storage.persist();
+        }
+      } catch { /* ignore */ }
+      return false;
+    }
+
+    function formatLocalDateFromIso(isoStr) {
+      if (!isoStr || typeof isoStr !== 'string') return null;
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return null;
+      return formatLocalYmd(dt);
+    }
+
+    function computeFrozenSpan(it, todayStr) {
+      const isCompleted = Boolean(it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0));
+      let endDate = todayStr;
+      if (it.status === 'released' && it.releasedAt) {
+        endDate = formatLocalDateFromIso(it.releasedAt) || todayStr;
+      } else if (isCompleted) {
+        if (it.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(it.presentDate)) {
+          endDate = it.presentDate;
+        } else if (Array.isArray(it.milestones) && it.milestones.length > 0) {
+          const sortedDates = it.milestones
+            .map((m) => m?.date)
+            .filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+            .sort();
+          if (sortedDates.length > 0) endDate = sortedDates[0];
+        }
+      }
+      try {
+        const parsed = parseOriginDateAndElapsed(it.originDate, endDate);
+        return { days: parsed.elapsedDays, isApprox: parsed.isApproximateElapsed };
+      } catch {
+        return { days: it.elapsedDays || 0, isApprox: Boolean(it.isApproximateElapsed) };
+      }
     }
 
     async function exportSingleMarkdown() {
@@ -966,18 +1591,19 @@
         return '一直拖着';
       };
       const lines = [
-        `# 改天 · 清账本导出`,
-        ``,
+        '# 改天 · 清账本导出',
+        '',
         `- 导出日期：${state.serverToday}`,
         `- 记录总数：${state.items.length} 条`,
-        ``,
-        `---`,
-        ``,
+        '',
+        '---',
+        '',
       ];
       state.items.forEach((it, idx) => {
+        const span = computeFrozenSpan(it, state.serverToday);
         lines.push(`## ${idx + 1}. ${it.title}`);
         lines.push(`- 状态：${stageLabel(it)}`);
-        lines.push(`- 起于：${it.originDate}（距今 ${it.isApproximateElapsed ? '约 ' : ''}${it.elapsedDays} 天）`);
+        lines.push(`- 起于：${it.originDate}（历经 ${span.isApprox ? '约 ' : ''}${span.days} 天）`);
         if (it.originQuote && it.originQuote !== it.title) lines.push(`- 当时备注：${it.originQuote}`);
         if (it.firstStepAction) lines.push(`- 计划/第一步：${it.firstStepAction}`);
         if (it.presentNote) lines.push(`- 做到后感受（${it.presentDate || state.serverToday}）：${it.presentNote}`);
@@ -1000,14 +1626,16 @@
           .replace(/"/g, '&quot;');
       const cards = state.items
         .map((it) => {
+          const span = computeFrozenSpan(it, state.serverToday);
+          const isCompleted = Boolean(it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0));
           const st =
             it.status === 'released'
-              ? '已撕掉放下'
-              : it.presentNote || it.presentMediaUrl || (it.milestones && it.milestones.length > 0)
-                ? `已做到${it.presentDate ? ' · ' + it.presentDate : ''}`
+              ? `已撕掉放下 · 曾挂念 ${span.isApprox ? '约 ' : ''}${span.days} 天`
+              : isCompleted
+                ? `已做到${it.presentDate ? ' · ' + it.presentDate : ''} · 跨越 ${span.isApprox ? '约 ' : ''}${span.days} 天`
                 : it.firstStepAction || it.status !== 'drifting'
                   ? '进行中 · 已定计划'
-                  : `一直拖着 · ${it.isApproximateElapsed ? '约 ' : ''}${it.elapsedDays} 天`;
+                  : `一直拖着 · 已拖 ${span.isApprox ? '约 ' : ''}${span.days} 天`;
           const imgs = [
             it.originMediaUrl ? `<figure><img src="${esc(it.originMediaUrl)}" alt="当年照片" /><figcaption>起于 ${esc(it.originDate)}</figcaption></figure>` : '',
             it.presentMediaUrl ? `<figure><img src="${esc(it.presentMediaUrl)}" alt="做到照片" /><figcaption>做到于 ${esc(it.presentDate || state.serverToday)}</figcaption></figure>` : '',
@@ -1049,12 +1677,12 @@
     h1{margin:0 0 .35rem;font-size:1.9rem}
     .sub{margin:0;color:#7b7166;font-family:sans-serif;font-size:.9rem}
     .card{background:#fffdf9;border:1px solid #e5ddd0;border-radius:12px;padding:1.35rem 1.5rem;margin-bottom:1.15rem}
-    .meta{display:flex;justify-content:space-between;font-family:sans-serif;font-size:.8rem;color:#7b7166;margin-bottom:.4rem}
+    .meta{display:flex;justify-content:space-between;flex-wrap:wrap;gap:.5rem;font-family:sans-serif;font-size:.8rem;color:#7b7166;margin-bottom:.4rem}
     .card h2{margin:.2rem 0 .6rem;font-size:1.25rem}
     blockquote{margin:.5rem 0 .85rem;padding:.5rem .9rem;border-left:3px solid #9b7432;background:#f4ecdc;color:#4d453d}
     .done{color:#1f6349}.rel{color:#7b7166}
     .photos{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:.75rem;margin-top:.8rem}
-    figure{margin:0}img{max-width:100%;border-radius:8px;display:block}
+    figure{margin:0}img{max-width:100%;max-height:360px;object-fit:contain;border-radius:8px;display:block;background:#f1ece2}
     figcaption{font-family:sans-serif;font-size:.76rem;color:#7b7166;margin-top:.25rem}
     .ms-list{margin-top:.8rem;padding-left:.85rem;border-left:2px solid #9b7432}
     .ms{font-size:.9rem;margin-bottom:.5rem}
@@ -1084,7 +1712,9 @@
       if (method === 'GET' && path === '/api/state') return getState();
       if (method === 'POST' && path === '/api/items') return createItem(body);
       if (method === 'DELETE' && path === '/api/samples') return deleteSamples();
-      if (method === 'POST' && path === '/api/import/backup') return importBackup(body);
+      if (method === 'POST' && path === '/api/import/backup') {
+        return importBackup(body, { expectedRev: options.expectedRev });
+      }
 
       const itemMatch = /^\/api\/items\/([^/]+)$/.exec(path);
       if (itemMatch) {
@@ -1110,6 +1740,9 @@
       handleApi,
       exportBackup,
       importBackup,
+      previewBackupImport,
+      getStorageStats,
+      requestPersistentStorage,
       exportSingleMarkdown,
       exportCapsuleHtml,
       canonicalJson,

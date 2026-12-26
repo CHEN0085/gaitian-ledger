@@ -180,6 +180,7 @@
                     <button type="button" class="choice-chip" data-add-years="5">5 年以上</button>
                     <button type="button" class="choice-chip" data-add-years="custom">具体日期</button>
                   </div>
+                  <span id="quick-gap-pill" class="quick-gap-pill mono-num"></span>
                 </div>
               </div>
 
@@ -192,6 +193,15 @@
                 <input id="quick-add-quote" type="text" maxlength="200" placeholder="可选：补一句当时说过的话，或为什么一直没做（留空也能直接存）" aria-label="补充说明" />
               </div>
 
+              <div class="quick-photo-row">
+                <label class="photo-pick-trigger">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m21 15-5-5L5 21"/></svg>
+                  <span>附一张当年旧照（可选）</span>
+                  <input id="quick-add-photo" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" class="hidden" />
+                </label>
+                <div id="quick-photo-preview" class="photo-preview-bar hidden"></div>
+              </div>
+
               <div id="quick-add-error" class="inline-alert-soft hidden" role="alert"></div>
 
               <div class="quick-add-footer">
@@ -201,6 +211,12 @@
             </div>
           </form>
         </section>
+
+        <!-- 桌面本地服务断开时的诚实重试条（不静默切换空账本） -->
+        <div id="server-offline-banner" class="alert-strip alert-strip-due hidden" role="alert">
+          <span id="server-offline-text">无法连接本地账本服务，请确认后台服务已运行。</span>
+          <button type="button" id="btn-retry-connect" class="btn btn-cinnabar">重新连接</button>
+        </div>
 
         <!-- 兼容保留：静默按需提醒容器，日常默认隐藏 -->
         <div id="due-reminder-banner" class="alert-strip alert-strip-due hidden" role="region" aria-label="提醒"></div>
@@ -316,6 +332,27 @@
         <section class="clean-drawer-card">
           <h2>留念与备份</h2>
           <p id="settings-privacy-note" class="section-subnote">所有文字与照片都只存在你自己的设备本地，不上传云端，也不需要登录账号。</p>
+
+          <div id="storage-health-card" class="storage-health-card">
+            <div class="storage-health-metrics">
+              <div>
+                <span class="storage-metric-label">存储位置</span>
+                <strong id="storage-location-val">本机数据库</strong>
+              </div>
+              <div>
+                <span class="storage-metric-label">记录与照片</span>
+                <strong id="storage-usage-val" class="mono-num">—</strong>
+              </div>
+              <div>
+                <span class="storage-metric-label">最近生成备份</span>
+                <strong id="storage-last-backup-val">尚未生成</strong>
+              </div>
+            </div>
+            <div id="storage-persist-row" class="storage-persist-row hidden">
+              <span id="storage-persist-note" class="field-hint">建议开启浏览器持久存储保护，并定期导出一份 `.JSON` 备份防清缓存丢失。</span>
+              <button type="button" id="btn-request-persist" class="btn btn-quiet">开启防清理保护</button>
+            </div>
+          </div>
 
           <div class="settings-export-list">
             <div class="pref-row">
@@ -467,6 +504,7 @@
       </div>
 
       <div class="receipt-modal-actions">
+        <button type="button" id="btn-modal-share-receipt" class="btn-pine-action hidden">分享小票给朋友</button>
         <button type="button" id="btn-modal-save-receipt" class="btn-pine-action">保存小票图 (.PNG)</button>
         <button type="button" id="btn-modal-save-invite" class="btn-soft-paper hidden">生成邀请函发给对方 (.PNG)</button>
         <button type="button" id="btn-modal-save-relief" class="btn-soft-paper hidden">保存释怀签 (.PNG)</button>
@@ -583,6 +621,7 @@
       </div>
 
       <div class="preview-footer">
+        <button type="button" id="btn-share-diptych" class="btn hidden">分享给朋友</button>
         <button type="button" id="btn-copy-png" class="btn">复制图片</button>
         <button type="button" id="btn-download-png" class="btn btn-primary">保存图片 (.PNG)</button>
       </div>

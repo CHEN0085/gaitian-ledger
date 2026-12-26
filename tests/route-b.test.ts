@@ -814,3 +814,381 @@ test('browser local-store engine (GitHub Pages / PWA mode) lifecycle & desktop S
   const mdText = String(await phone2.exportSingleMarkdown());
   assert.ok(mdText.includes('约小陈周六吃火锅') && mdText.includes('已做到'));
 });
+
+test('data-safety hardening: plan/complete intent split, pure-photo completion, strict backup rejection, concurrent writes, and frozen wait span', async (t) => {
+  // 1. Desktop SQLite: intent:'plan' must NOT lock presentDate; later intent:'complete' supports pure-photo completion on actual completion day!
+  let now = new Date(2026, 11, 20, 10, 0, 0);
+  const desktopDir = tempDir(t);
+  let store = new RemainderStore(desktopDir, () => now);
+  try {
+    store.createItem({ category: 'bond', title: '约老周爬山', originDate: '2024-06-01', originQuote: '改天一起去爬山' });
+    const created = store.getState().items.find((i) => i.title === '约老周爬山')!;
+    store.spark(created.id, { intent: 'plan', firstStepAction: '周五发微信约周六上午集合', presentNote: null });
+    const afterPlan = store.getState().items.find((i) => i.id === created.id)!;
+    assert.equal(afterPlan.status, 'sparked');
+    assert.equal(afterPlan.presentDate, null, 'Plan intent must NOT prematurely lock presentDate');
+    assert.equal(afterPlan.presentNote, null);
+
+    // Advance 5 days to actual completion day and complete with ONLY a photo (no text note)
+    now = new Date(2026, 11, 25, 18, 0, 0);
+    store.spark(created.id, { intent: 'complete', presentNote: null, presentMediaDataUrl: original });
+    const afterComplete = store.getState().items.find((i) => i.id === created.id)!;
+    assert.equal(afterComplete.presentDate, '2026-12-25');
+    assert.equal(afterComplete.presentNote, null);
+    assert.ok(afterComplete.presentMediaUrl?.startsWith('/api/media/'));
+
+    // Empty complete (neither text nor photo) must be rejected
+    store.createItem({ category: 'self', title: '去体检复查', originDate: '2025-01-01', originQuote: '拖了一年' });
+    const second = store.getState().items.find((i) => i.title === '去体检复查')!;
+    assert.throws(
+      () => store.spark(second.id, { intent: 'complete', firstStepAction: '今天上午完成复查', presentNote: null }),
+      { statusCode: 422 }
+    );
+  } finally {
+    store.close();
+  }
+
+  // 2. Direction B browser starter samples stay isSample:true when imported to desktop & reopened!
+  const vm = await import('node:vm');
+  const localStoreCode = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const lsCtx: Record<string, unknown> = {
+    console, TextEncoder, Buffer, Uint8Array, Uint32Array, DataView, ArrayBuffer,
+    crypto: globalThis.crypto, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map,
+    String, Number, Boolean, Error, RegExp, Promise,
+  };
+  lsCtx.globalThis = lsCtx;
+  vm.createContext(lsCtx);
+  vm.runInContext(localStoreCode, lsCtx);
+  const createLocalStore = (lsCtx.GaitianLocalStore as { createLocalStore: (o?: Record<string, unknown>) => Record<string, (...a: unknown[]) => Promise<unknown>> }).createLocalStore;
+
+  const phoneSeeded = createLocalStore({ clock: () => new Date(2026, 11, 25, 12, 0, 0) });
+  const seededBundle = JSON.parse(JSON.stringify(await phoneSeeded.exportBackup())) as BackupBundle;
+  const desktopDir2 = tempDir(t);
+  let store2 = new RemainderStore(desktopDir2, () => new Date(2026, 11, 25, 12, 0, 0));
+  try {
+    store2.importBackup(seededBundle);
+  } finally {
+    store2.close();
+  }
+  store2 = new RemainderStore(desktopDir2, () => new Date(2026, 11, 25, 12, 0, 0));
+  try {
+    assert.equal(store2.getState().items.filter((i) => i.isSample).length, 3, 'Direction B browser samples must remain samples after desktop reopen');
+  } finally {
+    store2.close();
+  }
+
+  // 3. Browser local-store hardening: no silent quota loss, serialized concurrent writes, strict backup hash/media validation, and pre-restore diff
+  const quotaPersistence = {
+    isIndexedDb: () => false,
+    async readAll() {
+      return { meta: { seeded: true, rev: 1, profile: { horizonYears: 15, sleepAndSurvivalHoursPerDay: 9, obligationHoursPerDay: 10, fragmentationTaxPercent: 65, blockHours: 2.5, blocksPerOpus: 220, updatedAt: '2026-12-25T00:00:00.000Z' }, lastBackupAt: null }, items: [], rules: [], media: {} };
+    },
+    async commit() {
+      const qErr = new Error('QuotaExceededError');
+      qErr.name = 'QuotaExceededError';
+      throw qErr;
+    },
+  };
+  const failingStore = createLocalStore({ clock, persistence: quotaPersistence });
+  await assert.rejects(
+    () => failingStore.handleApi('/api/items', { method: 'POST', body: { category: 'self', title: '测试满额报错', originDate: '2025', originQuote: '测试' } }),
+    (err: { code?: string }) => err.code === 'STORAGE_QUOTA_EXCEEDED'
+  );
+
+  // Concurrent 3x creates must ALL persist cleanly without clobbering
+  const concStore = createLocalStore({ clock });
+  await concStore.getState();
+  await Promise.all([
+    concStore.handleApi('/api/items', { method: 'POST', body: { category: 'bond', title: '并发事项一', originDate: '2024', originQuote: '一' } }),
+    concStore.handleApi('/api/items', { method: 'POST', body: { category: 'bond', title: '并发事项二', originDate: '2024', originQuote: '二' } }),
+    concStore.handleApi('/api/items', { method: 'POST', body: { category: 'bond', title: '并发事项三', originDate: '2024', originQuote: '三' } }),
+  ]);
+  const afterConc = (await concStore.getState()) as LedgerStateResponse;
+  assert.equal(afterConc.items.length, 6);
+
+  // Unsigned empty backup & tampered/missing-photo backups MUST be rejected without touching existing items
+  await assert.rejects(
+    () => concStore.importBackup({ schemaVersion: 1, exportedAt: '2026-12-25T00:00:00.000Z', profile: afterConc.profile, items: [], rules: [], mediaBlobs: {} }),
+    (err: { code?: string }) => err.code === 'INVALID_BACKUP'
+  );
+  const badHashBundle = { ...seededBundle, bundleHash: '0'.repeat(64) };
+  await assert.rejects(
+    () => concStore.importBackup(badHashBundle),
+    (err: { code?: string }) => err.code === 'INVALID_BACKUP'
+  );
+  assert.equal(((await concStore.getState()) as LedgerStateResponse).items.length, 6);
+
+  // Pre-restore diff accurately counts removed personal records
+  const diff = (await concStore.previewBackupImport(seededBundle)) as Record<string, number>;
+  assert.equal(diff.incomingCount, 3);
+  assert.equal(diff.removedPersonalCount, 3);
+
+  // 4. Frontend frozen wait-span & milestone search regression
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  const appEls = new Map<string, Record<string, unknown>>();
+  const getEl = (id: string) => {
+    if (!appEls.has(id)) {
+      appEls.set(id, { value: '', textContent: '', innerHTML: '', style: {}, dataset: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false }, addEventListener() {} });
+    }
+    return appEls.get(id)!;
+  };
+  const appCtx = {
+    document: { getElementById: getEl, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {} },
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(appCtx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), appCtx);
+
+  const frozenCompleted = JSON.parse(String(vm.runInContext(
+    `JSON.stringify(getEffectiveWaitSpan({ originDate: '2026-12-01', status: 'sparked', presentDate: '2026-12-20', presentNote: '已做完', elapsedDays: 120 }, '2027-04-01'))`,
+    appCtx
+  ))) as { days: number; isApprox: boolean };
+  assert.equal(frozenCompleted.days, 19, 'Completed wait span must stay frozen at originDate -> presentDate');
+
+  const msSearch = JSON.parse(String(vm.runInContext(
+    `JSON.stringify(filterAndSortItems([{ id: 'm1', title: '旧琴', category: 'self', status: 'sparked', originDate: '2023', elapsedDays: 900, originQuote: '改天练', presentNote: '开始了', milestones: [{ date: '2026-12-25', note: '今天弹会了肖邦夜曲' }] }], 'all', '肖邦夜曲', 'overdue').map(i => i.id))`,
+    appCtx
+  ))) as string[];
+  assert.deepEqual(msSearch, ['m1'], 'Search must match milestone notes');
+});
+
+test('codex-review blocking regressions: type-strict restore, preview rev conflict, stale plan guard, static privacy lock, milestone/local-date span, missing-blob guard, and near-16MiB v1 restore', async (t) => {
+  const vm = await import('node:vm');
+  const localStoreCode = readFileSync(resolve('public/local-store.js'), 'utf8');
+  const lsCtx: Record<string, unknown> = {
+    console, TextEncoder, Buffer, Uint8Array, Uint32Array, DataView, ArrayBuffer,
+    crypto: globalThis.crypto, URLSearchParams, Date, Math, JSON, Object, Array, Set, Map,
+    String, Number, Boolean, Error, RegExp, Promise,
+  };
+  lsCtx.globalThis = lsCtx;
+  vm.createContext(lsCtx);
+  vm.runInContext(localStoreCode, lsCtx);
+  const createLocalStore = (lsCtx.GaitianLocalStore as { createLocalStore: (o?: Record<string, unknown>) => Record<string, (...a: unknown[]) => Promise<unknown>> }).createLocalStore;
+
+  const fixedClock = () => new Date(2026, 11, 25, 12, 0, 0);
+  const storeA = createLocalStore({ clock: fixedClock });
+  await storeA.handleApi('/api/items', { method: 'POST', body: { category: 'bond', title: '我的原记录', originDate: '2024', originQuote: '保留住' } });
+  const goodBundle = JSON.parse(JSON.stringify(await storeA.exportBackup())) as BackupBundle;
+
+  // 1. BLOCK #1: Numeric originDate (2024) with valid recomputed hash MUST be rejected and leave store intact!
+  const numericPayload = JSON.parse(JSON.stringify(goodBundle)) as Record<string, unknown>;
+  delete numericPayload.bundleHash;
+  ((numericPayload.items as Array<Record<string, unknown>>)[3]).originDate = 2024;
+  ((numericPayload.items as Array<Record<string, unknown>>)[3]).originDatePrecision = 'year';
+  const numericBundle = { ...numericPayload, bundleHash: hash(canonicalJson(numericPayload)) };
+  await assert.rejects(() => storeA.previewBackupImport(numericBundle), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+  await assert.rejects(() => storeA.importBackup(numericBundle), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+  assert.equal(((await storeA.getState()) as LedgerStateResponse).items.length, 4, 'Store must stay intact after rejected numeric-date backup');
+
+  // Missing photo blob with valid recomputed hash MUST be rejected and leave store intact
+  const missingBlobPayload = JSON.parse(JSON.stringify(goodBundle)) as Record<string, unknown>;
+  delete missingBlobPayload.bundleHash;
+  const firstBlobKey = Object.keys(missingBlobPayload.mediaBlobs as Record<string, unknown>)[0];
+  delete (missingBlobPayload.mediaBlobs as Record<string, unknown>)[firstBlobKey];
+  const missingBlobBundle = { ...missingBlobPayload, bundleHash: hash(canonicalJson(missingBlobPayload)) };
+  await assert.rejects(() => storeA.importBackup(missingBlobBundle), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+  assert.equal(((await storeA.getState()) as LedgerStateResponse).items.length, 4);
+
+  // 2. BLOCK #2: Preview-to-confirm rev pinning prevents clobbering concurrent changes made after preview!
+  const preview = (await storeA.previewBackupImport(goodBundle)) as { expectedRev: number };
+  assert.equal(typeof preview.expectedRev, 'number');
+  await storeA.handleApi('/api/items', { method: 'POST', body: { category: 'self', title: '预览后新增的记录', originDate: '2025', originQuote: '不能被旧恢复抹掉' } });
+  await assert.rejects(
+    () => storeA.importBackup(goodBundle, { expectedRev: preview.expectedRev }),
+    (e: { code?: string }) => e.code === 'WRITE_CONFLICT'
+  );
+  assert.equal(((await storeA.getState()) as LedgerStateResponse).items.length, 5);
+
+  // 3. BLOCK #3: Stale intent:'plan' MUST NOT erase existing completion note on BOTH browser & desktop stores!
+  const mine = ((await storeA.getState()) as LedgerStateResponse).items.find((i) => i.title === '我的原记录')!;
+  await storeA.handleApi(`/api/items/${encodeURIComponent(mine.id)}/spark`, {
+    method: 'POST',
+    body: { intent: 'complete', firstStepAction: '本周六见面吃饭', presentNote: '真的见到了超开心' },
+  });
+  await assert.rejects(
+    () => storeA.handleApi(`/api/items/${encodeURIComponent(mine.id)}/spark`, {
+      method: 'POST',
+      body: { intent: 'plan', firstStepAction: '过期草稿计划', presentNote: null },
+    }),
+    (e: { code?: string }) => e.code === 'ALREADY_COMPLETED'
+  );
+  const stillDone = ((await storeA.getState()) as LedgerStateResponse).items.find((i) => i.id === mine.id)!;
+  assert.equal(stillDone.presentNote, '真的见到了超开心');
+
+  const dDir = tempDir(t);
+  const dStore = new RemainderStore(dDir, fixedClock);
+  try {
+    dStore.createItem({ category: 'bond', title: '桌面防覆盖测试', originDate: '2024', originQuote: '测试' });
+    const dItem = dStore.getState().items.find((i) => i.title === '桌面防覆盖测试')!;
+    dStore.spark(dItem.id, { intent: 'complete', firstStepAction: '今晚给家里打一通电话', presentNote: '打完电话很暖心' });
+    assert.throws(
+      () => dStore.spark(dItem.id, { intent: 'plan', firstStepAction: '周五晚上再重新约个时间', presentNote: null }),
+      { code: 'ALREADY_COMPLETED' }
+    );
+    assert.equal(dStore.getState().items.find((i) => i.id === dItem.id)!.presentNote, '打完电话很暖心');
+  } finally {
+    dStore.close();
+  }
+
+  // 4. BLOCK #8: True stripped v1 backup at exact 16 MiB cap succeeds & 16 MiB + 1 byte fails on browser local-store!
+  const bigDir = tempDir(t);
+  const bigStore = new RemainderStore(bigDir, fixedClock);
+  let baseV1Payload: Record<string, unknown>;
+  try {
+    bigStore.deleteSamples();
+    bigStore.createItem({ category: 'self', title: '超长回忆测试', originDate: '2024-01-01', originQuote: 'Q' });
+    const raw = bigStore.exportBackup();
+    const { bundleHash: _bh, ...rest } = raw;
+    // Strip optional v1 default null/empty fields like a real older v1 backup
+    const strippedItems = rest.items.map((it) => {
+      const cp = { ...it } as Record<string, unknown>;
+      delete cp.emotionTag;
+      delete cp.confidencePercent;
+      delete cp.killCriteria;
+      delete cp.milestones;
+      return cp;
+    });
+    baseV1Payload = { ...rest, items: strippedItems };
+  } finally {
+    bigStore.close();
+  }
+  const overhead = Buffer.byteLength(
+    JSON.stringify({ profile: baseV1Payload.profile, items: baseV1Payload.items, rules: baseV1Payload.rules }),
+    'utf8'
+  );
+  const exactPad = MAX_LEDGER_JSON_BYTES - overhead;
+  const makeExactBundle = (padLen: number) => {
+    const p = JSON.parse(JSON.stringify(baseV1Payload)) as Record<string, unknown>;
+    ((p.items as Array<Record<string, unknown>>)[0]).originQuote = 'Q' + 'x'.repeat(padLen);
+    return { ...p, bundleHash: hash(canonicalJson(p)) };
+  };
+  const phoneNearCap = createLocalStore({ clock: fixedClock });
+  const restoredExact = (await phoneNearCap.importBackup(makeExactBundle(exactPad))) as LedgerStateResponse;
+  assert.equal(restoredExact.items.length, 1);
+  await assert.rejects(
+    () => phoneNearCap.importBackup(makeExactBundle(exactPad + 1)),
+    (e: { code?: string }) => e.code === 'LEDGER_QUOTA_EXCEEDED'
+  );
+
+  // Additional BLOCK #1 strict field & profile checks (non-string firstStepAction, bad profile.blockHours)
+  const badStepPayload = JSON.parse(JSON.stringify(goodBundle)) as Record<string, unknown>;
+  delete badStepPayload.bundleHash;
+  ((badStepPayload.items as Array<Record<string, unknown>>)[1]).firstStepAction = 123;
+  const badStepBundle = { ...badStepPayload, bundleHash: hash(canonicalJson(badStepPayload)) };
+  await assert.rejects(() => storeA.importBackup(badStepBundle), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  const badProfPayload = JSON.parse(JSON.stringify(goodBundle)) as Record<string, unknown>;
+  delete badProfPayload.bundleHash;
+  (badProfPayload.profile as Record<string, unknown>).blockHours = 'bad';
+  const badProfBundle = { ...badProfPayload, bundleHash: hash(canonicalJson(badProfPayload)) };
+  await assert.rejects(() => storeA.importBackup(badProfBundle), (e: { code?: string }) => e.code === 'INVALID_BACKUP');
+
+  // Additional BLOCK #2 desktop atomic SQLite restore concurrency check (covers rules & profile edits!)
+  const fx = await fixture(t);
+  const stateResp = await fx.get('/api/state');
+  assert.equal(stateResp.status, 200);
+  const stateHash = stateResp.headers.get('x-ledger-state-hash');
+  assert.ok(stateHash && stateHash.length === 64);
+  const desktopBackup = (await (await fx.get('/api/export/backup.json')).json()) as BackupBundle;
+  // Mutate rules AFTER preview hash was captured
+  await fx.call('/api/rules', rule);
+  const conflictResp = await new Promise<{ status: number; text: string }>((resolveReq, rejectReq) => {
+    const data = JSON.stringify(desktopBackup);
+    const u = new URL('/api/import/backup', fx.base);
+    const req = request(u, {
+      method: 'POST',
+      headers: {
+        host: u.host,
+        'content-type': 'application/json',
+        'content-length': Buffer.byteLength(data),
+        'x-expected-state-hash': stateHash!,
+      },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolveReq({ status: res.statusCode ?? 0, text: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', rejectReq);
+    req.end(data);
+  });
+  assert.equal(conflictResp.status, 409, 'Desktop restore with stale X-Expected-State-Hash must be rejected after rule edit');
+  assert.equal(JSON.parse(conflictResp.text).error, 'WRITE_CONFLICT');
+
+  // 5. BLOCK #5 & #6: Static host without GaitianLocalStore MUST NEVER call fetch() or fall through export links; milestone-only receipt displays frozen endDate
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  let fetchCalled = 0;
+  let lastBackupWritten = false;
+  const listeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const mockEls = new Map<string, Record<string, unknown>>();
+  const getMockEl = (id: string) => {
+    if (!mockEls.has(id)) {
+      mockEls.set(id, {
+        value: '', textContent: '', innerHTML: '', style: {}, dataset: {},
+        classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+        addEventListener(ev: string, fn: (e: unknown) => unknown) {
+          const k = `${id}:${ev}`;
+          if (!listeners.has(k)) listeners.set(k, []);
+          listeners.get(k)!.push(fn);
+        },
+        setAttribute() {},
+      });
+    }
+    return mockEls.get(id)!;
+  };
+  const staticPrivacyCtx: Record<string, unknown> = {
+    window: { location: { protocol: 'https:', hostname: 'chen0085.github.io', search: '', hash: '' }, addEventListener() {} },
+    document: { getElementById: getMockEl, querySelectorAll: () => [], querySelector: () => null, addEventListener() {} },
+    localStorage: { getItem: () => null, setItem(k: string) { if (k === 'gaitian_last_backup_at') lastBackupWritten = true; } },
+    fetch: () => { fetchCalled++; throw new Error('Network fetch must NOT be called!'); },
+    URLSearchParams,
+    requestAnimationFrame: () => 0,
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(staticPrivacyCtx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), staticPrivacyCtx);
+
+  await assert.rejects(
+    () => vm.runInContext(`apiRequest('/api/items', { method: 'POST', body: { title: '绝不能发往公网的隐私标题' } })`, staticPrivacyCtx) as Promise<unknown>,
+    (e: { code?: string }) => e.code === 'LOCAL_STORE_UNAVAILABLE'
+  );
+  assert.equal(fetchCalled, 0, 'Static host without local-store.js MUST make zero fetch() calls');
+
+  // Verify export links preventDefault and never record lastBackupAt when local-store.js is missing on static host
+  vm.runInContext('bindEvents()', staticPrivacyCtx);
+  for (const linkId of ['link-export-backup', 'link-export-capsule', 'link-export-ledger-md']) {
+    let prevented = false;
+    const fns = listeners.get(`${linkId}:click`) || [];
+    assert.ok(fns.length > 0);
+    for (const fn of fns) await fn({ preventDefault() { prevented = true; } });
+    assert.equal(prevented, true, `${linkId} must preventDefault on static host when local-store is missing`);
+  }
+  assert.equal(lastBackupWritten, false, 'Backup timestamp must not update when local-store is missing');
+
+  // Milestone-only completed item (presentDate: null) freezes wait span AND receipt settled date at earliest milestone date
+  const msDay1 = JSON.parse(String(vm.runInContext(
+    `JSON.stringify(getEffectiveWaitSpan({ originDate: '2026-12-01', status: 'slotted', presentDate: null, milestones: [{ date: '2026-12-15', note: '完成' }] }, '2026-12-25'))`,
+    staticPrivacyCtx
+  ))) as { days: number; endDate: string };
+  const msDay2 = JSON.parse(String(vm.runInContext(
+    `JSON.stringify(getEffectiveWaitSpan({ originDate: '2026-12-01', status: 'slotted', presentDate: null, milestones: [{ date: '2026-12-15', note: '完成' }] }, '2027-02-01'))`,
+    staticPrivacyCtx
+  ))) as { days: number; endDate: string };
+  assert.equal(msDay1.days, 14);
+  assert.equal(msDay2.days, 14);
+  assert.equal(msDay2.endDate, '2026-12-15');
+  vm.runInContext(
+    `appState = { serverToday: '2027-02-01', items: [] }; openReceiptModal({ id: 'ms-rcpt', title: '仅里程碑测试', category: 'self', originDate: '2026-12-01', originQuote: '测试', status: 'slotted', presentDate: null, presentNote: null, milestones: [{ date: '2026-12-15', note: '完成' }], elapsedDays: 62 })`,
+    staticPrivacyCtx
+  );
+  assert.equal(String(getMockEl('rcpt-settled-date').textContent), '已于 2026-12-15 真正做到');
+
+  // Local calendar date from ISO matches runtime local Date (not raw UTC slice)
+  const sampleIso = new Date(2026, 11, 26, 1, 5, 0).toISOString();
+  const relSpan = JSON.parse(String(vm.runInContext(
+    `JSON.stringify(getEffectiveWaitSpan({ originDate: '2026-12-24', status: 'released', releasedAt: ${JSON.stringify(sampleIso)} }, '2026-12-30'))`,
+    staticPrivacyCtx
+  ))) as { days: number; endDate: string };
+  assert.equal(relSpan.endDate, '2026-12-26');
+  assert.equal(relSpan.days, 2);
+});

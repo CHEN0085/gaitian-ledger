@@ -159,7 +159,9 @@ export class RemainderStore {
     const starterTitles = new Set([
       '「妈，下次回家教我做那道红烧带鱼」',
       '从 waste 目录打捞余生第一件真正的主权作品',
+      '把那个一直想做的个人小作品做出第一版',
       '那本买了四年一直没翻过第三十页的手稿与旧琴',
+      '那本买了四年一直没翻过第三十页的旧书与旧琴',
     ]);
     for (const item of this.items()) {
       if (!item.isSample) continue;
@@ -235,6 +237,14 @@ export class RemainderStore {
   private saveRule(rule: AntiDeceptionRule, checkBudget = true) {
     this.db.prepare('INSERT INTO rules VALUES (?, ?)').run(rule.id, JSON.stringify(rule));
     if (checkBudget) this.assertLedgerJsonBudget();
+  }
+
+  getStateHash(): string {
+    return this.transaction(() => sha256(canonicalJson({
+      profile: this.profile(),
+      items: this.items(),
+      rules: this.rules(),
+    })), false);
   }
 
   getState(): LedgerStateResponse {
@@ -376,6 +386,9 @@ export class RemainderStore {
   spark(id: string, input: SparkItemInput) {
     this.change(id, input, (item, now) => {
       if (item.status === 'released') throw new LedgerError(409, 'RELEASED', '已释怀的记录不能再续写破冰行动。');
+      if (input.intent !== undefined && input.intent !== 'plan' && input.intent !== 'complete') {
+        invalid('无效的操作类型。');
+      }
       if (input.emotionTag !== undefined) {
         const tag = emotion(input.emotionTag);
         if (!item.sealHash) item.emotionTag = tag;
@@ -383,8 +396,21 @@ export class RemainderStore {
       if (input.firstStepAction !== undefined || !item.firstStepAction) {
         item.firstStepAction = concrete(input.firstStepAction ?? '', '第一步');
       }
+      if (input.intent === 'plan') {
+        if (item.presentNote || item.presentMediaUrl || item.milestones.length > 0) {
+          throw new LedgerError(409, 'ALREADY_COMPLETED', '这件事已经打卡做完了，不能再用旧计划覆盖。');
+        }
+        if (item.status === 'drifting') item.status = 'sparked';
+        item.isSample = false;
+        return;
+      }
       if (input.presentNote !== undefined) {
-        item.presentNote = input.presentNote === null ? null : required(input.presentNote, '现实记录');
+        const trimmed = input.presentNote === null ? null : typeof input.presentNote === 'string' ? input.presentNote.trim() : '';
+        if (input.intent === 'complete') {
+          item.presentNote = trimmed ? trimmed : null;
+        } else {
+          item.presentNote = input.presentNote === null ? null : required(input.presentNote, '现实记录');
+        }
       }
       if (Object.hasOwn(input, 'presentDate') && input.presentDate !== undefined) {
         if (typeof input.presentDate !== 'string') invalid('请填写完整的年月日。', 'INVALID_DATE');
@@ -402,6 +428,9 @@ export class RemainderStore {
           input.presentMediaDataUrl === null
             ? null
             : this.writeMedia(decodeMedia(input.presentMediaDataUrl), true, [item.presentMediaUrl]);
+      }
+      if (input.intent === 'complete' && !item.presentNote && !item.presentMediaUrl) {
+        invalid('请写一句做完后的真实感受，或者上传一张照片。');
       }
       if (item.status === 'drifting') item.status = 'sparked';
       item.isSample = false;
@@ -535,7 +564,7 @@ export class RemainderStore {
     }, false);
   }
 
-  importBackup(bundle: BackupBundle) {
+  importBackup(bundle: BackupBundle, expectedStateHash?: string) {
     const { bundleHash, ...payload } = bundle;
     check(bundle.schemaVersion === 1 && bundleHash === sha256(canonicalJson(payload)), '备份版本或整体指纹不匹配。');
     const { profile, rules, mediaBlobs } = bundle;
@@ -574,6 +603,16 @@ export class RemainderStore {
       throw new LedgerError(413, 'LEDGER_QUOTA_EXCEEDED', '备份中的文本总容量超出 16 MB 上限。');
     }
     this.transaction(() => {
+      if (expectedStateHash !== undefined) {
+        const liveHash = sha256(canonicalJson({
+          profile: this.profile(),
+          items: this.items(),
+          rules: this.rules(),
+        }));
+        if (liveHash !== expectedStateHash) {
+          throw new LedgerError(409, 'WRITE_CONFLICT', '预览期间账本（记录、规则或配置）发生了新改动，已阻止恢复以免覆盖。请重新选择备份文件确认影响。');
+        }
+      }
       const incoming = new Map(items.map(item => [item.id, item]));
       for (const existing of this.items()) {
         if (existing.isSample) continue;

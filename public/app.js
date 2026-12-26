@@ -197,14 +197,26 @@ let activeDetailItemId = null;
 let activeWorkbench = null;
 let activeReceiptItem = null;
 let activeAmmoIdx = 0;
-let pendingRestoreBundle = null;
+let pendingRestoreContext = null; // immutable { bundle, expectedRev, expectedStateHash }
+let restorePreviewSeq = 0;
 let audioCtxSingleton = null;
+let quickAddPhotoState = null; // { file, origDataUrl, compressedDataUrl, origBytes, compressedBytes, useCompressed }
+let quickAddPhotoSeq = 0;
+let quickAddPhotoPending = null;
+let workbenchPhotoState = null;
+let workbenchPhotoSeq = 0;
+let workbenchPhotoContextKey = '';
+let workbenchPhotoPending = null;
+let lastFocusedBeforeOverlay = null;
+let overlayHistoryPushed = false;
+let suppressNextPopClose = false;
 const diptychNodeSelection = new Map();
 
 let focusTimer = {
   itemId: null,
   totalSec: 5 * 60,
   remainingSec: 5 * 60,
+  endAtMs: null,
   running: false,
   intervalId: null,
 };
@@ -260,6 +272,47 @@ function getHumanStage(item) {
     return 'in_progress';
   }
   return 'pending';
+}
+
+function formatLocalDateFromIso(isoStr) {
+  if (!isoStr || typeof isoStr !== 'string') return null;
+  const dt = new Date(isoStr);
+  if (Number.isNaN(dt.getTime())) return null;
+  return [
+    String(dt.getFullYear()).padStart(4, '0'),
+    String(dt.getMonth() + 1).padStart(2, '0'),
+    String(dt.getDate()).padStart(2, '0'),
+  ].join('-');
+}
+
+// Truthful frozen wait-span: completed freezes at origin -> presentDate (or earliest milestone date); released freezes at local calendar date of releasedAt; active ticks to today
+function getEffectiveWaitSpan(item, todayStr) {
+  const refToday = todayStr || appState?.serverToday || '2026-12-25';
+  const stage = getHumanStage(item);
+  let endDate = refToday;
+  if (stage === 'completed') {
+    if (item?.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)) {
+      endDate = item.presentDate;
+    } else if (Array.isArray(item?.milestones) && item.milestones.length > 0) {
+      const sortedDates = item.milestones
+        .map((m) => m?.date)
+        .filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+        .sort();
+      if (sortedDates.length > 0) endDate = sortedDates[0];
+    }
+  } else if (stage === 'released' && item?.releasedAt) {
+    endDate = formatLocalDateFromIso(item.releasedAt) || refToday;
+  }
+  const origNorm = normalizePartialDate(item?.originDate, endDate);
+  if (!origNorm || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+    return {
+      days: Number(item?.elapsedDays || 0),
+      isApprox: Boolean(item?.isApproximateElapsed),
+      endDate,
+    };
+  }
+  const days = Math.max(0, Math.round((utcMidnightMs(endDate) - utcMidnightMs(origNorm.norm)) / 86400000));
+  return { days, isApprox: origNorm.isApprox, endDate };
 }
 
 function utcMidnightMs(ymdStr) {
@@ -685,6 +738,7 @@ function filterAndSortItems(items, filter = 'all', query = '', sortMode = 'overd
         it.presentNote,
         it.firstStepAction,
         it.releaseNote,
+        ...(Array.isArray(it.milestones) ? it.milestones.map((m) => m?.note) : []),
         CATEGORY_LABELS[it.category],
       ]
         .filter(Boolean)
@@ -754,21 +808,269 @@ function requireSecondClick(btn, confirmLabel) {
   return false;
 }
 
-function readFileAsDataUrl(file) {
+function formatBytesHuman(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function readRawDataUrl(file) {
   return new Promise((resolve, reject) => {
-    if (!file) {
-      resolve(null);
-      return;
-    }
-    if (file.size > 8 * 1024 * 1024) {
-      reject(new Error('图片超过 8 MB，请压缩后再试。'));
-      return;
-    }
     const reader = new FileReader();
     reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
     reader.onerror = () => reject(new Error('读取本地图片失败。'));
     reader.readAsDataURL(file);
   });
+}
+
+async function compressImageDataUrl(origDataUrl, maxEdge = 1600, quality = 0.84) {
+  const img = await loadImageElement(origDataUrl);
+  if (!img || !img.width || !img.height) return null;
+  const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
+  const w = Math.max(1, Math.round(img.width * scale));
+  const h = Math.max(1, Math.round(img.height * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  return canvas.toDataURL('image/jpeg', quality);
+}
+
+function estimateDataUrlBytes(dataUrl) {
+  if (!dataUrl || typeof dataUrl !== 'string') return 0;
+  const comma = dataUrl.indexOf(',');
+  if (comma < 0) return 0;
+  const b64 = dataUrl.slice(comma + 1);
+  return Math.max(0, Math.floor((b64.length * 3) / 4));
+}
+
+async function prepareImageSelection(file) {
+  if (!file) return null;
+  const isCompressible = /^image\/(jpeg|jpg|png|webp)$/i.test(file.type || '');
+  if (!isCompressible && file.size > 8 * 1024 * 1024) {
+    throw new Error('图片超过 8 MB，请压缩后再试。');
+  }
+  const origDataUrl = await readRawDataUrl(file);
+  if (!origDataUrl) throw new Error('读取本地图片失败。');
+  const origBytes = file.size || estimateDataUrlBytes(origDataUrl);
+  let compressedDataUrl = null;
+  let compressedBytes = origBytes;
+  if (isCompressible && origBytes > 450 * 1024) {
+    try {
+      const candidate = await compressImageDataUrl(origDataUrl, 1600, 0.84);
+      const candBytes = estimateDataUrlBytes(candidate);
+      if (candidate && candBytes > 0 && candBytes < origBytes * 0.88) {
+        compressedDataUrl = candidate;
+        compressedBytes = candBytes;
+      }
+    } catch { /* fall back to original if canvas fails */ }
+  }
+  const mustCompress = origBytes > 8 * 1024 * 1024;
+  if (mustCompress && (!compressedDataUrl || compressedBytes > 8 * 1024 * 1024)) {
+    throw new Error('原图过大，自动压缩后仍超过 8 MB，请换一张较小的照片。');
+  }
+  return {
+    file,
+    name: file.name || '照片',
+    origDataUrl,
+    compressedDataUrl,
+    origBytes,
+    compressedBytes,
+    useCompressed: Boolean(compressedDataUrl && (mustCompress || origBytes > 800 * 1024)),
+    mustCompress,
+  };
+}
+
+function getSelectedImageDataUrl(photoState) {
+  if (!photoState) return null;
+  if (photoState.useCompressed && photoState.compressedDataUrl) return photoState.compressedDataUrl;
+  return photoState.origDataUrl;
+}
+
+function renderPhotoPreviewBar(containerEl, photoState, targetKind) {
+  if (!containerEl) return;
+  if (!photoState) {
+    containerEl.innerHTML = '';
+    containerEl.classList.add('hidden');
+    return;
+  }
+  const activeUrl = getSelectedImageDataUrl(photoState);
+  const canToggle = Boolean(photoState.compressedDataUrl && !photoState.mustCompress);
+  const sizeNote = photoState.compressedDataUrl
+    ? photoState.useCompressed
+      ? `原图 ${formatBytesHuman(photoState.origBytes)} → 压缩后 ${formatBytesHuman(photoState.compressedBytes)}`
+      : `保留原图 ${formatBytesHuman(photoState.origBytes)}（可压缩至 ${formatBytesHuman(photoState.compressedBytes)}）`
+    : formatBytesHuman(photoState.origBytes);
+
+  containerEl.innerHTML = `
+    <img class="photo-preview-thumb" src="${escapeHtml(activeUrl)}" alt="照片预览" />
+    <div class="photo-preview-meta">
+      <div class="photo-preview-size mono-num">${escapeHtml(sizeNote)}</div>
+      <div class="photo-preview-controls">
+        ${
+          canToggle
+            ? `<label class="photo-compress-chk"><input type="checkbox" data-toggle-compress="${escapeHtml(targetKind)}" ${photoState.useCompressed ? 'checked' : ''} /><span>本机压缩（省空间）</span></label>`
+            : photoState.mustCompress
+              ? '<span class="field-hint">原图超过 8 MB，已自动启用清晰压缩</span>'
+              : ''
+        }
+        <button type="button" class="text-link-quiet" data-clear-photo="${escapeHtml(targetKind)}">移除照片</button>
+      </div>
+    </div>
+  `;
+  containerEl.classList.remove('hidden');
+}
+
+async function readFileAsDataUrl(file) {
+  if (!file) return null;
+  const prepared = await prepareImageSelection(file);
+  return getSelectedImageDataUrl(prepared);
+}
+
+async function withSubmitLock(form, fn) {
+  if (!form || form.dataset.submitting === '1') return;
+  form.dataset.submitting = '1';
+  const lockControls = Array.from(
+    form.querySelectorAll('button[type="submit"], input[type="file"], [data-clear-photo], [data-toggle-compress]')
+  );
+  const prevDisabled = new Map();
+  lockControls.forEach((el) => {
+    prevDisabled.set(el, Boolean(el.disabled));
+    el.disabled = true;
+    if (el.tagName === 'BUTTON') el.setAttribute('aria-busy', 'true');
+  });
+  try {
+    return await fn();
+  } finally {
+    delete form.dataset.submitting;
+    lockControls.forEach((el) => {
+      el.disabled = prevDisabled.get(el) || false;
+      el.removeAttribute('aria-busy');
+    });
+  }
+}
+
+function canNativeShareFiles() {
+  try {
+    if (typeof navigator === 'undefined' || typeof navigator.canShare !== 'function' || typeof File === 'undefined') return false;
+    const probe = new File(['x'], 'probe.png', { type: 'image/png' });
+    return navigator.canShare({ files: [probe] });
+  } catch {
+    return false;
+  }
+}
+
+async function shareCanvasAsPng(canvas, filename, titleText) {
+  const blob = await new Promise((res) => canvas.toBlob(res, 'image/png'));
+  if (!blob) throw new Error('生成图片失败，请重试。');
+  const file = new File([blob], filename, { type: 'image/png' });
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function' && navigator.canShare?.({ files: [file] })) {
+    await navigator.share({ title: titleText || '改天 · 清账本', files: [file] });
+    return true;
+  }
+  return false;
+}
+
+function downloadPlanIcs(rawItem) {
+  const item = getHumanDisplayItem(rawItem);
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 10, 0, 0);
+  const pad = (n) => String(n).padStart(2, '0');
+  const fmtLocal = (d) =>
+    `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  const end = new Date(target.getTime() + 30 * 60000);
+  const escIcs = (s) => String(s || '').replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Gaitian Ledger//CN',
+    'BEGIN:VEVENT',
+    `UID:${item.id}@gaitian-ledger`,
+    `DTSTAMP:${fmtLocal(now)}Z`,
+    `DTSTART:${fmtLocal(target)}`,
+    `DTEND:${fmtLocal(end)}`,
+    `SUMMARY:${escIcs(`改天清账：${item.title}`)}`,
+    `DESCRIPTION:${escIcs(`已定计划：${item.firstStepAction || item.title}`)}`,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  downloadTextFile(lines.join('\r\n'), `改天提醒-${item.id.slice(0, 8)}.ics`, 'text/calendar; charset=utf-8', '日历提醒文件 (.ICS) 已导出，点开即可添加到手机或电脑日历。');
+}
+
+// Unified overlay stack & scroll lock / mobile back-button / focus restore
+function hasAnyOpenOverlay() {
+  return Boolean(
+    activeDetailItemId ||
+      !document.getElementById('receipt-modal')?.classList.contains('hidden') ||
+      !document.getElementById('tail-end-modal')?.classList.contains('hidden') ||
+      !document.getElementById('focus-timer-modal')?.classList.contains('hidden') ||
+      !document.getElementById('diptych-preview-modal')?.classList.contains('hidden')
+  );
+}
+
+function syncOverlayState(opening = false) {
+  const anyOpen = hasAnyOpenOverlay();
+  document.body?.classList?.toggle('has-overlay-open', anyOpen);
+  if (opening && !overlayHistoryPushed && typeof window !== 'undefined' && window.history?.pushState) {
+    lastFocusedBeforeOverlay = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    try {
+      window.history.pushState({ gaitianOverlay: true }, '', window.location.href);
+      overlayHistoryPushed = true;
+    } catch { /* ignore */ }
+  } else if (!anyOpen) {
+    if (overlayHistoryPushed && typeof window !== 'undefined' && window.history?.state?.gaitianOverlay) {
+      overlayHistoryPushed = false;
+      suppressNextPopClose = true;
+      try { window.history.back(); } catch { suppressNextPopClose = false; }
+    } else {
+      overlayHistoryPushed = false;
+    }
+    if (lastFocusedBeforeOverlay && typeof lastFocusedBeforeOverlay.focus === 'function' && lastFocusedBeforeOverlay.isConnected) {
+      const target = lastFocusedBeforeOverlay;
+      lastFocusedBeforeOverlay = null;
+      requestAnimationFrame(() => { try { target.focus({ preventScroll: true }); } catch { /* ignore */ } });
+    } else {
+      lastFocusedBeforeOverlay = null;
+    }
+  }
+}
+
+function closeTopmostOverlay() {
+  const receiptModal = document.getElementById('receipt-modal');
+  if (receiptModal && !receiptModal.classList.contains('hidden')) {
+    receiptModal.classList.add('hidden');
+    syncOverlayState(false);
+    return true;
+  }
+  const tailModal = document.getElementById('tail-end-modal');
+  if (tailModal && !tailModal.classList.contains('hidden')) {
+    tailModal.classList.add('hidden');
+    syncOverlayState(false);
+    return true;
+  }
+  const focusModal = document.getElementById('focus-timer-modal');
+  if (focusModal && !focusModal.classList.contains('hidden')) {
+    stopFocusInterval();
+    focusModal.classList.add('hidden');
+    syncOverlayState(false);
+    return true;
+  }
+  const previewModal = document.getElementById('diptych-preview-modal');
+  if (previewModal && !previewModal.classList.contains('hidden')) {
+    previewModal.classList.add('hidden');
+    syncOverlayState(false);
+    return true;
+  }
+  if (activeDetailItemId) {
+    closeItemDetail();
+    return true;
+  }
+  return false;
 }
 
 function shouldUseBrowserStoreFirst() {
@@ -810,9 +1112,35 @@ function downloadTextFile(content, filename, mimeType, toastMsg) {
   if (toastMsg) showToast(toastMsg);
 }
 
+function resetQuickAddPhotoState() {
+  quickAddPhotoSeq++;
+  quickAddPhotoPending = null;
+  quickAddPhotoState = null;
+}
+
+function resetWorkbenchPhotoState(contextKey = '') {
+  workbenchPhotoSeq++;
+  workbenchPhotoPending = null;
+  workbenchPhotoState = null;
+  workbenchPhotoContextKey = contextKey;
+}
+
+function computeStateFingerprint(stateObj) {
+  const items = Array.isArray(stateObj?.items) ? stateObj.items : [];
+  return items.map((i) => `${i.id}:${i.updatedAt || ''}:${i.status || ''}`).join('|');
+}
+
 async function apiRequest(path, options = {}) {
-  if (storageMode === 'browser' && typeof window !== 'undefined' && window.GaitianLocalStore?.defaultStore) {
-    return window.GaitianLocalStore.defaultStore.handleApi(path, options);
+  // Privacy lock: on static/browser hosts, NEVER fall back to network /api/* if local-store.js failed to load!
+  if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+    storageMode = 'browser';
+    if (typeof window !== 'undefined' && window.GaitianLocalStore?.defaultStore) {
+      return window.GaitianLocalStore.defaultStore.handleApi(path, options);
+    }
+    const err = new Error('浏览器本地存储引擎未能加载，已阻止向外发送数据以保护隐私。请刷新页面重试。');
+    err.status = 503;
+    err.code = 'LOCAL_STORE_UNAVAILABLE';
+    throw err;
   }
   const headers = { ...(options.headers || {}) };
   if (options.body && typeof options.body !== 'string') headers['Content-Type'] = 'application/json';
@@ -1014,7 +1342,7 @@ function renderAlmanacHeader(serverToday, items) {
     const completed = personal.filter((it) => getHumanStage(it) === 'completed');
     const released = personal.filter((it) => getHumanStage(it) === 'released');
     if (completed.length > 0) {
-      const totalDays = completed.reduce((sum, it) => sum + Number(it.elapsedDays || 0), 0);
+      const totalDays = completed.reduce((sum, it) => sum + getEffectiveWaitSpan(it, todayStr).days, 0);
       momEl.textContent =
         totalDays > 0
           ? `已亲手结清 ${completed.length} 笔 · 跨越 ${totalDays.toLocaleString('zh-CN')} 天`
@@ -1182,11 +1510,18 @@ function renderLists(items) {
 
   const historySummary = document.getElementById('history-summary-line');
   if (historySummary) {
-    const conqueredDays = completedItems.reduce((sum, it) => sum + Number(it.elapsedDays || 0), 0);
-    historySummary.textContent =
-      completedItems.length > 0
-        ? `已经真正做到 ${completedItems.length} 件（累计跨越 ${conqueredDays.toLocaleString('zh-CN')} 天），坦然撕掉 ${releasedItems.length} 件。`
-        : '真正做完留下的回忆，与坦然撕掉放下的旧念头，都会安静收在这里。';
+    const personalCompleted = completedItems.filter((it) => !it.isSample);
+    const personalReleased = releasedItems.filter((it) => !it.isSample);
+    const todayStr = appState?.serverToday || '2026-12-25';
+    const conqueredDays = personalCompleted.reduce((sum, it) => sum + getEffectiveWaitSpan(it, todayStr).days, 0);
+    if (personalCompleted.length > 0 || personalReleased.length > 0) {
+      historySummary.textContent =
+        personalCompleted.length > 0
+          ? `你已亲手做到 ${personalCompleted.length} 件（累计跨越 ${conqueredDays.toLocaleString('zh-CN')} 天），坦然撕掉 ${personalReleased.length} 件。`
+          : `你已坦然撕掉 ${personalReleased.length} 件旧念头，把心力留给当下更重要的事。`;
+    } else {
+      historySummary.textContent = '真正做完留下的回忆，与坦然撕掉放下的旧念头，都会安静收在这里。';
+    }
   }
 
   // Sample banner (only if starter samples exist)
@@ -1482,12 +1817,12 @@ function buildWorkbenchHtml(rawItem) {
       <div class="action-workbench" data-workbench-for="${escapeHtml(item.id)}">
         <h4 style="margin:0 0 0.35rem;font-family:var(--font-serif);">真的做完了 · 打卡留念</h4>
         <p class="field-hint" style="margin:0 0 0.85rem;">
-          写一句真实感受（或者顺手传张今天的照片），盖上「已做到」绿章并收进「已了结」回忆里。
+          写一句真实感受，或者只传一张今天的照片也行——盖上「已做到」绿章并收进「已了结」回忆里。
         </p>
         <form class="form-workbench-complete" data-item-id="${escapeHtml(item.id)}" data-sealed="${isSealed ? '1' : '0'}" data-date-locked="${lockedPresentDate ? '1' : '0'}">
           <div class="field-group">
-            <label>做完之后，此刻的真实感受是？</label>
-            <textarea name="presentNote" required placeholder="例如：原以为隔了三年不好意思开口，见面聊了三个小时，特别开心！">${escapeHtml(item.presentNote || '')}</textarea>
+            <label>做完之后，此刻的真实感受是？（写感受或传照片，二选一即可）</label>
+            <textarea name="presentNote" placeholder="例如：原以为隔了三年不好意思开口，见面聊了三个小时，特别开心！">${escapeHtml(item.presentNote || '')}</textarea>
           </div>
           <div class="form-grid">
             <div class="field-group" style="margin-bottom:0;">
@@ -1495,10 +1830,11 @@ function buildWorkbenchHtml(rawItem) {
               <input name="presentDate" type="date" ${lockedPresentDate ? 'readonly style="opacity:0.7;"' : ''} value="${escapeHtml(todayVal)}" />
             </div>
             <div class="field-group" style="margin-bottom:0;">
-              <label>传一张今天的照片（可选，可做前后对比图）</label>
-              <input name="presentPhoto" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+              <label>传一张今天的照片（可做前后对比图）</label>
+              <input name="presentPhoto" class="wb-photo-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
             </div>
           </div>
+          <div id="wb-photo-preview" class="photo-preview-bar hidden" style="margin-top:0.65rem;"></div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;margin-top:0.9rem;">
             <button type="submit" class="btn-pine-action">确认完成，盖上「已做到」印章</button>
@@ -1521,9 +1857,10 @@ function buildWorkbenchHtml(rawItem) {
             </div>
             <div class="field-group">
               <label>配一张照片（可选）</label>
-              <input name="media" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+              <input name="media" class="wb-photo-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
             </div>
           </div>
+          <div id="wb-photo-preview" class="photo-preview-bar hidden" style="margin-bottom:0.75rem;"></div>
           <div class="field-group">
             <label>新进展或回忆</label>
             <textarea name="note" required placeholder="记下今天的新进展或感受……"></textarea>
@@ -1568,7 +1905,7 @@ function buildWorkbenchHtml(rawItem) {
           <div class="form-grid">
             <div class="field-group">
               <label>补充或更换当年旧照片（可选）</label>
-              <input name="originPhoto" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
+              <input name="originPhoto" class="wb-photo-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
             </div>
             ${
               item.originMediaUrl
@@ -1581,6 +1918,7 @@ function buildWorkbenchHtml(rawItem) {
                 : ''
             }
           </div>
+          <div id="wb-photo-preview" class="photo-preview-bar hidden" style="margin-bottom:0.75rem;"></div>
           <div class="interceptor-alert hidden wb-error" role="alert"></div>
           <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
             <button type="submit" class="btn btn-primary">保存修改</button>
@@ -1647,18 +1985,32 @@ function openItemDetail(itemId, wbMode = null) {
   if (!appState) return;
   const item = appState.items.find((it) => it.id === itemId);
   if (!item) return;
+  const wasClosed = !activeDetailItemId;
   activeDetailItemId = itemId;
   activeAmmoIdx = 0;
   if (wbMode) activeWorkbench = { itemId, mode: wbMode };
   else if (activeWorkbench?.itemId !== itemId) activeWorkbench = null;
+  resetWorkbenchPhotoState(activeWorkbench ? `${itemId}:${activeWorkbench.mode}` : '');
   document.getElementById('detail-drawer-backdrop')?.classList.remove('hidden');
   renderDetailDrawer();
+  if (wasClosed) syncOverlayState(true);
+  if (wbMode) {
+    requestAnimationFrame(() => {
+      document.querySelector('#detail-drawer-body .action-workbench')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
+  } else {
+    requestAnimationFrame(() => {
+      document.getElementById('btn-close-detail')?.focus({ preventScroll: true });
+    });
+  }
 }
 
 function closeItemDetail() {
   activeDetailItemId = null;
   activeWorkbench = null;
+  resetWorkbenchPhotoState('');
   document.getElementById('detail-drawer-backdrop')?.classList.add('hidden');
+  syncOverlayState(false);
 }
 
 function renderDetailDrawer() {
@@ -1690,10 +2042,17 @@ function renderDetailDrawer() {
     pillEl.textContent = formatStageBadge(item);
   }
 
+  const waitSpan = getEffectiveWaitSpan(item, appState?.serverToday);
+  const spanLabel =
+    st === 'completed'
+      ? `跨越 ${formatDaysHuman(waitSpan.days, waitSpan.isApprox)}`
+      : st === 'released'
+        ? `曾挂念 ${formatDaysHuman(waitSpan.days, waitSpan.isApprox)}`
+        : `距今 ${formatDaysHuman(waitSpan.days, waitSpan.isApprox)}`;
   const metaParts = [
     CATEGORY_LABELS[item.category] || '生活小事',
     `起于 ${item.originDate}`,
-    `距今 ${formatDaysHuman(item.elapsedDays, item.isApproximateElapsed)}`,
+    spanLabel,
   ];
 
   // Plan callout for in_progress items
@@ -1742,6 +2101,9 @@ function renderDetailDrawer() {
   }
   if (st === 'in_progress' && !isSealed) {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="plan">修改计划</button>`);
+  }
+  if (st === 'in_progress') {
+    secondaryLinks.push(`<button type="button" class="text-link-quiet btn-export-plan-ics" data-id="${escapeHtml(item.id)}">加入日历提醒 (.ICS)</button>`);
   }
   if (canEditDraft) {
     secondaryLinks.push(`<button type="button" class="text-link-quiet btn-open-wb" data-id="${escapeHtml(item.id)}" data-mode="edit">修改内容</button>`);
@@ -1827,8 +2189,9 @@ function openReceiptModal(rawItem) {
   const item = getHumanDisplayItem(rawItem);
   const st = getHumanStage(item);
   const todayStr = appState?.serverToday || '2026-12-25';
-  const daysStr = `${item.isApproximateElapsed ? '约 ' : ''}${Number(item.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
-  const receipt = { ...item, isApprox: Boolean(item.isApproximateElapsed), stage: st };
+  const span = getEffectiveWaitSpan(item, todayStr);
+  const daysStr = `${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
+  const receipt = { ...item, elapsedDays: span.days, isApprox: span.isApprox, stage: st };
   activeReceiptItem = receipt;
   const profile = buildSceneReceiptProfile(receipt);
 
@@ -1879,7 +2242,7 @@ function openReceiptModal(rawItem) {
 
   const settledBlock = document.getElementById('rcpt-settled-block');
   if (st === 'completed') {
-    document.getElementById('rcpt-settled-date').textContent = `已于 ${receipt.presentDate || todayStr} 真正做到`;
+    document.getElementById('rcpt-settled-date').textContent = `已于 ${span.endDate} 真正做到`;
     document.getElementById('rcpt-settled-note').textContent = receipt.presentNote || '终于没有再说「改天」。';
     settledBlock.classList.remove('hidden');
   } else if (st === 'in_progress' && receipt.firstStepAction) {
@@ -1910,9 +2273,12 @@ function openReceiptModal(rawItem) {
   }
 
   document.getElementById('rcpt-footer-code').textContent = profile.footerNote;
+  document.getElementById('btn-modal-share-receipt')?.classList.toggle('hidden', !canNativeShareFiles());
   document.getElementById('btn-modal-save-invite')?.classList.toggle('hidden', !(profile.isSocial && st !== 'released'));
   document.getElementById('btn-modal-save-relief')?.classList.toggle('hidden', st !== 'released');
   document.getElementById('receipt-modal')?.classList.remove('hidden');
+  syncOverlayState(true);
+  requestAnimationFrame(() => document.getElementById('btn-close-receipt-modal')?.focus({ preventScroll: true }));
 }
 
 // High-DPI Canvas Helpers & Exporters
@@ -2058,7 +2424,7 @@ function triggerCanvasDownload(canvas, filename, toastMsg) {
   showToast(toastMsg);
 }
 
-function exportReceiptPng(receipt) {
+function exportReceiptPng(receipt, { shareOnly = false } = {}) {
   const canvas = document.getElementById('receipt-export-canvas');
   if (!canvas || !receipt) return;
   const ctx = canvas.getContext('2d');
@@ -2069,8 +2435,9 @@ function exportReceiptPng(receipt) {
 
   const todayStr = appState?.serverToday || '2026-12-25';
   const st = receipt.stage || getHumanStage(receipt);
-  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
-  const profile = buildSceneReceiptProfile(receipt);
+  const span = getEffectiveWaitSpan(receipt, todayStr);
+  const daysStr = `${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
+  const profile = buildSceneReceiptProfile({ ...receipt, elapsedDays: span.days, isApprox: span.isApprox });
 
   const { py, ph, ix, iw } = drawThermalPaperBase(ctx, W, H, 1430);
   let y = py + 68;
@@ -2160,7 +2527,7 @@ function exportReceiptPng(receipt) {
   if (st === 'completed') {
     ctx.fillStyle = '#1f6349';
     ctx.font = '700 20px Consolas, sans-serif';
-    ctx.fillText(`【已于 ${receipt.presentDate || todayStr} 真正做到】`, ix, y);
+    ctx.fillText(`【已于 ${span.endDate} 真正做到】`, ix, y);
     y += 32;
     ctx.fillStyle = '#193d30';
     ctx.font = '400 23px "Noto Serif SC", "Songti SC", Georgia, serif';
@@ -2187,7 +2554,18 @@ function exportReceiptPng(receipt) {
   drawThermalStamp(ctx, ix + iw - 110, footerLineY - 72, stampCfg[0], stampCfg[1], stampCfg[2]);
   drawThermalBarcodeFooter(ctx, W, ix, iw, footerLineY, profile.footerNote);
 
-  triggerCanvasDownload(canvas, `改天小票-${receipt.originDate}-${Number(receipt.elapsedDays || 0)}天.png`, '高清热敏小票 (.PNG) 已保存。');
+  const filename = `改天小票-${receipt.originDate}-${span.days}天.png`;
+  if (shareOnly) {
+    shareCanvasAsPng(canvas, filename, `改天小票 · ${receipt.title}`)
+      .then((shared) => {
+        if (!shared) triggerCanvasDownload(canvas, filename, '高清热敏小票 (.PNG) 已保存。');
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') triggerCanvasDownload(canvas, filename, '高清热敏小票 (.PNG) 已保存。');
+      });
+    return;
+  }
+  triggerCanvasDownload(canvas, filename, '高清热敏小票 (.PNG) 已保存。');
 }
 
 function exportInvitationCardPng(receipt) {
@@ -2269,7 +2647,8 @@ function exportReliefCardPng(item, releaseNote) {
   canvas.height = H;
 
   const todayStr = appState?.serverToday || '2026-12-25';
-  const daysStr = `${item.isApproximateElapsed ? '约 ' : ''}${Number(item.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
+  const span = getEffectiveWaitSpan(item, todayStr);
+  const daysStr = `${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
 
   const grad = ctx.createLinearGradient(0, 0, 0, H);
   grad.addColorStop(0, '#1e1b18');
@@ -2367,6 +2746,8 @@ function openTailEndModal(presetKey = 'parents') {
   document.getElementById('tail-visits').value = String(preset.visits);
   renderTailEndWidget();
   document.getElementById('tail-end-modal')?.classList.remove('hidden');
+  syncOverlayState(true);
+  requestAnimationFrame(() => document.getElementById('btn-close-tail-modal')?.focus({ preventScroll: true }));
 }
 
 function renderFocusTimer() {
@@ -2384,6 +2765,20 @@ function stopFocusInterval() {
     focusTimer.intervalId = null;
   }
   focusTimer.running = false;
+  focusTimer.endAtMs = null;
+}
+
+function syncFocusTimerFromClock() {
+  if (!focusTimer.running || !focusTimer.endAtMs) return;
+  const rem = Math.max(0, Math.ceil((focusTimer.endAtMs - Date.now()) / 1000));
+  focusTimer.remainingSec = rem;
+  renderFocusTimer();
+  if (rem <= 0) {
+    stopFocusInterval();
+    renderFocusTimer();
+    playGentleChime();
+    showToast('计时完成！如果已经做完了，点「做完了，去打卡留念」记录此刻吧。');
+  }
 }
 
 function openFocusTimer(rawItem, minutes = 5, autoStart = false) {
@@ -2397,28 +2792,22 @@ function openFocusTimer(rawItem, minutes = 5, autoStart = false) {
   document.querySelectorAll('[data-focus-min]').forEach((b) => b.classList.toggle('is-active', Number(b.dataset.focusMin) === minutes));
   renderFocusTimer();
   document.getElementById('focus-timer-modal').classList.remove('hidden');
+  syncOverlayState(true);
   if (autoStart) toggleFocusTimerRunning();
 }
 
 function toggleFocusTimerRunning() {
   if (focusTimer.running) {
+    syncFocusTimerFromClock();
     stopFocusInterval();
     renderFocusTimer();
     return;
   }
   if (focusTimer.remainingSec <= 0) focusTimer.remainingSec = focusTimer.totalSec;
   focusTimer.running = true;
+  focusTimer.endAtMs = Date.now() + focusTimer.remainingSec * 1000;
   renderFocusTimer();
-  focusTimer.intervalId = setInterval(() => {
-    focusTimer.remainingSec = Math.max(0, focusTimer.remainingSec - 1);
-    renderFocusTimer();
-    if (focusTimer.remainingSec <= 0) {
-      stopFocusInterval();
-      renderFocusTimer();
-      playGentleChime();
-      showToast('计时完成！如果已经做完了，点「做完了，去打卡留念」记录此刻吧。');
-    }
-  }, 1000);
+  focusTimer.intervalId = setInterval(syncFocusTimerFromClock, 500);
 }
 
 function loadImageElement(src) {
@@ -2543,7 +2932,9 @@ async function renderDiptychCanvas() {
 
 async function openDiptychPreview(itemId) {
   previewState.itemId = itemId;
+  document.getElementById('btn-share-diptych')?.classList.toggle('hidden', !canNativeShareFiles());
   document.getElementById('diptych-preview-modal').classList.remove('hidden');
+  syncOverlayState(true);
   await renderDiptychCanvas();
 }
 
@@ -2560,12 +2951,25 @@ function setQuickAddCategory(cat, isManual = true) {
   if (tailBtn) tailBtn.classList.toggle('hidden', cat !== 'kinship' && cat !== 'bond');
 }
 
+function updateQuickGapPill() {
+  const pill = document.getElementById('quick-gap-pill');
+  if (!pill) return;
+  const todayStr = appState?.serverToday || new Date().toISOString().slice(0, 10);
+  const parsed = resolveQuickAddDate(todayStr);
+  if (!parsed.ok) {
+    pill.textContent = '';
+    return;
+  }
+  pill.textContent = parsed.elapsedDays > 0 ? `距今${parsed.isApprox ? '约 ' : ' '}${parsed.elapsedDays.toLocaleString('zh-CN')} 天` : '从今天开始';
+}
+
 function setQuickAddYears(val) {
   quickAddYears = String(val);
   document.querySelectorAll('[data-add-years]').forEach((b) => b.classList.toggle('is-selected', b.dataset.addYears === quickAddYears));
   const customRow = document.getElementById('quick-custom-date-row');
   const isCustom = quickAddYears === 'custom';
   customRow?.classList.toggle('hidden', !isCustom);
+  updateQuickGapPill();
   if (isCustom) document.getElementById('quick-add-custom-date')?.focus();
 }
 
@@ -2594,11 +2998,61 @@ function resolveQuickAddDate(todayStr) {
 // State Application & Event Wiring
 // ----------------------------------------------------------------------------
 
+async function renderStorageHealth() {
+  const locEl = document.getElementById('storage-location-val');
+  const usageEl = document.getElementById('storage-usage-val');
+  const backupEl = document.getElementById('storage-last-backup-val');
+  const persistRow = document.getElementById('storage-persist-row');
+  const persistNote = document.getElementById('storage-persist-note');
+  const persistBtn = document.getElementById('btn-request-persist');
+  if (!locEl || !usageEl || !backupEl) return;
+
+  if (storageMode === 'browser' && typeof window !== 'undefined' && window.GaitianLocalStore?.defaultStore) {
+    try {
+      const stats = await window.GaitianLocalStore.defaultStore.getStorageStats();
+      locEl.textContent = `当前设备浏览器（${stats.backend}）`;
+      usageEl.textContent = `${stats.personalCount} 条个人记录 · ${stats.mediaCount} 张照片（${formatBytesHuman(stats.mediaBytes)}）`;
+      backupEl.textContent = stats.lastBackupAt ? stats.lastBackupAt.slice(0, 10) : '尚未导出';
+      if (persistRow) {
+        if (stats.persisted === true) {
+          persistRow.classList.remove('hidden');
+          if (persistNote) persistNote.textContent = '已开启浏览器持久存储保护；换手机或清理浏览器前建议导出一份 .JSON 备份。';
+          persistBtn?.classList.add('hidden');
+        } else if (typeof navigator !== 'undefined' && navigator.storage?.persist) {
+          persistRow.classList.remove('hidden');
+          if (persistNote) persistNote.textContent = '建议开启持久存储保护，降低浏览器自动清理本地数据的风险。';
+          persistBtn?.classList.remove('hidden');
+        } else {
+          persistRow.classList.add('hidden');
+        }
+      }
+    } catch { /* ignore stats error */ }
+  } else if (appState) {
+    const personalCnt = appState.items.filter((i) => !i.isSample).length;
+    const photoCnt = appState.items.reduce(
+      (sum, i) => sum + (i.originMediaUrl ? 1 : 0) + (i.presentMediaUrl ? 1 : 0) + (i.milestones || []).filter((m) => m.mediaUrl).length,
+      0
+    );
+    locEl.textContent = '本机 SQLite 数据库';
+    usageEl.textContent = `${personalCnt} 条个人记录 · ${photoCnt} 张照片`;
+    try {
+      const last = localStorage.getItem('gaitian_last_backup_at');
+      backupEl.textContent = last ? last.slice(0, 10) : '尚未记录';
+    } catch {
+      backupEl.textContent = '按需导出';
+    }
+    persistRow?.classList.add('hidden');
+  }
+}
+
 function applyState(nextState) {
   appState = nextState;
+  document.getElementById('server-offline-banner')?.classList.add('hidden');
   renderAlmanacHeader(appState.serverToday, appState.items);
   renderTopReminders(appState.items, appState.serverToday);
   renderLists(appState.items);
+  updateQuickGapPill();
+  renderStorageHealth();
   if (activeDetailItemId) renderDetailDrawer();
 }
 
@@ -2637,41 +3091,67 @@ function bindEvents() {
   document.getElementById('btn-sound-toggle')?.addEventListener('click', () => applySoundPref(!soundEnabled, true));
   document.getElementById('chk-pref-sound')?.addEventListener('change', (e) => applySoundPref(e.target.checked, true));
 
-  // Hash & History Navigation
+  // Hash & History Navigation + Mobile Back-Button Overlay Close
   if (typeof window !== 'undefined') {
     const syncRouteFromHash = () => {
       const h = (window.location?.hash || '').replace(/^#/, '');
       if (VALID_ROUTES.includes(h) && h !== currentRoute) navigateTo(h, { updateHash: false });
     };
     window.addEventListener('hashchange', syncRouteFromHash);
-    window.addEventListener('popstate', syncRouteFromHash);
+    window.addEventListener('popstate', () => {
+      if (suppressNextPopClose) {
+        suppressNextPopClose = false;
+        return;
+      }
+      if (hasAnyOpenOverlay()) {
+        overlayHistoryPushed = false;
+        closeTopmostOverlay();
+        return;
+      }
+      syncRouteFromHash();
+    });
   }
+
+  // Keep Focus Timer accurate after phone lock / tab switch
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && focusTimer.running) syncFocusTimerFromClock();
+  });
+
+  // Global Photo Compression Toggle & Clear Photo handlers
+  document.addEventListener('change', (e) => {
+    const chk = e.target;
+    if (chk instanceof HTMLInputElement && chk.dataset.toggleCompress) {
+      const kind = chk.dataset.toggleCompress;
+      if (kind === 'quick' && quickAddPhotoState) {
+        quickAddPhotoState.useCompressed = chk.checked;
+        renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), quickAddPhotoState, 'quick');
+      } else if (kind === 'wb' && workbenchPhotoState) {
+        workbenchPhotoState.useCompressed = chk.checked;
+        renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), workbenchPhotoState, 'wb');
+      }
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest?.('[data-clear-photo]');
+    if (!btn) return;
+    const kind = btn.dataset.clearPhoto;
+    if (kind === 'quick') {
+      resetQuickAddPhotoState();
+      const inp = document.getElementById('quick-add-photo');
+      if (inp) inp.value = '';
+      renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+    } else if (kind === 'wb') {
+      resetWorkbenchPhotoState(activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '');
+      document.querySelectorAll('#detail-drawer-body .wb-photo-input').forEach((el) => { el.value = ''; });
+      renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), null, 'wb');
+    }
+  });
 
   // Global Keyboard Shortcuts (Esc / N / /)
   document.addEventListener('keydown', (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
-      const receiptModal = document.getElementById('receipt-modal');
-      if (receiptModal && !receiptModal.classList.contains('hidden')) {
-        receiptModal.classList.add('hidden');
-        return;
-      }
-      const tailModal = document.getElementById('tail-end-modal');
-      if (tailModal && !tailModal.classList.contains('hidden')) {
-        tailModal.classList.add('hidden');
-        return;
-      }
-      const focusModal = document.getElementById('focus-timer-modal');
-      if (focusModal && !focusModal.classList.contains('hidden')) {
-        stopFocusInterval();
-        focusModal.classList.add('hidden');
-        return;
-      }
-      const previewModal = document.getElementById('diptych-preview-modal');
-      if (previewModal && !previewModal.classList.contains('hidden')) {
-        previewModal.classList.add('hidden');
-        return;
-      }
-      if (activeDetailItemId) closeItemDetail();
+      closeTopmostOverlay();
       return;
     }
 
@@ -2697,6 +3177,40 @@ function bindEvents() {
   const quickTitleInput = document.getElementById('quick-add-title');
   quickTitleInput?.addEventListener('focus', () => {
     document.getElementById('quick-add-expanded')?.classList.remove('hidden');
+    updateQuickGapPill();
+  });
+  quickTitleInput?.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && (e.isComposing || e.keyCode === 229)) e.preventDefault();
+  });
+  document.getElementById('quick-add-photo')?.addEventListener('change', (e) => {
+    const file = e.target.files?.[0];
+    if (!file) {
+      resetQuickAddPhotoState();
+      renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+      return;
+    }
+    const seq = ++quickAddPhotoSeq;
+    quickAddPhotoState = null;
+    const job = prepareImageSelection(file)
+      .then((prepared) => {
+        if (seq !== quickAddPhotoSeq) return null;
+        quickAddPhotoState = prepared;
+        renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), quickAddPhotoState, 'quick');
+        return prepared;
+      })
+      .catch((err) => {
+        if (seq !== quickAddPhotoSeq) return null;
+        quickAddPhotoState = null;
+        e.target.value = '';
+        renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+        showToast(err.message, true);
+        throw err;
+      })
+      .finally(() => {
+        if (seq === quickAddPhotoSeq) quickAddPhotoPending = null;
+      });
+    quickAddPhotoPending = job;
+    job.catch(() => {});
   });
   quickTitleInput?.addEventListener('input', () => {
     if (!quickAddCatManual && quickTitleInput.value.trim().length >= 2) {
@@ -2736,6 +3250,7 @@ function bindEvents() {
 
   document.getElementById('quick-add-custom-date')?.addEventListener('input', (e) => {
     document.getElementById('quick-date-preview').textContent = previewOriginDateGap(e.target.value);
+    updateQuickGapPill();
   });
 
   document.getElementById('btn-open-tail-from-add')?.addEventListener('click', () => {
@@ -2744,6 +3259,7 @@ function bindEvents() {
 
   document.getElementById('form-quick-add')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const form = e.target;
     const errEl = document.getElementById('quick-add-error');
     errEl?.classList.add('hidden');
     const title = quickTitleInput?.value.trim() || '';
@@ -2772,36 +3288,64 @@ function bindEvents() {
       return;
     }
     const quoteRaw = document.getElementById('quick-add-quote')?.value.trim() || '';
-    try {
-      const nextState = await apiRequest('/api/items', {
-        method: 'POST',
-        body: {
-          title,
-          category: quickAddCategory,
-          originDate: parsed.dateStr,
-          originQuote: quoteRaw || title,
-        },
-      });
-      e.target.reset();
-      quickAddCatManual = false;
-      setQuickAddYears('3');
-      document.getElementById('quick-date-preview').textContent = '';
-      document.getElementById('quick-add-expanded')?.classList.add('hidden');
-      pendingFilter = 'active';
-      document.querySelectorAll('[data-pending-filter]').forEach((b) => b.classList.toggle('is-active', b.dataset.pendingFilter === 'active'));
-      applyState(nextState);
-      const created = nextState.items[nextState.items.length - 1];
-      showToast(
-        created && created.elapsedDays > 0
-          ? `已记下！这件事距今已拖 ${formatDaysHuman(created.elapsedDays, created.isApproximateElapsed)}。`
-          : '已记进待结清清单！随时点开定个具体日子去做。'
-      );
-    } catch (err) {
-      document.getElementById('quick-add-expanded')?.classList.remove('hidden');
-      errEl.textContent = err.message;
-      errEl.classList.remove('hidden');
-    }
+    await withSubmitLock(form, async () => {
+      try {
+        while (quickAddPhotoPending) {
+          const pending = quickAddPhotoPending;
+          await pending;
+        }
+        const originMediaDataUrl = getSelectedImageDataUrl(quickAddPhotoState);
+        const prevIds = new Set((appState?.items || []).map((it) => it.id));
+        const nextState = await apiRequest('/api/items', {
+          method: 'POST',
+          body: {
+            title,
+            category: quickAddCategory,
+            originDate: parsed.dateStr,
+            originQuote: quoteRaw || title,
+            ...(originMediaDataUrl ? { originMediaDataUrl } : {}),
+          },
+        });
+        form.reset();
+        quickAddCatManual = false;
+        resetQuickAddPhotoState();
+        renderPhotoPreviewBar(document.getElementById('quick-photo-preview'), null, 'quick');
+        setQuickAddYears('3');
+        document.getElementById('quick-date-preview').textContent = '';
+        document.getElementById('quick-add-expanded')?.classList.add('hidden');
+        // Clear any conflicting search/filter so the newly saved item is immediately visible and highlighted!
+        pendingSearch = '';
+        const pendingSearchEl = document.getElementById('pending-search-input');
+        if (pendingSearchEl) pendingSearchEl.value = '';
+        pendingFilter = 'active';
+        document.querySelectorAll('[data-pending-filter]').forEach((b) => b.classList.toggle('is-active', b.dataset.pendingFilter === 'active'));
+        applyState(nextState);
+        const created = nextState.items.find((it) => !prevIds.has(it.id)) || nextState.items[nextState.items.length - 1];
+        if (created) {
+          requestAnimationFrame(() => {
+            const cardEl = document.getElementById(`item-card-${created.id}`);
+            if (cardEl) {
+              cardEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              cardEl.classList.add('is-just-added');
+              setTimeout(() => cardEl.classList.remove('is-just-added'), 1600);
+            }
+          });
+        }
+        showToast(
+          created && created.elapsedDays > 0
+            ? `已记下！这件事距今已拖 ${formatDaysHuman(created.elapsedDays, created.isApproximateElapsed)}。`
+            : '已记进待结清清单！随时点开定个具体日子去做。'
+        );
+      } catch (err) {
+        document.getElementById('quick-add-expanded')?.classList.remove('hidden');
+        errEl.textContent = err.message;
+        errEl.classList.remove('hidden');
+      }
+    });
   });
+
+  // Desktop Local Server Reconnect Button
+  document.getElementById('btn-retry-connect')?.addEventListener('click', () => connectServerState());
 
   // Clear starter samples
   document.getElementById('btn-clear-samples')?.addEventListener('click', async (e) => {
@@ -2895,6 +3439,41 @@ function bindEvents() {
   });
 
   detailBody?.addEventListener('change', (e) => {
+    if (e.target.classList.contains('wb-photo-input')) {
+      const file = e.target.files?.[0];
+      const ctxKey = activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '';
+      if (!file) {
+        resetWorkbenchPhotoState(ctxKey);
+        renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), null, 'wb');
+        return;
+      }
+      const seq = ++workbenchPhotoSeq;
+      workbenchPhotoContextKey = ctxKey;
+      workbenchPhotoState = null;
+      const job = prepareImageSelection(file)
+        .then((prepared) => {
+          const curCtx = activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '';
+          if (seq !== workbenchPhotoSeq || curCtx !== ctxKey) return null;
+          workbenchPhotoState = prepared;
+          renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), workbenchPhotoState, 'wb');
+          return prepared;
+        })
+        .catch((err) => {
+          const curCtx = activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '';
+          if (seq !== workbenchPhotoSeq || curCtx !== ctxKey) return null;
+          workbenchPhotoState = null;
+          e.target.value = '';
+          renderPhotoPreviewBar(document.getElementById('wb-photo-preview'), null, 'wb');
+          showToast(err.message, true);
+          throw err;
+        })
+        .finally(() => {
+          if (seq === workbenchPhotoSeq) workbenchPhotoPending = null;
+        });
+      workbenchPhotoPending = job;
+      job.catch(() => {});
+      return;
+    }
     if (e.target.classList.contains('diptych-select-left') || e.target.classList.contains('diptych-select-right')) {
       const itemId = e.target.dataset.itemId;
       const frame = e.target.closest('.diptych-frame');
@@ -2911,9 +3490,20 @@ function bindEvents() {
     const rawItem = appState?.items.find((it) => it.id === activeDetailItemId);
     const displayItem = rawItem ? getHumanDisplayItem(rawItem) : null;
 
-    if (e.target.closest('[data-wb-next-ammo]')) {
+    // Update icebreaker copy in-place without re-rendering drawer & wiping user's typed plan!
+    if (e.target.closest('[data-wb-next-ammo]') && displayItem) {
       activeAmmoIdx++;
-      renderDetailDrawer();
+      const ammo = buildFulfillAmmunition(displayItem);
+      const card = ammo.cards[((activeAmmoIdx % ammo.cards.length) + ammo.cards.length) % ammo.cards.length];
+      const box = e.target.closest('.rcpt-single-tip-box');
+      const toneEl = box?.querySelector('.single-tip-tone');
+      const textEl = box?.querySelector('.single-tip-text');
+      if (toneEl && textEl) {
+        toneEl.textContent = card.tone;
+        textEl.textContent = card.message;
+      } else {
+        renderDetailDrawer();
+      }
       return;
     }
     if (e.target.closest('[data-wb-copy-ammo]') && displayItem) {
@@ -2964,13 +3554,28 @@ function bindEvents() {
     if (openWbBtn) {
       const itemId = openWbBtn.dataset.id;
       const mode = openWbBtn.dataset.mode;
-      activeWorkbench = activeWorkbench?.itemId === itemId && activeWorkbench?.mode === mode ? null : { itemId, mode };
+      const opening = !(activeWorkbench?.itemId === itemId && activeWorkbench?.mode === mode);
+      activeWorkbench = opening ? { itemId, mode } : null;
+      resetWorkbenchPhotoState(opening ? `${itemId}:${mode}` : '');
       renderDetailDrawer();
+      if (opening) {
+        requestAnimationFrame(() => {
+          detailBody.querySelector('.action-workbench')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        });
+      }
+      return;
+    }
+
+    const icsBtn = e.target.closest('.btn-export-plan-ics');
+    if (icsBtn) {
+      const item = appState?.items.find((it) => it.id === icsBtn.dataset.id);
+      if (item) downloadPlanIcs(item);
       return;
     }
 
     if (e.target.closest('.btn-close-wb')) {
       activeWorkbench = null;
+      resetWorkbenchPhotoState('');
       renderDetailDrawer();
       return;
     }
@@ -3022,7 +3627,7 @@ function bindEvents() {
     }
   });
 
-  // Detail Drawer Workbench Submissions (Truthful 3-Stage Transitions!)
+  // Detail Drawer Workbench Submissions (Truthful 3-Stage Transitions + Double-Submit Lock!)
   detailBody?.addEventListener('submit', async (e) => {
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
@@ -3030,125 +3635,159 @@ function bindEvents() {
     const errBox = form.querySelector('.wb-error');
     if (errBox) errBox.classList.add('hidden');
     const itemId = form.dataset.itemId;
+    const launchTimer = e.submitter?.dataset?.launchTimer === '1';
 
-    try {
-      // Stage 1 -> Stage 2: Schedule a real plan (sets status to in_progress, NOT falsely completed!)
-      if (form.classList.contains('form-workbench-plan')) {
-        const launchTimer = e.submitter?.dataset?.launchTimer === '1';
-        const isSealed = form.dataset.sealed === '1';
-        const planText = form.elements.namedItem('firstStepAction').value.trim();
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
-          method: 'POST',
-          body: {
-            ...(isSealed ? {} : { firstStepAction: planText }),
-            presentNote: null,
-          },
-        });
-        activeWorkbench = null;
-        applyState(nextState);
-        const updated = nextState.items.find((it) => it.id === itemId);
-        if (launchTimer && updated) {
-          openFocusTimer(updated, 5, true);
+    await withSubmitLock(form, async () => {
+      try {
+        // Stage 1 -> Stage 2: Schedule a real plan (intent: 'plan' — never modifies completion evidence or locks presentDate!)
+        if (form.classList.contains('form-workbench-plan')) {
+          const isSealed = form.dataset.sealed === '1';
+          const planText = form.elements.namedItem('firstStepAction').value.trim();
+          const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
+            method: 'POST',
+            body: {
+              intent: 'plan',
+              ...(isSealed ? {} : { firstStepAction: planText }),
+            },
+          });
+          activeWorkbench = null;
+          resetWorkbenchPhotoState('');
+          applyState(nextState);
+          const updated = nextState.items.find((it) => it.id === itemId);
+          if (launchTimer && updated) {
+            openFocusTimer(updated, 5, true);
+          } else {
+            showToast('计划已定好，已移入「进行中」！真正做完那天记得回来打卡留念。');
+          }
+          return;
+        }
+
+        // Wait for any in-flight workbench photo compression for THIS exact workbench before submitting!
+        const expectedCtxKey = activeWorkbench ? `${activeWorkbench.itemId}:${activeWorkbench.mode}` : '';
+        while (workbenchPhotoPending && workbenchPhotoContextKey === expectedCtxKey) {
+          const pending = workbenchPhotoPending;
+          await pending;
+        }
+        const matchedWbPhoto = workbenchPhotoContextKey === expectedCtxKey ? workbenchPhotoState : null;
+
+        // Stage 1 or 2 -> Stage 3: Genuine real-life completion (feeling OR photo OR both!)
+        if (form.classList.contains('form-workbench-complete')) {
+          const isSealed = form.dataset.sealed === '1';
+          const isDateLocked = form.dataset.dateLocked === '1';
+          const presentNote = form.elements.namedItem('presentNote').value.trim();
+          const rawDate = form.elements.namedItem('presentDate').value;
+          const file = form.elements.namedItem('presentPhoto')?.files?.[0] || null;
+          const presentMediaDataUrl = matchedWbPhoto
+            ? getSelectedImageDataUrl(matchedWbPhoto)
+            : await readFileAsDataUrl(file);
+          const existing = appState?.items.find((it) => it.id === itemId);
+          if (!presentNote && !presentMediaDataUrl && !existing?.presentMediaUrl) {
+            throw new Error('写一句做完后的真实感受，或者传一张照片再盖章吧。');
+          }
+          const fallbackStep =
+            existing?.firstStepAction ||
+            `今天终于亲手完成了「${sanitizeTopicForStep(existing?.title || '这件事')}」并留下纪念`;
+
+          const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
+            method: 'POST',
+            body: {
+              intent: 'complete',
+              ...(isSealed ? {} : { firstStepAction: fallbackStep }),
+              presentNote: presentNote || null,
+              ...(!isDateLocked && rawDate ? { presentDate: rawDate } : {}),
+              ...(presentMediaDataUrl ? { presentMediaDataUrl } : {}),
+            },
+          });
+          activeWorkbench = null;
+          resetWorkbenchPhotoState('');
+          applyState(nextState);
+          playStampSound();
+          showToast('太棒了！已盖上「已做到」印章并收进「已了结」回忆里。');
+          return;
+        }
+
+        if (form.classList.contains('form-workbench-milestone')) {
+          const file = form.elements.namedItem('media')?.files?.[0] || null;
+          const mediaDataUrl = matchedWbPhoto
+            ? getSelectedImageDataUrl(matchedWbPhoto)
+            : await readFileAsDataUrl(file);
+          const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/milestones`, {
+            method: 'POST',
+            body: {
+              date: form.elements.namedItem('date').value,
+              note: form.elements.namedItem('note').value.trim(),
+              ...(mediaDataUrl ? { mediaDataUrl } : {}),
+            },
+          });
+          activeWorkbench = null;
+          resetWorkbenchPhotoState('');
+          applyState(nextState);
+          showToast('后续回忆已保存！');
+          return;
+        }
+
+        if (form.classList.contains('form-workbench-edit')) {
+          const photoFile = form.elements.namedItem('originPhoto')?.files?.[0] || null;
+          const clearOrigin = Boolean(form.elements.namedItem('clearOriginMedia')?.checked);
+          const originMediaDataUrl = matchedWbPhoto
+            ? getSelectedImageDataUrl(matchedWbPhoto)
+            : photoFile
+              ? await readFileAsDataUrl(photoFile)
+              : clearOrigin
+                ? null
+                : undefined;
+          const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}`, {
+            method: 'PATCH',
+            body: {
+              title: form.elements.namedItem('title').value.trim(),
+              category: form.elements.namedItem('category').value,
+              originDate: form.elements.namedItem('originDate').value.trim(),
+              originQuote: form.elements.namedItem('originQuote').value.trim(),
+              ...(originMediaDataUrl !== undefined ? { originMediaDataUrl } : {}),
+            },
+          });
+          activeWorkbench = null;
+          resetWorkbenchPhotoState('');
+          applyState(nextState);
+          showToast('修改已保存。');
+          return;
+        }
+
+        if (form.classList.contains('form-workbench-release')) {
+          const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/release`, {
+            method: 'POST',
+            body: { releaseNote: form.elements.namedItem('releaseNote').value.trim() },
+          });
+          activeWorkbench = null;
+          resetWorkbenchPhotoState('');
+          applyState(nextState);
+          playPaperRipSound();
+          showToast('已坦然撕掉并移入「已了结」，不用再为它挂念了。');
+        }
+      } catch (err) {
+        if (errBox) {
+          errBox.textContent = err.message;
+          errBox.classList.remove('hidden');
         } else {
-          showToast('计划已定好，已移入「进行中」！真正做完那天记得回来打卡留念。');
+          showToast(err.message, true);
         }
-        return;
       }
-
-      // Stage 1 or 2 -> Stage 3: Genuine real-life completion (records heartfelt feeling + photo -> 已做到!)
-      if (form.classList.contains('form-workbench-complete')) {
-        const isSealed = form.dataset.sealed === '1';
-        const isDateLocked = form.dataset.dateLocked === '1';
-        const presentNote = form.elements.namedItem('presentNote').value.trim();
-        const rawDate = form.elements.namedItem('presentDate').value;
-        const file = form.elements.namedItem('presentPhoto')?.files?.[0] || null;
-        const presentMediaDataUrl = await readFileAsDataUrl(file);
-        if (!presentNote && !presentMediaDataUrl) {
-          throw new Error('写一句做完后的真实感受，或者传一张照片再盖章吧。');
-        }
-        const existing = appState?.items.find((it) => it.id === itemId);
-        const fallbackStep =
-          existing?.firstStepAction ||
-          `今天终于亲手完成了「${sanitizeTopicForStep(existing?.title || '这件事')}」并留下纪念`;
-
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/spark`, {
-          method: 'POST',
-          body: {
-            ...(isSealed ? {} : { firstStepAction: fallbackStep }),
-            presentNote,
-            ...(!isDateLocked && rawDate ? { presentDate: rawDate } : {}),
-            ...(presentMediaDataUrl ? { presentMediaDataUrl } : {}),
-          },
-        });
-        activeWorkbench = null;
-        applyState(nextState);
-        playStampSound();
-        showToast('太棒了！已盖上「已做到」印章并收进「已了结」回忆里。');
-        return;
-      }
-
-      if (form.classList.contains('form-workbench-milestone')) {
-        const file = form.elements.namedItem('media')?.files?.[0] || null;
-        const mediaDataUrl = await readFileAsDataUrl(file);
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/milestones`, {
-          method: 'POST',
-          body: {
-            date: form.elements.namedItem('date').value,
-            note: form.elements.namedItem('note').value.trim(),
-            ...(mediaDataUrl ? { mediaDataUrl } : {}),
-          },
-        });
-        activeWorkbench = null;
-        applyState(nextState);
-        showToast('后续回忆已保存！');
-        return;
-      }
-
-      if (form.classList.contains('form-workbench-edit')) {
-        const photoFile = form.elements.namedItem('originPhoto')?.files?.[0] || null;
-        const clearOrigin = Boolean(form.elements.namedItem('clearOriginMedia')?.checked);
-        const originMediaDataUrl = photoFile ? await readFileAsDataUrl(photoFile) : clearOrigin ? null : undefined;
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}`, {
-          method: 'PATCH',
-          body: {
-            title: form.elements.namedItem('title').value.trim(),
-            category: form.elements.namedItem('category').value,
-            originDate: form.elements.namedItem('originDate').value.trim(),
-            originQuote: form.elements.namedItem('originQuote').value.trim(),
-            ...(originMediaDataUrl !== undefined ? { originMediaDataUrl } : {}),
-          },
-        });
-        activeWorkbench = null;
-        applyState(nextState);
-        showToast('修改已保存。');
-        return;
-      }
-
-      if (form.classList.contains('form-workbench-release')) {
-        const nextState = await apiRequest(`/api/items/${encodeURIComponent(itemId)}/release`, {
-          method: 'POST',
-          body: { releaseNote: form.elements.namedItem('releaseNote').value.trim() },
-        });
-        activeWorkbench = null;
-        applyState(nextState);
-        playPaperRipSound();
-        showToast('已坦然撕掉并移入「已了结」，不用再为它挂念了。');
-      }
-    } catch (err) {
-      if (errBox) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-      } else {
-        showToast(err.message, true);
-      }
-    }
+    });
   });
 
   // In-Place Receipt Modal Controls
   const receiptModal = document.getElementById('receipt-modal');
-  document.getElementById('btn-close-receipt-modal')?.addEventListener('click', () => receiptModal?.classList.add('hidden'));
+  const closeReceiptModal = () => {
+    receiptModal?.classList.add('hidden');
+    syncOverlayState(false);
+  };
+  document.getElementById('btn-close-receipt-modal')?.addEventListener('click', closeReceiptModal);
   receiptModal?.addEventListener('click', (e) => {
-    if (e.target === receiptModal) receiptModal.classList.add('hidden');
+    if (e.target === receiptModal) closeReceiptModal();
+  });
+  document.getElementById('btn-modal-share-receipt')?.addEventListener('click', async () => {
+    if (!activeReceiptItem) return;
+    exportReceiptPng(activeReceiptItem, { shareOnly: true });
   });
   document.getElementById('btn-modal-save-receipt')?.addEventListener('click', () => {
     if (activeReceiptItem) exportReceiptPng(activeReceiptItem);
@@ -3162,9 +3801,13 @@ function bindEvents() {
 
   // Contextual Tail-End Modal Controls
   const tailModal = document.getElementById('tail-end-modal');
-  document.getElementById('btn-close-tail-modal')?.addEventListener('click', () => tailModal?.classList.add('hidden'));
+  const closeTailModal = () => {
+    tailModal?.classList.add('hidden');
+    syncOverlayState(false);
+  };
+  document.getElementById('btn-close-tail-modal')?.addEventListener('click', closeTailModal);
   tailModal?.addEventListener('click', (e) => {
-    if (e.target === tailModal) tailModal.classList.add('hidden');
+    if (e.target === tailModal) closeTailModal();
   });
   ['tail-age', 'tail-expect', 'tail-visits'].forEach((id) => {
     document.getElementById(id)?.addEventListener('input', () => renderTailEndWidget());
@@ -3183,6 +3826,7 @@ function bindEvents() {
   document.getElementById('btn-close-focus')?.addEventListener('click', () => {
     stopFocusInterval();
     document.getElementById('focus-timer-modal')?.classList.add('hidden');
+    syncOverlayState(false);
   });
   document.getElementById('btn-focus-toggle')?.addEventListener('click', () => toggleFocusTimerRunning());
   document.querySelectorAll('[data-focus-min]').forEach((btn) => {
@@ -3199,12 +3843,14 @@ function bindEvents() {
     stopFocusInterval();
     const id = focusTimer.itemId;
     document.getElementById('focus-timer-modal')?.classList.add('hidden');
+    syncOverlayState(false);
     if (id) openItemDetail(id, 'complete');
   });
 
   // Diptych Preview Modal Controls
   document.getElementById('btn-close-preview')?.addEventListener('click', () => {
     document.getElementById('diptych-preview-modal')?.classList.add('hidden');
+    syncOverlayState(false);
   });
   document.querySelectorAll('[data-print-ratio]').forEach((btn) => {
     btn.addEventListener('click', async () => {
@@ -3221,6 +3867,16 @@ function bindEvents() {
     previewState.hideTitle = e.target.checked;
     await renderDiptychCanvas();
   });
+  document.getElementById('btn-share-diptych')?.addEventListener('click', async () => {
+    const rendered = await renderDiptychCanvas();
+    if (!rendered) return;
+    try {
+      const ok = await shareCanvasAsPng(rendered.canvas, rendered.filename, '改天 · 前后对比纪念卡');
+      if (!ok) triggerCanvasDownload(rendered.canvas, rendered.filename, '高清前后对比图 (.PNG) 已保存。');
+    } catch (err) {
+      if (err?.name !== 'AbortError') showToast(`分享失败：${err.message}`, true);
+    }
+  });
   document.getElementById('btn-download-png')?.addEventListener('click', async () => {
     const rendered = await renderDiptychCanvas();
     if (rendered) triggerCanvasDownload(rendered.canvas, rendered.filename, '高清前后对比图 (.PNG) 已保存。');
@@ -3231,64 +3887,95 @@ function bindEvents() {
     try {
       const blob = await new Promise((res) => rendered.canvas.toBlob(res, 'image/png'));
       if (!blob || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
-        throw new Error('当前浏览器不支持直接复制图片，请点右侧保存到电脑。');
+        throw new Error('当前浏览器不支持直接复制图片，请点右侧保存图片。');
       }
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       showToast('已复制到剪贴板，可直接粘贴发送。');
     } catch (err) {
-      showToast(err.message || '复制失败，请点击保存到电脑。', true);
+      showToast(err.message || '复制失败，请点击保存图片。', true);
     }
   });
 
-  // Settings: Client-side Exports in Browser Static Mode + Optional Markdown Folder Export & JSON Backup Restore
+  // Settings: Request Persistent Browser Storage
+  document.getElementById('btn-request-persist')?.addEventListener('click', async () => {
+    if (!window.GaitianLocalStore?.defaultStore) return;
+    const granted = await window.GaitianLocalStore.defaultStore.requestPersistentStorage();
+    await renderStorageHealth();
+    showToast(
+      granted
+        ? '已开启浏览器持久存储保护！数据更不易被系统自动清理。'
+        : '当前浏览器未授予持久权限，建议添加到主屏幕并定期导出 .JSON 备份。'
+    );
+  });
+
+  // Settings: Client-side Exports in Browser Static Mode (NEVER falls back to /api/export/* on static hosts!)
   document.getElementById('link-export-backup')?.addEventListener('click', async (e) => {
-    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
-    e.preventDefault();
-    try {
-      const bundle = await window.GaitianLocalStore.defaultStore.exportBackup();
-      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
-      downloadTextFile(
-        JSON.stringify(bundle, null, 2),
-        `gaitian-backup-${today}.json`,
-        'application/json; charset=utf-8',
-        '无损备份 (.JSON) 已导出，可在手机或电脑随时还原。'
-      );
-    } catch (err) {
-      showToast(`导出备份失败：${err.message}`, true);
+    if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+      e.preventDefault();
+      if (!window.GaitianLocalStore?.defaultStore) {
+        showToast('本地存储引擎未加载，无法导出。请刷新页面重试。', true);
+        return;
+      }
+      try {
+        const bundle = await window.GaitianLocalStore.defaultStore.exportBackup();
+        const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+        downloadTextFile(
+          JSON.stringify(bundle, null, 2),
+          `gaitian-backup-${today}.json`,
+          'application/json; charset=utf-8',
+          '无损备份 (.JSON) 已生成并触发下载，可在手机或电脑随时还原。'
+        );
+        renderStorageHealth();
+      } catch (err) {
+        showToast(`导出备份失败：${err.message}`, true);
+      }
+      return;
     }
+    try { localStorage.setItem('gaitian_last_backup_at', new Date().toISOString()); } catch { /* ignore */ }
+    setTimeout(() => renderStorageHealth(), 400);
   });
 
   document.getElementById('link-export-capsule')?.addEventListener('click', async (e) => {
-    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
-    e.preventDefault();
-    try {
-      const html = await window.GaitianLocalStore.defaultStore.exportCapsuleHtml();
-      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
-      downloadTextFile(
-        html,
-        `gaitian-capsule-${today}.html`,
-        'text/html; charset=utf-8',
-        '离线回忆网页 (.HTML) 已导出，断网也能随时打开翻看。'
-      );
-    } catch (err) {
-      showToast(`导出离线网页失败：${err.message}`, true);
+    if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+      e.preventDefault();
+      if (!window.GaitianLocalStore?.defaultStore) {
+        showToast('本地存储引擎未加载，无法导出。请刷新页面重试。', true);
+        return;
+      }
+      try {
+        const html = await window.GaitianLocalStore.defaultStore.exportCapsuleHtml();
+        const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+        downloadTextFile(
+          html,
+          `gaitian-capsule-${today}.html`,
+          'text/html; charset=utf-8',
+          '离线回忆网页 (.HTML) 已生成并触发下载，断网也能随时打开翻看。'
+        );
+      } catch (err) {
+        showToast(`导出离线网页失败：${err.message}`, true);
+      }
     }
   });
 
   document.getElementById('link-export-ledger-md')?.addEventListener('click', async (e) => {
-    if (storageMode !== 'browser' || !window.GaitianLocalStore?.defaultStore) return;
-    e.preventDefault();
-    try {
-      const md = await window.GaitianLocalStore.defaultStore.exportSingleMarkdown();
-      const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
-      downloadTextFile(
-        md,
-        `gaitian-ledger-${today}.md`,
-        'text/markdown; charset=utf-8',
-        'Markdown 文件 (.MD) 已导出。'
-      );
-    } catch (err) {
-      showToast(`导出 Markdown 失败：${err.message}`, true);
+    if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+      e.preventDefault();
+      if (!window.GaitianLocalStore?.defaultStore) {
+        showToast('本地存储引擎未加载，无法导出。请刷新页面重试。', true);
+        return;
+      }
+      try {
+        const md = await window.GaitianLocalStore.defaultStore.exportSingleMarkdown();
+        const today = appState?.serverToday || new Date().toISOString().slice(0, 10);
+        downloadTextFile(
+          md,
+          `gaitian-ledger-${today}.md`,
+          'text/markdown; charset=utf-8',
+          'Markdown 文件 (.MD) 已导出。'
+        );
+      } catch (err) {
+        showToast(`导出 Markdown 失败：${err.message}`, true);
+      }
     }
   });
 
@@ -3307,13 +3994,55 @@ function bindEvents() {
   const restoreBox = document.getElementById('restore-confirm-box');
   document.getElementById('input-restore-backup')?.addEventListener('change', async (e) => {
     const file = e.target.files?.[0];
+    // Immediately invalidate any previous preview UI & context before async read starts!
+    const seq = ++restorePreviewSeq;
+    pendingRestoreContext = null;
+    restoreBox?.classList.add('hidden');
+    if (restoreBox) restoreBox.innerHTML = '';
     if (!file) return;
     try {
       const bundle = JSON.parse(await file.text());
-      pendingRestoreBundle = bundle;
-      const itemCnt = Array.isArray(bundle.items) ? bundle.items.length : 0;
+      if (seq !== restorePreviewSeq) return;
+      let summaryLine = '';
+      let warnLine = '';
+      let nextCtx = null;
+
+      if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+        if (!window.GaitianLocalStore?.defaultStore) {
+          throw new Error('浏览器本地存储引擎未加载，请刷新页面重试。');
+        }
+        const diff = await window.GaitianLocalStore.defaultStore.previewBackupImport(bundle);
+        if (seq !== restorePreviewSeq) return;
+        nextCtx = Object.freeze({ bundle, expectedRev: diff.expectedRev, expectedStateHash: null });
+        summaryLine = `校验通过（${diff.incomingCount} 条记录 · ${diff.mediaCount} 张照片 / ${formatBytesHuman(diff.totalMediaBytes)}）：将新增 <strong>${diff.addedCount}</strong> 条，保留/更新 <strong>${diff.updatedCount}</strong> 条，移除当前未在备份中的 <strong>${diff.removedCount}</strong> 条。`;
+        if (diff.removedPersonalCount > 0) {
+          warnLine = `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：本次恢复会覆盖移除当前设备上的 ${diff.removedPersonalCount} 条个人记录，建议先导出一份当前备份。</div>`;
+        }
+      } else {
+        const resp = await fetch('/api/state');
+        if (!resp.ok) throw new Error(`读取本地账本状态失败（HTTP ${resp.status}）`);
+        const expectedStateHash = resp.headers.get('X-Ledger-State-Hash');
+        const latestState = await resp.json();
+        if (seq !== restorePreviewSeq) return;
+        if (!expectedStateHash) throw new Error('未能获取本地账本版本校验值，请刷新后重试。');
+        nextCtx = Object.freeze({ bundle, expectedRev: null, expectedStateHash });
+        const incoming = Array.isArray(bundle.items) ? bundle.items : [];
+        const curIds = new Set((latestState.items || []).map((i) => i.id));
+        const inIds = new Set(incoming.map((i) => i.id));
+        const added = incoming.filter((i) => !curIds.has(i.id)).length;
+        const kept = incoming.length - added;
+        const removed = (latestState.items || []).filter((i) => !inIds.has(i.id)).length;
+        const removedPersonal = (latestState.items || []).filter((i) => !i.isSample && !inIds.has(i.id)).length;
+        summaryLine = `即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 ${incoming.length} 条记录（新增 ${added} 条、更新 ${kept} 条、移除当前 ${removed} 条）。`;
+        if (removedPersonal > 0) {
+          warnLine = `<div style="margin-top:0.35rem;font-weight:600;">⚠ 注意：未在备份中的 ${removedPersonal} 条个人记录将被移除（已锁定字据除外）。</div>`;
+        }
+      }
+
+      if (seq !== restorePreviewSeq) return;
+      pendingRestoreContext = nextCtx;
       restoreBox.innerHTML = `
-        <div style="margin-bottom:0.55rem;">即将从 <strong>${escapeHtml(file.name)}</strong> 恢复 <strong>${itemCnt}</strong> 条记录。确认恢复吗？</div>
+        <div style="margin-bottom:0.55rem;">${summaryLine}${warnLine}</div>
         <div style="display:flex;gap:0.55rem;flex-wrap:wrap;">
           <button type="button" id="btn-confirm-restore" class="btn btn-cinnabar">确认恢复</button>
           <button type="button" id="btn-cancel-restore" class="btn btn-quiet">取消</button>
@@ -3321,8 +4050,10 @@ function bindEvents() {
       `;
       restoreBox.classList.remove('hidden');
     } catch (err) {
-      pendingRestoreBundle = null;
-      showToast(`读取备份文件失败：${err.message}`, true);
+      if (seq !== restorePreviewSeq) return;
+      pendingRestoreContext = null;
+      restoreBox?.classList.add('hidden');
+      showToast(`备份校验未通过：${err.message}`, true);
     } finally {
       e.target.value = '';
     }
@@ -3330,20 +4061,44 @@ function bindEvents() {
 
   restoreBox?.addEventListener('click', async (e) => {
     if (e.target.closest('#btn-cancel-restore')) {
-      pendingRestoreBundle = null;
+      restorePreviewSeq++;
+      pendingRestoreContext = null;
       restoreBox.classList.add('hidden');
       return;
     }
-    if (e.target.closest('#btn-confirm-restore') && pendingRestoreBundle) {
+    const confirmBtn = e.target.closest('#btn-confirm-restore');
+    const ctxSnapshot = pendingRestoreContext;
+    if (confirmBtn && ctxSnapshot) {
+      const isBrowser = storageMode === 'browser' || shouldUseBrowserStoreFirst();
+      if (isBrowser && typeof ctxSnapshot.expectedRev !== 'number') {
+        showToast('缺少预览版本信息，请重新选择备份文件。', true);
+        return;
+      }
+      if (!isBrowser && !ctxSnapshot.expectedStateHash) {
+        showToast('缺少本地状态版本信息，请重新选择备份文件。', true);
+        return;
+      }
+      confirmBtn.disabled = true;
       try {
-        const nextState = await apiRequest('/api/import/backup', { method: 'POST', body: pendingRestoreBundle });
-        pendingRestoreBundle = null;
+        const nextState = await apiRequest('/api/import/backup', {
+          method: 'POST',
+          body: ctxSnapshot.bundle,
+          ...(isBrowser
+            ? { expectedRev: ctxSnapshot.expectedRev }
+            : { headers: { 'X-Expected-State-Hash': ctxSnapshot.expectedStateHash } }),
+        });
+        pendingRestoreContext = null;
         restoreBox.classList.add('hidden');
         closeItemDetail();
         applyState(nextState);
         navigateTo('pending');
         showToast('备份已无损恢复。');
       } catch (err) {
+        confirmBtn.disabled = false;
+        if (err?.code === 'WRITE_CONFLICT' || err?.status === 409) {
+          pendingRestoreContext = null;
+          restoreBox.classList.add('hidden');
+        }
         showToast(`恢复备份失败：${err.message}`, true);
       }
     }
@@ -3351,29 +4106,12 @@ function bindEvents() {
 }
 
 // ----------------------------------------------------------------------------
-// Boot
+// Boot (Strict Environment Mode Lock — NEVER leaks static host writes to /api/*!)
 // ----------------------------------------------------------------------------
 
-async function boot() {
-  loadSavedPreferences();
-  bindEvents();
-  if (typeof window !== 'undefined' && window.location?.hash) {
-    const initRoute = window.location.hash.replace(/^#/, '');
-    if (VALID_ROUTES.includes(initRoute)) navigateTo(initRoute, { updateHash: false });
-  }
-  const hasBrowserStore = typeof window !== 'undefined' && Boolean(window.GaitianLocalStore?.defaultStore);
-  if (hasBrowserStore && shouldUseBrowserStoreFirst()) {
-    storageMode = 'browser';
-    applyStorageModeUi();
-    try {
-      const initial = await apiRequest('/api/state');
-      applyState(initial);
-    } catch (err) {
-      showToast(`初始化本地浏览器存储失败：${err.message}`, true);
-    }
-    if (window.location?.protocol === 'https:' && typeof navigator !== 'undefined' && navigator.serviceWorker) {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
-    }
+async function connectServerState() {
+  if (storageMode === 'browser' || shouldUseBrowserStoreFirst()) {
+    window.location?.reload?.();
     return;
   }
   try {
@@ -3382,15 +4120,47 @@ async function boot() {
     applyStorageModeUi();
     applyState(initial);
   } catch (err) {
-    if (hasBrowserStore) {
-      storageMode = 'browser';
-      applyStorageModeUi();
-      const fallback = await window.GaitianLocalStore.defaultStore.getState();
-      applyState(fallback);
-    } else {
-      showToast(`连接本地服务失败：${err.message}`, true);
-    }
+    const banner = document.getElementById('server-offline-banner');
+    const txt = document.getElementById('server-offline-text');
+    if (txt) txt.textContent = `无法连接本机桌面服务（${err.message}）。为保护数据不混用，请启动本地服务后点右侧重试。`;
+    banner?.classList.remove('hidden');
+    showToast(`连接本地服务失败：${err.message}`, true);
   }
+}
+
+async function boot() {
+  loadSavedPreferences();
+  bindEvents();
+  if (typeof window !== 'undefined' && window.location?.hash) {
+    const initRoute = window.location.hash.replace(/^#/, '');
+    if (VALID_ROUTES.includes(initRoute)) navigateTo(initRoute, { updateHash: false });
+  }
+  if (shouldUseBrowserStoreFirst()) {
+    storageMode = 'browser';
+    applyStorageModeUi();
+    const hasBrowserStore = typeof window !== 'undefined' && Boolean(window.GaitianLocalStore?.defaultStore);
+    if (!hasBrowserStore) {
+      const banner = document.getElementById('server-offline-banner');
+      const txt = document.getElementById('server-offline-text');
+      if (txt) txt.textContent = '浏览器本地存储脚本未能加载，已锁定写入以保护隐私，请刷新页面重试。';
+      banner?.classList.remove('hidden');
+      showToast('本地存储引擎未加载，请刷新页面重试。', true);
+      return;
+    }
+    try {
+      const initial = await apiRequest('/api/state');
+      applyState(initial);
+      window.GaitianLocalStore.defaultStore.requestPersistentStorage?.().then(() => renderStorageHealth()).catch(() => {});
+    } catch (err) {
+      showToast(`读取本地浏览器存储失败：${err.message}`, true);
+    }
+    if (window.location?.protocol === 'https:' && typeof navigator !== 'undefined' && navigator.serviceWorker) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    return;
+  }
+  storageMode = 'server';
+  await connectServerState();
 }
 
 boot();

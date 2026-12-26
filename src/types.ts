@@ -129,6 +129,7 @@ export interface UpdateDraftInput {
 }
 
 export interface SparkItemInput {
+  intent?: 'plan' | 'complete';
   firstStepAction?: string;
   presentNote?: string | null;
   presentDate?: string;

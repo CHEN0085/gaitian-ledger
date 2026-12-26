@@ -2,21 +2,24 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>我的《后来》 · 余生纪念册</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#f6f2ea" />
+  <title>改天 · 私人纪念册</title>
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
   <style>
     :root {
-      --ink: #121c2d;
-      --muted: #526075;
-      --quiet: #718096;
-      --prussian: #0f1828;
-      --brass: #9a742b;
+      --paper-bg: #f6f2ea;
+      --card-bg: #fffdf9;
+      --subtle-bg: #f1ece2;
+      --line: #e2d9cb;
+      --ink: #231f1b;
+      --ink-mid: #4d453d;
+      --stone: #7b7166;
       --cinnabar: #b4322a;
-      --line: #d4dce6;
-      --paper: #f9fafc;
-      --bg: #eef1f5;
+      --pine: #1f6349;
+      --brass: #9b7432;
       --serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", Georgia, serif;
-      --sans: "Inter", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+      --sans: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", system-ui, sans-serif;
       --mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
     }
 
@@ -24,10 +27,10 @@
 
     body {
       margin: 0;
-      background: var(--bg);
+      background: var(--paper-bg);
       color: var(--ink);
       font-family: var(--serif);
-      line-height: 1.8;
+      line-height: 1.82;
       -webkit-font-smoothing: antialiased;
     }
 
@@ -35,96 +38,110 @@
       position: sticky;
       top: 0;
       z-index: 20;
-      background: var(--prussian);
-      color: #eef2f7;
-      border-bottom: 3px solid var(--brass);
-      padding: 0.85rem 1.5rem;
+      background: var(--card-bg);
+      color: var(--ink);
+      border-bottom: 1px solid var(--line);
+      padding: 0.78rem 1.25rem;
       display: flex;
       flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 0.85rem;
+      gap: 0.75rem;
       font-family: var(--sans);
+      box-shadow: 0 4px 14px rgba(45, 34, 20, 0.05);
     }
 
     .toolbar-left {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
-      gap: 1rem;
+      gap: 0.9rem;
       font-size: 0.9rem;
+    }
+
+    .toolbar-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.45rem;
+      font-family: var(--serif);
+      font-weight: 700;
+      font-size: 1rem;
     }
 
     .toolbar-actions {
       display: flex;
       flex-wrap: wrap;
       align-items: center;
-      gap: 0.65rem;
+      gap: 0.55rem;
     }
 
     .tbtn {
       display: inline-flex;
       align-items: center;
-      gap: 0.35rem;
-      padding: 0.45rem 0.95rem;
-      border-radius: 2px;
-      font-size: 0.86rem;
+      justify-content: center;
+      min-height: 38px;
+      padding: 0.42rem 0.95rem;
+      border-radius: 9px;
+      font-size: 0.85rem;
       font-weight: 600;
       text-decoration: none;
       cursor: pointer;
-      border: 1px solid #354766;
-      background: #1a2842;
-      color: #eef2f7;
+      border: 1px solid var(--line);
+      background: var(--subtle-bg);
+      color: var(--ink);
     }
 
-    .tbtn-brass {
-      background: var(--brass);
-      border-color: var(--brass);
-      color: #ffffff;
+    .tbtn-primary {
+      background: var(--ink);
+      border-color: var(--ink);
+      color: #fffdf9;
     }
 
-    .tbtn:hover { opacity: 0.92; }
+    .tbtn:hover { opacity: 0.9; }
 
     .book-wrapper {
       max-width: 820px;
-      margin: 2rem auto 4rem;
-      padding: 0 1.25rem;
+      margin: 1.8rem auto 4rem;
+      padding: 0 1.1rem;
     }
 
     .book-page {
-      background: #ffffff;
+      background: var(--card-bg);
       border: 1px solid var(--line);
-      padding: 3.2rem 3.4rem;
-      margin-bottom: 2rem;
-      box-shadow: 0 8px 24px rgba(15, 24, 40, 0.06);
+      border-radius: 14px;
+      padding: 2.9rem 3.1rem;
+      margin-bottom: 1.75rem;
+      box-shadow: 0 10px 30px rgba(45, 34, 20, 0.05);
     }
 
-    /* 封面页 */
+    /* Cover */
     .cover-page {
-      min-height: 820px;
+      min-height: 760px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
-      border-top: 8px solid var(--prussian);
+      border-top: 6px solid var(--ink);
     }
 
     .cover-kicker {
       font-family: var(--mono);
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--brass);
       letter-spacing: 0.14em;
     }
 
     .cover-title {
-      font-size: 2.8rem;
-      margin: 1.5rem 0 0.8rem;
-      line-height: 1.25;
-      color: var(--prussian);
+      font-size: clamp(2.1rem, 5vw, 2.9rem);
+      margin: 1.4rem 0 0.75rem;
+      line-height: 1.24;
+      color: var(--ink);
     }
 
     .cover-sub {
-      font-size: 1.1rem;
-      color: var(--muted);
+      font-size: 1.04rem;
+      color: var(--ink-mid);
       max-width: 34em;
+      margin: 0;
     }
 
     .cover-stats {
@@ -139,34 +156,47 @@
 
     .cover-stat-num {
       font-family: var(--mono);
-      font-size: 1.55rem;
+      font-size: 1.6rem;
       font-weight: 700;
-      color: var(--prussian);
       display: block;
+      line-height: 1.2;
     }
+
+    .cover-stat-num.is-done { color: var(--pine); }
+    .cover-stat-num.is-active { color: var(--brass); }
+    .cover-stat-num.is-released { color: var(--stone); }
 
     .cover-stat-label {
       font-size: 0.82rem;
-      color: var(--quiet);
+      color: var(--stone);
     }
 
     .cover-colophon {
       font-family: var(--mono);
-      font-size: 0.8rem;
-      color: var(--quiet);
+      font-size: 0.78rem;
+      color: var(--stone);
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 0.5rem;
     }
 
-    /* 目录与名额页 */
+    /* TOC */
     .chapter-heading {
-      font-size: 1.45rem;
-      color: var(--prussian);
-      border-bottom: 2px solid var(--prussian);
+      font-size: 1.38rem;
+      color: var(--ink);
+      border-bottom: 2px solid var(--ink);
       padding-bottom: 0.45rem;
-      margin: 0 0 1.2rem;
+      margin: 0 0 1rem;
+    }
+
+    .toc-group-title {
+      font-family: var(--sans);
+      font-size: 0.78rem;
+      font-weight: 700;
+      color: var(--stone);
+      letter-spacing: 0.05em;
+      margin: 1.25rem 0 0.35rem;
     }
 
     .toc-list {
@@ -180,103 +210,122 @@
       justify-content: space-between;
       align-items: baseline;
       gap: 1rem;
-      padding: 0.55rem 0;
+      padding: 0.52rem 0;
       border-bottom: 1px dashed var(--line);
-      font-size: 0.96rem;
+      font-size: 0.95rem;
     }
 
     .toc-meta {
       font-family: var(--mono);
-      font-size: 0.8rem;
-      color: var(--quiet);
+      font-size: 0.78rem;
+      color: var(--stone);
       white-space: nowrap;
     }
 
-    /* 单篇故事页 */
+    /* Story Entry */
     .story-meta {
       font-family: var(--sans);
       font-size: 0.82rem;
-      color: var(--brass);
+      color: var(--stone);
       display: flex;
       justify-content: space-between;
       flex-wrap: wrap;
       gap: 0.5rem;
-      margin-bottom: 0.65rem;
+      margin-bottom: 0.55rem;
     }
 
+    .story-stage-pill {
+      display: inline-block;
+      padding: 0.14rem 0.55rem;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 0.76rem;
+    }
+
+    .story-stage-pill.is-completed { background: #e7f3ee; color: var(--pine); }
+    .story-stage-pill.is-in_progress { background: #f4ecdc; color: var(--brass); }
+    .story-stage-pill.is-pending { background: #faecea; color: var(--cinnabar); }
+    .story-stage-pill.is-released { background: var(--subtle-bg); color: var(--stone); }
+
     .story-title {
-      font-size: 1.6rem;
-      margin: 0 0 1rem;
-      line-height: 1.35;
-      color: var(--prussian);
+      font-size: 1.52rem;
+      margin: 0 0 0.9rem;
+      line-height: 1.36;
+      color: var(--ink);
     }
 
     .story-quote {
       border-left: 3px solid var(--brass);
-      margin: 0 0 1.4rem;
-      padding: 0.65rem 1.1rem;
-      background: var(--paper);
-      color: var(--muted);
+      margin: 0 0 1.25rem;
+      padding: 0.65rem 1rem;
+      background: var(--subtle-bg);
+      color: var(--ink-mid);
+      border-radius: 0 8px 8px 0;
     }
 
     .photo-pair {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 1rem;
-      margin: 1.25rem 0;
+      gap: 0.95rem;
+      margin: 1.2rem 0;
     }
 
     .photo-pair.single {
       grid-template-columns: 1fr;
-      max-width: 480px;
+      max-width: 500px;
     }
 
     .photo-card {
       margin: 0;
       border: 1px solid var(--line);
-      background: #f5f7fa;
-      padding: 0.55rem;
+      border-radius: 9px;
+      background: var(--subtle-bg);
+      padding: 0.5rem;
       break-inside: avoid;
     }
 
     .photo-card img {
       display: block;
       width: 100%;
-      max-height: 260px;
-      object-fit: cover;
+      max-height: 300px;
+      object-fit: contain;
+      border-radius: 6px;
+      background: #ece5d8;
     }
 
     .photo-card figcaption {
       font-family: var(--sans);
-      font-size: 0.78rem;
-      color: var(--muted);
-      margin-top: 0.4rem;
+      font-size: 0.77rem;
+      color: var(--stone);
+      margin-top: 0.42rem;
     }
 
     .kv-list {
-      margin: 1.1rem 0;
+      margin: 1rem 0;
       border-top: 1px solid var(--line);
     }
 
     .kv-row {
-      padding: 0.55rem 0;
+      padding: 0.58rem 0;
       border-bottom: 1px solid var(--line);
-      font-size: 0.94rem;
+      font-size: 0.95rem;
       break-inside: avoid;
     }
 
     .kv-row strong {
       font-family: var(--sans);
-      font-size: 0.82rem;
-      color: var(--quiet);
-      display: inline-block;
-      min-width: 8.5em;
+      font-size: 0.8rem;
+      color: var(--stone);
+      display: block;
+      margin-bottom: 0.14rem;
     }
 
+    .kv-row.is-done-note span { color: var(--pine); }
+
     .timeline-block {
-      margin-top: 1.25rem;
+      margin-top: 1.15rem;
       padding-left: 1rem;
-      border-left: 2px solid var(--line);
+      border-left: 2px solid var(--brass);
     }
 
     .timeline-node {
@@ -286,34 +335,25 @@
 
     .timeline-date {
       font-family: var(--mono);
-      font-size: 0.8rem;
+      font-size: 0.78rem;
       color: var(--brass);
       font-weight: 700;
     }
 
     .timeline-img {
       display: block;
-      max-width: 320px;
-      max-height: 200px;
-      object-fit: cover;
+      max-width: 100%;
+      max-height: 240px;
+      object-fit: contain;
       margin-top: 0.4rem;
       border: 1px solid var(--line);
-    }
-
-    .seal-footnote {
-      margin-top: 1.35rem;
-      padding: 0.65rem 0.85rem;
-      background: rgba(180, 50, 42, 0.06);
-      border: 1px solid rgba(180, 50, 42, 0.25);
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      color: var(--cinnabar);
-      word-break: break-all;
-      break-inside: avoid;
+      border-radius: 6px;
+      background: var(--subtle-bg);
     }
 
     @media (max-width: 640px) {
-      .book-page { padding: 1.6rem 1.3rem; }
+      .book-page { padding: 1.55rem 1.25rem; border-radius: 12px; }
+      .cover-page { min-height: 520px; }
       .photo-pair { grid-template-columns: 1fr; }
       .cover-stats { grid-template-columns: 1fr; }
     }
@@ -325,6 +365,7 @@
       }
       body {
         background: #ffffff;
+        color: #111111;
       }
       .print-toolbar {
         display: none !important;
@@ -335,7 +376,9 @@
         padding: 0;
       }
       .book-page {
+        background: #ffffff;
         border: none;
+        border-radius: 0;
         box-shadow: none;
         padding: 0;
         margin: 0;
@@ -348,8 +391,11 @@
       }
       .cover-page {
         min-height: 245mm;
-        border-top: 6px solid var(--prussian);
+        border-top: 5px solid #111111;
         padding-top: 12mm;
+      }
+      .story-quote, .photo-card {
+        background: #fafafa;
       }
     }
   </style>
@@ -357,58 +403,103 @@
 <body>
   <div class="print-toolbar">
     <div class="toolbar-left">
-      <strong>我的《后来》 · 书籍级印刷预览</strong>
-      <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.82rem;cursor:pointer;">
-        <input id="chk-hide-samples" type="checkbox" />
-        <span>隐藏示例条目</span>
+      <span class="toolbar-brand">改天 · 私人纪念册</span>
+      <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.83rem;cursor:pointer;">
+        <input id="chk-hide-samples" type="checkbox" checked />
+        <span>只印我自己的记录</span>
       </label>
     </div>
     <div class="toolbar-actions">
-      <a href="./" class="tbtn">返回账本</a>
-      <button type="button" id="btn-print-pdf" class="tbtn tbtn-brass">打印 / 保存为实体书 PDF (Ctrl+P)</button>
+      <a href="./" class="tbtn">返回清账本</a>
+      <button type="button" id="btn-print-pdf" class="tbtn tbtn-primary">打印 / 保存为 PDF</button>
     </div>
   </div>
 
   <main id="book-root" class="book-wrapper">
-    <div class="book-page">正在排版纪念册……</div>
+    <div class="book-page">正在为你排版纪念册……</div>
   </main>
 
   <script src="./local-store.js"></script>
   <script type="module">
-    const STATUS = {
-      drifting: '一直拖着',
-      sparked: '已迈出第一步',
-      slotted: '已立字据 · 占名额',
-      released: '已正式放下',
-    };
     const CATEGORY = {
-      kinship: '家人与亲情',
-      opus: '想做成的作品/大事',
-      self: '个人心愿与爱好',
-      bond: '朋友与远方',
-    };
-    const OUTCOME = {
-      fulfilled: '按约做到了',
-      pivoted: '方向有变，清醒调整',
-      honest_miss: '没做到，如实记录原因',
-    };
-    const EMOTION = {
-      perfectionism: '怕做出来不够好',
-      overwhelm: '太大，不知从哪下手',
-      awkwardness: '怕打扰对方或开口尴尬',
-      waiting_perfect_time: '总想等大块空闲再开始',
-      low_energy: '单纯太累，提不起劲',
+      kinship: '家人与父母',
+      bond: '老友与联系',
+      opus: '想做成的事',
+      self: '身体与生活爱好',
     };
 
-    function humanStatus(item) {
-      if (item.status === 'released') return '已撕掉放下';
+    const STAGE_META = {
+      completed: { label: '已做到', groupTitle: '已做到 · 跨越时间的兑现' },
+      in_progress: { label: '进行中 · 已定计划', groupTitle: '进行中 · 已经定下具体计划' },
+      pending: { label: '一直拖着', groupTitle: '仍在心里的「改天」' },
+      released: { label: '已撕掉放下', groupTitle: '已撕掉 · 与过去坦然告别' },
+    };
+
+    function getStage(item) {
+      if (item.status === 'released') return 'released';
       if (item.presentNote || item.presentMediaUrl || (Array.isArray(item.milestones) && item.milestones.length > 0)) {
-        return '已做到';
+        return 'completed';
       }
       if (item.status === 'sparked' || item.status === 'slotted' || item.firstStepAction) {
-        return '进行中 · 已定计划';
+        return 'in_progress';
       }
-      return STATUS[item.status] || '一直拖着';
+      return 'pending';
+    }
+
+    function softenSample(item) {
+      if (item.isSample && String(item.title || '').includes('waste')) {
+        return {
+          ...item,
+          title: '把那个一直想做的个人小作品做出第一版',
+          originQuote: '总说等资料看全、等放假有整块时间再开始，一晃两年过去了，第一版还没动笔。',
+        };
+      }
+      return item;
+    }
+
+    function utcMs(ymd) {
+      const [y, m, d] = String(ymd).split('-').map(Number);
+      const dt = new Date(0);
+      dt.setUTCFullYear(y, m - 1, d);
+      return dt.getTime();
+    }
+
+    function formatLocalDateFromIso(isoStr) {
+      if (!isoStr || typeof isoStr !== 'string') return null;
+      const dt = new Date(isoStr);
+      if (Number.isNaN(dt.getTime())) return null;
+      return [
+        String(dt.getFullYear()).padStart(4, '0'),
+        String(dt.getMonth() + 1).padStart(2, '0'),
+        String(dt.getDate()).padStart(2, '0'),
+      ].join('-');
+    }
+
+    function computeFrozenWait(item, todayStr) {
+      const stage = getStage(item);
+      let endDate = todayStr;
+      if (stage === 'completed') {
+        if (item.presentDate && /^\d{4}-\d{2}-\d{2}$/.test(item.presentDate)) {
+          endDate = item.presentDate;
+        } else if (Array.isArray(item.milestones) && item.milestones.length > 0) {
+          const sortedDates = item.milestones
+            .map((m) => m?.date)
+            .filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+            .sort();
+          if (sortedDates.length > 0) endDate = sortedDates[0];
+        }
+      } else if (stage === 'released' && item.releasedAt) {
+        endDate = formatLocalDateFromIso(item.releasedAt) || todayStr;
+      }
+      const raw = String(item.originDate || '');
+      const prec = raw.length === 4 ? 'year' : raw.length === 7 ? 'month' : 'day';
+      let norm = raw + (prec === 'year' ? '-07-01' : prec === 'month' ? '-15' : '');
+      if (prec !== 'day' && endDate.startsWith(raw) && norm > endDate) norm = endDate;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(norm) || !/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+        return { days: item.elapsedDays || 0, isApprox: Boolean(item.isApproximateElapsed) };
+      }
+      const days = Math.max(0, Math.round((utcMs(endDate) - utcMs(norm)) / 86400000));
+      return { days, isApprox: prec !== 'day', endDate };
     }
 
     function esc(v) {
@@ -424,110 +515,137 @@
     function renderBook() {
       const root = document.getElementById('book-root');
       if (!fullState) return;
-      const hideSamples = document.getElementById('chk-hide-samples').checked;
-      const items = hideSamples ? fullState.items.filter((i) => !i.isSample) : fullState.items;
-      const rules = hideSamples ? fullState.rules.filter((r) => !r.isSample) : fullState.rules;
-      const q = fullState.computation;
-      const occupiedSlots = items.filter((i) => i.status === 'slotted').length;
-      const freeSlots = Math.max(0, q.totalOpusSlots - occupiedSlots);
+      const chk = document.getElementById('chk-hide-samples');
+      const personalItems = fullState.items.filter((i) => !i.isSample);
+      const hideSamples = Boolean(chk.checked);
+      const items = (hideSamples ? personalItems : fullState.items).map(softenSample);
 
-      const actedCount = items.filter((i) => i.status === 'sparked' || i.status === 'slotted').length;
-      const sealedCount = items.filter((i) => Boolean(i.sealHash)).length;
+      const completed = items.filter((i) => getStage(i) === 'completed');
+      const inProgress = items.filter((i) => getStage(i) === 'in_progress');
+      const pending = items.filter((i) => getStage(i) === 'pending');
+      const released = items.filter((i) => getStage(i) === 'released');
+      const ordered = [...completed, ...inProgress, ...pending, ...released];
+
+      const completedSpanTotal = completed.reduce((sum, it) => sum + computeFrozenWait(it, fullState.serverToday).days, 0);
 
       const pages = [];
 
-      // 封面页
+      // Cover page
       pages.push(`
         <section class="book-page cover-page">
           <div>
-            <div class="cover-kicker">REMAINDER // 剩下的额度 · 私人典藏版</div>
-            <h1 class="cover-title">我的《后来》</h1>
+            <div class="cover-kicker">改天 · 私人纪念册</div>
+            <h1 class="cover-title">那些终于不再<br/>推到「改天」的日子</h1>
             <p class="cover-sub">
-              记录那些曾经被推到“改天”的旧愿、终于迈出第一步的瞬间、立下不可改口字据的大事，以及与不再适合的过去庄重告别的时刻。
+              收录那些曾被一再顺延的心愿、真正迈出脚步后的真实回响，以及那些不再适合当下、终于坦然放下的旧念头。
             </p>
           </div>
 
           <div class="cover-stats">
             <div>
-              <span class="cover-stat-num">${q.totalOpusSlots}</span>
-              <span class="cover-stat-label">未来 ${fullState.profile.horizonYears} 年有限大事名额</span>
+              <span class="cover-stat-num is-done">${completed.length}</span>
+              <span class="cover-stat-label">已亲手做到${completedSpanTotal > 0 ? ` · 累计跨越 ${completedSpanTotal.toLocaleString('zh-CN')} 天` : ''}</span>
             </div>
             <div>
-              <span class="cover-stat-num">${items.length}</span>
-              <span class="cover-stat-label">收录往事与行动档案（${actedCount} 件已动身）</span>
+              <span class="cover-stat-num is-active">${inProgress.length + pending.length}</span>
+              <span class="cover-stat-label">待结清（${inProgress.length} 件进行中）</span>
             </div>
             <div>
-              <span class="cover-stat-num">${sealedCount}</span>
-              <span class="cover-stat-label">SHA-256 锁定字据</span>
+              <span class="cover-stat-num is-released">${released.length}</span>
+              <span class="cover-stat-label">已坦然撕掉放下</span>
             </div>
           </div>
 
           <div class="cover-colophon">
             <span>印制日期：${esc(fullState.serverToday)}</span>
-            <span>数据主权：本地零云端 · 五十年可读归档</span>
+            <span>${hideSamples ? '仅收录个人记录' : '含示范预览记录'} · 100% 本地私密保存</span>
           </div>
         </section>
       `);
 
-      // 目录页
-      const tocRows = items.length
-        ? items
-            .map(
-              (item, idx) => `
-              <li class="toc-item">
-                <span>${String(idx + 1).padStart(2, '0')}. ${esc(item.title)}</span>
-                <span class="toc-meta">${esc(humanStatus(item))} · ${esc(item.originDate)}</span>
-              </li>`
-            )
+      // Table of Contents grouped by truthful stage
+      const groups = [
+        ['completed', completed],
+        ['in_progress', inProgress],
+        ['pending', pending],
+        ['released', released],
+      ].filter(([, list]) => list.length > 0);
+
+      let runningIndex = 0;
+      const tocSectionsHtml = groups.length
+        ? groups
+            .map(([stageKey, list]) => {
+              const rows = list
+                .map((item) => {
+                  runningIndex++;
+                  const span = computeFrozenWait(item, fullState.serverToday);
+                  const dateMeta =
+                    stageKey === 'completed'
+                      ? `${item.originDate} → ${span.endDate}`
+                      : `起于 ${item.originDate} · ${span.isApprox ? '约 ' : ''}${span.days} 天`;
+                  return `
+                    <li class="toc-item">
+                      <span>${String(runningIndex).padStart(2, '0')}. ${esc(item.title)}</span>
+                      <span class="toc-meta">${esc(dateMeta)}</span>
+                    </li>`;
+                })
+                .join('');
+              return `<div class="toc-group-title">${esc(STAGE_META[stageKey].groupTitle)}（${list.length}）</div><ul class="toc-list">${rows}</ul>`;
+            })
             .join('')
-        : '<li class="toc-item"><span>当前暂无收录档案</span></li>';
+        : '<p style="color:var(--stone);">你还没有记下自己的「改天」记录。可以取消勾选上方「只印我自己的记录」先预览示范排版，或返回清账本记下你的第一件事。</p>';
 
       pages.push(`
         <section class="book-page">
-          <h2 class="chapter-heading">目录与名额总览</h2>
-          <p style="font-size:0.94rem;color:var(--muted);margin-top:0;">
-            扣掉每日睡觉维持（${fullState.profile.sleepAndSurvivalHoursPerDay} 小时）、外部杂事（${fullState.profile.obligationHoursPerDay} 小时）与疲惫损耗（${fullState.profile.fragmentationTaxPercent}%），每天真正属于自己的深度时间约 ${q.sovereignHoursPerDay.toFixed(2)} 小时。未来 ${fullState.profile.horizonYears} 年共 ${q.totalOpusSlots} 个有限名额，当前已占 ${occupiedSlots} 个，余 ${freeSlots} 个。
-          </p>
-          <ul class="toc-list">${tocRows}</ul>
+          <h2 class="chapter-heading">目录</h2>
+          ${tocSectionsHtml}
         </section>
       `);
 
-      // 每条档案独立成章
-      items.forEach((item, idx) => {
+      // Individual story pages
+      ordered.forEach((item, idx) => {
+        const stage = getStage(item);
+        const span = computeFrozenWait(item, fullState.serverToday);
+        const spanDesc =
+          stage === 'completed'
+            ? `从 ${item.originDate} 到 ${span.endDate}，跨越 ${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`
+            : stage === 'released'
+              ? `起于 ${item.originDate}，挂念 ${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天后放下`
+              : `起于 ${item.originDate}，距今 ${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
+
         const photos = [];
         if (item.originMediaUrl) {
           photos.push(`
             <figure class="photo-card">
-              <img src="${esc(item.originMediaUrl)}" alt="当年影像" />
-              <figcaption>当年底片 · ${esc(item.originDate)}</figcaption>
+              <img src="${esc(item.originMediaUrl)}" alt="当年照片" />
+              <figcaption>当年留影 · ${esc(item.originDate)}</figcaption>
             </figure>
           `);
         }
         if (item.presentMediaUrl) {
           photos.push(`
             <figure class="photo-card">
-              <img src="${esc(item.presentMediaUrl)}" alt="现在回响" />
-              <figcaption>行动回响 · ${esc(item.presentDate || fullState.serverToday)}</figcaption>
+              <img src="${esc(item.presentMediaUrl)}" alt="做到那天照片" />
+              <figcaption>做到那天 · ${esc(item.presentDate || fullState.serverToday)}</figcaption>
             </figure>
           `);
         }
 
-        const kvPairs = [
-          ['当时卡住的情绪', item.emotionTag ? EMOTION[item.emotionTag] : null],
-          ['第一步行动', item.firstStepAction],
-          ['行动后的进展', item.presentNote ? `${item.presentDate ? '[' + item.presentDate + '] ' : ''}${item.presentNote}` : null],
-          ['明确放弃/暂停', item.killList],
-          ['心里害怕的事', item.fearTruth],
-          ['验收标准', item.falsifiableMilestone ? `${item.falsifiableMilestone}${item.reviewDueDate ? '（验收日 ' + item.reviewDueDate + '）' : ''}` : null],
-          ['立据把握度', item.confidencePercent != null ? `${item.confidencePercent}%` : null],
-          ['止损触发线', item.killCriteria],
-          ['放下理由', item.releaseNote],
-        ].filter(([, val]) => Boolean(val));
+        const kvRows = [];
+        if (item.firstStepAction) {
+          kvRows.push(`<div class="kv-row"><strong>${stage === 'completed' ? '当时定下的行动计划' : '当前已定计划'}</strong><span>${esc(item.firstStepAction)}</span></div>`);
+        }
+        if (item.presentNote) {
+          kvRows.push(`<div class="kv-row is-done-note"><strong>做到之后的真实感受${item.presentDate ? `（${esc(item.presentDate)}）` : ''}</strong><span>${esc(item.presentNote)}</span></div>`);
+        }
+        if (stage === 'released' && item.releaseNote) {
+          kvRows.push(`<div class="kv-row"><strong>告别的话</strong><span>${esc(item.releaseNote)}</span></div>`);
+        }
 
         const milestonesHtml =
           item.milestones && item.milestones.length > 0
             ? `
-              <h3 style="font-size:1.05rem;margin:1.3rem 0 0.6rem;color:var(--prussian);">阶段进展时间轴</h3>
+              <h3 style="font-size:1.02rem;margin:1.25rem 0 0.55rem;color:var(--ink);">后续回忆</h3>
               <div class="timeline-block">
                 ${[...item.milestones]
                   .sort((a, b) => a.date.localeCompare(b.date))
@@ -536,24 +654,7 @@
                     <div class="timeline-node">
                       <div class="timeline-date">${esc(m.date)}</div>
                       <div>${esc(m.note)}</div>
-                      ${m.mediaUrl ? `<img class="timeline-img" src="${esc(m.mediaUrl)}" alt="阶段进展影像" />` : ''}
-                    </div>`
-                  )
-                  .join('')}
-              </div>`
-            : '';
-
-        const verdictsHtml =
-          item.verdicts && item.verdicts.length > 0
-            ? `
-              <h3 style="font-size:1.05rem;margin:1.3rem 0 0.6rem;color:var(--prussian);">到期对照复盘记录</h3>
-              <div class="timeline-block">
-                ${item.verdicts
-                  .map(
-                    (v) => `
-                    <div class="timeline-node">
-                      <div class="timeline-date">${esc(v.createdAt.slice(0, 10))} · ${esc(OUTCOME[v.outcome] || v.outcome)}</div>
-                      <div>${esc(v.reflection)}</div>
+                      ${m.mediaUrl ? `<img class="timeline-img" src="${esc(m.mediaUrl)}" alt="后续照片" />` : ''}
                     </div>`
                   )
                   .join('')}
@@ -563,46 +664,20 @@
         pages.push(`
           <article class="book-page">
             <div class="story-meta">
-              <span>第 ${String(idx + 1).padStart(2, '0')} 篇 · ${esc(CATEGORY[item.category] || item.category)} · ${esc(humanStatus(item))}</span>
-              <span>距 ${esc(item.originDate)} 已过去 ${item.isApproximateElapsed ? '约 ' : ''}${item.elapsedDays.toLocaleString('zh-CN')} 天</span>
+              <span>
+                <span class="story-stage-pill is-${esc(stage)}">${esc(STAGE_META[stage].label)}</span>
+                &nbsp;· 第 ${String(idx + 1).padStart(2, '0')} 篇 · ${esc(CATEGORY[item.category] || '生活小事')}
+              </span>
+              <span>${esc(spanDesc)}</span>
             </div>
             <h2 class="story-title">${esc(item.title)}</h2>
-            <blockquote class="story-quote">${esc(item.originQuote)}</blockquote>
+            ${item.originQuote && item.originQuote !== item.title ? `<blockquote class="story-quote">「${esc(item.originQuote)}」</blockquote>` : ''}
             ${photos.length ? `<div class="photo-pair ${photos.length === 1 ? 'single' : ''}">${photos.join('')}</div>` : ''}
-            ${
-              kvPairs.length
-                ? `<div class="kv-list">${kvPairs
-                    .map(([k, v]) => `<div class="kv-row"><strong>${esc(k)}</strong><span>${esc(v)}</span></div>`)
-                    .join('')}</div>`
-                : ''
-            }
+            ${kvRows.length ? `<div class="kv-list">${kvRows.join('')}</div>` : ''}
             ${milestonesHtml}
-            ${verdictsHtml}
-            ${item.sealHash ? `<div class="seal-footnote">SHA-256 字据封印指纹：${esc(item.sealHash)}</div>` : ''}
           </article>
         `);
       });
-
-      // 附录：我的拖延自查表
-      if (rules.length > 0) {
-        pages.push(`
-          <section class="book-page">
-            <h2 class="chapter-heading">附录 · 我的拖延自查表</h2>
-            <div class="kv-list">
-              ${rules
-                .map(
-                  (r, i) => `
-                  <div class="kv-row">
-                    <div style="font-weight:700;color:var(--prussian);margin-bottom:0.25rem;">${i + 1}. 常见借口：「${esc(r.excusePattern)}」</div>
-                    <div style="color:var(--muted);font-size:0.9rem;">警惕迹象：${esc(r.redFlagSignal)}</div>
-                    <div style="color:var(--cinnabar);font-size:0.9rem;font-weight:600;">打断动作：${esc(r.hardInterceptor)}</div>
-                  </div>`
-                )
-                .join('')}
-            </div>
-          </section>
-        `);
-      }
 
       root.innerHTML = pages.join('');
     }
@@ -617,19 +692,30 @@
       if (isLocalServer) {
         try {
           const r = await fetch('/api/state');
-          if (r.ok) {
-            fullState = await r.json();
-            renderBook();
+          if (!r.ok) {
+            document.getElementById('book-root').innerHTML = `<div class="book-page">读取本地桌面服务失败（HTTP ${r.status}），为防止混用其他账本，已停止回退。请检查本地服务状态后刷新重试。</div>`;
             return;
           }
-        } catch { /* fall back to browser local store */ }
+          fullState = await r.json();
+          if (fullState.items.every((i) => i.isSample)) {
+            document.getElementById('chk-hide-samples').checked = false;
+          }
+          renderBook();
+          return;
+        } catch {
+          document.getElementById('book-root').innerHTML = '<div class="book-page">无法连接本地桌面服务，请确认清账本后台已运行后刷新重试。</div>';
+          return;
+        }
       }
       if (window.GaitianLocalStore?.defaultStore) {
         try {
           fullState = await window.GaitianLocalStore.defaultStore.getState();
+          if (fullState.items.every((i) => i.isSample)) {
+            document.getElementById('chk-hide-samples').checked = false;
+          }
           renderBook();
           return;
-        } catch { /* show error below */ }
+        } catch { /* fall through */ }
       }
       document.getElementById('book-root').innerHTML = '<div class="book-page">读取账本失败，请刷新重试。</div>';
     }
