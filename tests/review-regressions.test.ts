@@ -35,6 +35,8 @@ test('Windows launcher .cmd is pure ASCII without BOM, strict CRLF without lone 
     }
   }
 
+  if (process.platform !== 'win32') return;
+
   const probeHook =
     'data:text/javascript,' +
     encodeURIComponent('console.log(JSON.stringify({cwd:process.cwd(),argv:process.argv.slice(1)}));process.exit(0);');
