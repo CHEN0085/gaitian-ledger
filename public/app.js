@@ -196,7 +196,11 @@ let activeDetailItemId = null;
 // mode: 'plan' | 'complete' | 'milestone' | 'edit' | 'release' | 'slot' (legacy test compat)
 let activeWorkbench = null;
 let activeReceiptItem = null;
+let activeSummaryData = null;
+let activeReceiptTab = 'ticket'; // 'ticket' | 'invite' | 'summary'
+let activeInviteDefaultText = '';
 let activeAmmoIdx = 0;
+let deferredInstallPrompt = null;
 let pendingRestoreContext = null; // immutable { bundle, expectedRev, expectedStateHash }
 let restorePreviewSeq = 0;
 let audioCtxSingleton = null;
@@ -208,6 +212,7 @@ let workbenchPhotoSeq = 0;
 let workbenchPhotoContextKey = '';
 let workbenchPhotoPending = null;
 let lastFocusedBeforeOverlay = null;
+let lastFocusedBeforeLightbox = null;
 let overlayHistoryPushed = false;
 let suppressNextPopClose = false;
 const diptychNodeSelection = new Map();
@@ -671,6 +676,54 @@ function buildFulfillAmmunition(receipt) {
   };
 }
 
+function buildCompletedSummaryData(items, todayStr) {
+  const refToday = todayStr || appState?.serverToday || '2026-12-25';
+  const allList = Array.isArray(items) ? items : [];
+  const allCompleted = allList.filter((it) => getHumanStage(it) === 'completed');
+  if (allCompleted.length === 0) return null;
+
+  const personalCompleted = allCompleted.filter((it) => !it.isSample);
+  const isSamplePreview = personalCompleted.length === 0;
+  const chosen = isSamplePreview ? allCompleted : personalCompleted;
+  const releasedCount = allList.filter((it) => getHumanStage(it) === 'released' && (isSamplePreview ? it.isSample : !it.isSample)).length;
+
+  const rows = chosen
+    .map((raw) => {
+      const item = getHumanDisplayItem(raw);
+      const span = getEffectiveWaitSpan(item, refToday);
+      return {
+        id: item.id,
+        title: getShortCleanTitle(item.title),
+        originDate: item.originDate,
+        endDate: span.endDate,
+        days: span.days,
+        isApprox: span.isApprox,
+        category: item.category,
+      };
+    })
+    .sort((a, b) => String(b.endDate || '').localeCompare(String(a.endDate || '')) || b.days - a.days);
+
+  const totalDays = rows.reduce((sum, r) => sum + r.days, 0);
+  const hasApprox = rows.some((r) => r.isApprox);
+  const earliestYear = rows.reduce((minY, r) => {
+    const yr = Number(String(r.originDate || '').slice(0, 4));
+    return yr > 0 && yr < minY ? yr : minY;
+  }, 9999);
+
+  return {
+    todayStr: refToday,
+    isSamplePreview,
+    count: rows.length,
+    totalDays,
+    totalYearsStr: (totalDays / 365.2425).toFixed(1),
+    hasApprox,
+    earliestYear: earliestYear === 9999 ? Number(refToday.slice(0, 4)) : earliestYear,
+    latestDate: rows[0]?.endDate || refToday,
+    releasedCount,
+    rows,
+  };
+}
+
 function buildTotalBillAnalysis(entries) {
   const totalDays = entries.reduce((sum, it) => sum + Number(it.elapsedDays || 0), 0);
   const totalSomedayYears = (totalDays / 365.2425).toFixed(1);
@@ -1002,10 +1055,19 @@ function downloadPlanIcs(rawItem) {
   downloadTextFile(lines.join('\r\n'), `改天提醒-${item.id.slice(0, 8)}.ics`, 'text/calendar; charset=utf-8', '日历提醒文件 (.ICS) 已导出，点开即可添加到手机或电脑日历。');
 }
 
+async function copyTextToClipboard(text) {
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    await navigator.clipboard.writeText(text);
+    return true;
+  }
+  return false;
+}
+
 // Unified overlay stack & scroll lock / mobile back-button / focus restore
 function hasAnyOpenOverlay() {
   return Boolean(
     activeDetailItemId ||
+      !document.getElementById('photo-lightbox-modal')?.classList.contains('hidden') ||
       !document.getElementById('receipt-modal')?.classList.contains('hidden') ||
       !document.getElementById('tail-end-modal')?.classList.contains('hidden') ||
       !document.getElementById('focus-timer-modal')?.classList.contains('hidden') ||
@@ -1013,14 +1075,109 @@ function hasAnyOpenOverlay() {
   );
 }
 
+function openPhotoLightbox(src, caption = '照片原图') {
+  if (!src || typeof src !== 'string') return;
+  const modal = document.getElementById('photo-lightbox-modal');
+  const img = document.getElementById('lightbox-img');
+  const cap = document.getElementById('lightbox-caption');
+  if (!modal || !img) return;
+  lastFocusedBeforeLightbox =
+    typeof document !== 'undefined' && document.activeElement && typeof document.activeElement.focus === 'function'
+      ? document.activeElement
+      : null;
+  img.setAttribute('src', src);
+  if (cap) cap.textContent = caption || '照片原图';
+  modal.classList.remove('hidden');
+  syncOverlayState(true);
+  requestAnimationFrame(() => document.getElementById('btn-close-lightbox')?.focus({ preventScroll: true }));
+}
+
+function closePhotoLightbox() {
+  const modal = document.getElementById('photo-lightbox-modal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  modal.classList.add('hidden');
+  document.getElementById('lightbox-img')?.removeAttribute('src');
+  const restoreTarget = lastFocusedBeforeLightbox;
+  lastFocusedBeforeLightbox = null;
+  syncOverlayState(false);
+  if (hasAnyOpenOverlay() && restoreTarget && typeof restoreTarget.focus === 'function' && restoreTarget.isConnected !== false) {
+    requestAnimationFrame(() => {
+      try { restoreTarget.focus({ preventScroll: true }); } catch { /* ignore */ }
+    });
+  }
+}
+
+function isOverlayCoveringDetailDrawer() {
+  return Boolean(
+    !document.getElementById('photo-lightbox-modal')?.classList.contains('hidden') ||
+      !document.getElementById('receipt-modal')?.classList.contains('hidden') ||
+      !document.getElementById('tail-end-modal')?.classList.contains('hidden') ||
+      !document.getElementById('focus-timer-modal')?.classList.contains('hidden') ||
+      !document.getElementById('diptych-preview-modal')?.classList.contains('hidden')
+  );
+}
+
+function getTopmostOverlayId() {
+  const order = [
+    'photo-lightbox-modal',
+    'receipt-modal',
+    'tail-end-modal',
+    'focus-timer-modal',
+    'diptych-preview-modal',
+    'detail-drawer-backdrop',
+  ];
+  for (const id of order) {
+    const el = document.getElementById(id);
+    if (el && !el.classList.contains('hidden')) return id;
+  }
+  return activeDetailItemId ? 'detail-drawer-backdrop' : null;
+}
+
+function setNodeInert(el, isInert) {
+  if (!el) return;
+  el.inert = Boolean(isInert);
+  if (typeof el.setAttribute === 'function') {
+    if (isInert) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute?.('aria-hidden');
+  }
+}
+
+function syncOverlayInert() {
+  const topmostId = getTopmostOverlayId();
+  const appShell = typeof document.querySelector === 'function' ? document.querySelector('.app-layout') : null;
+  setNodeInert(appShell, Boolean(topmostId));
+  for (const id of [
+    'detail-drawer-backdrop',
+    'diptych-preview-modal',
+    'focus-timer-modal',
+    'tail-end-modal',
+    'receipt-modal',
+    'photo-lightbox-modal',
+  ]) {
+    const el = document.getElementById(id);
+    if (!el) continue;
+    const isHidden = el.classList.contains('hidden') && !(id === 'detail-drawer-backdrop' && activeDetailItemId);
+    setNodeInert(el, Boolean(topmostId && id !== topmostId && !isHidden));
+  }
+}
+
 function syncOverlayState(opening = false) {
   const anyOpen = hasAnyOpenOverlay();
   document.body?.classList?.toggle('has-overlay-open', anyOpen);
+  syncOverlayInert();
   if (opening && !overlayHistoryPushed && typeof window !== 'undefined' && window.history?.pushState) {
-    lastFocusedBeforeOverlay = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    lastFocusedBeforeOverlay =
+      typeof HTMLElement !== 'undefined'
+        ? document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null
+        : typeof document.activeElement?.focus === 'function'
+          ? document.activeElement
+          : null;
     try {
       window.history.pushState({ gaitianOverlay: true }, '', window.location.href);
       overlayHistoryPushed = true;
+      suppressNextPopClose = false;
     } catch { /* ignore */ }
   } else if (!anyOpen) {
     if (overlayHistoryPushed && typeof window !== 'undefined' && window.history?.state?.gaitianOverlay) {
@@ -1041,6 +1198,11 @@ function syncOverlayState(opening = false) {
 }
 
 function closeTopmostOverlay() {
+  const lightboxModal = document.getElementById('photo-lightbox-modal');
+  if (lightboxModal && !lightboxModal.classList.contains('hidden')) {
+    closePhotoLightbox();
+    return true;
+  }
   const receiptModal = document.getElementById('receipt-modal');
   if (receiptModal && !receiptModal.classList.contains('hidden')) {
     receiptModal.classList.add('hidden');
@@ -1083,10 +1245,35 @@ function shouldUseBrowserStoreFirst() {
   return host !== '127.0.0.1' && host !== 'localhost' && host !== '[::1]';
 }
 
+function syncConnectivityUi() {
+  const isBrowser = storageMode === 'browser';
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  const sidePrivacy = document.getElementById('privacy-sidebar-text');
+  if (sidePrivacy) {
+    sidePrivacy.textContent = isBrowser
+      ? isOffline
+        ? '离线模式 · 仍可照常记录与翻看'
+        : '数据仅存本机浏览器，不上传云端'
+      : '数据仅存本机，不上传云端';
+  }
+  const dot = typeof document.querySelector === 'function' ? document.querySelector('.privacy-dot') : null;
+  dot?.classList?.toggle('is-offline', isBrowser && isOffline);
+  document.getElementById('mobile-offline-pill')?.classList.toggle('hidden', !(isBrowser && isOffline));
+}
+
+function syncPwaInstallUi() {
+  const row = document.getElementById('pwa-install-row');
+  if (!row) return;
+  const isStandalone =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
+  row.classList.toggle('hidden', !deferredInstallPrompt || isStandalone);
+}
+
 function applyStorageModeUi() {
   const isBrowser = storageMode === 'browser';
-  const sidePrivacy = document.getElementById('privacy-sidebar-text');
-  if (sidePrivacy) sidePrivacy.textContent = isBrowser ? '数据仅存本机浏览器，不上传云端' : '数据仅存本机，不上传云端';
+  syncConnectivityUi();
+  syncPwaInstallUi();
   const settingsNote = document.getElementById('settings-privacy-note');
   if (settingsNote && isBrowser) {
     settingsNote.textContent =
@@ -1509,6 +1696,14 @@ function renderLists(items) {
   }
 
   const historySummary = document.getElementById('history-summary-line');
+  const summaryData = buildCompletedSummaryData(items, appState?.serverToday);
+  const summaryBtn = document.getElementById('btn-open-summary-receipt');
+  if (summaryBtn) {
+    summaryBtn.classList.toggle('hidden', !summaryData);
+    if (summaryData) {
+      summaryBtn.textContent = summaryData.isSamplePreview ? '预览清账总结小票' : '生成清账总结小票';
+    }
+  }
   if (historySummary) {
     const personalCompleted = completedItems.filter((it) => !it.isSample);
     const personalReleased = releasedItems.filter((it) => !it.isSample);
@@ -1666,6 +1861,18 @@ function getSelectedPair(item) {
   return { nodes, left, right };
 }
 
+function applyDiptychSplit(frame, rawPct) {
+  if (!frame) return;
+  const pct = Math.min(100, Math.max(0, Number(rawPct)));
+  if (Number.isNaN(pct)) return;
+  const presentLayer = frame.querySelector('.diptych-present');
+  if (presentLayer) presentLayer.style.clipPath = `inset(0 0 0 ${pct}%)`;
+  const handle = frame.querySelector('.diptych-divider-handle');
+  if (handle) handle.style.left = `${pct}%`;
+  const range = frame.querySelector('.diptych-curtain-range');
+  if (range) range.value = String(Math.round(pct));
+}
+
 function buildDiptychHtml(rawItem) {
   const item = getHumanDisplayItem(rawItem);
   const { nodes, left, right } = getSelectedPair(item);
@@ -1673,13 +1880,18 @@ function buildDiptychHtml(rawItem) {
 
   if (!right) {
     const pastBgStyle = left.mediaUrl ? `background-image: url('${escapeHtml(left.mediaUrl)}');` : '';
+    const zoomAttrs = left.mediaUrl
+      ? `data-lightbox-item="${escapeHtml(item.id)}" data-lightbox-node="left"`
+      : '';
     return `
       <div class="diptych-frame">
         <div class="diptych-header">
           <span>当年留下的记忆 · ${escapeHtml(item.originDate)}</span>
-          <span>等真正做完那天传张新照，就能生成前后对比图</span>
+          <div class="diptych-header-actions">
+            ${left.mediaUrl ? `<button type="button" class="diptych-zoom-btn" ${zoomAttrs}>查看原图</button>` : '<span>等做完传新照，就能生成前后对比图</span>'}
+          </div>
         </div>
-        <div class="diptych-stage" style="height:240px;">
+        <div class="diptych-stage${left.mediaUrl ? ' is-zoomable' : ''}" style="height:240px;" ${zoomAttrs}>
           <div class="diptych-layer diptych-past" style="${pastBgStyle}">
             <div class="diptych-overlay-scrim"></div>
             <span class="diptych-stamp">${escapeHtml(left.stamp)}</span>
@@ -1711,16 +1923,24 @@ function buildDiptychHtml(rawItem) {
         </div>`
       : '';
 
+  const isReversedPair = String(left.date || '') > String(right.date || '');
+  const leftZoomLabel = isReversedPair ? '查看左图' : '看旧照';
+  const rightZoomLabel = isReversedPair ? '查看右图' : '看新照';
+
   return `
     <div class="diptych-frame" data-diptych-id="${escapeHtml(item.id)}">
       <div class="diptych-header">
         <span>前后对比 · 相隔 <strong class="mono-num" style="color:var(--brass-bright);">${isApprox ? '约 ' : ''}${spanDays.toLocaleString('zh-CN')}</strong> 天</span>
-        <button type="button" class="btn btn-brass btn-preview-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
-          保存对比图 (.PNG)
-        </button>
+        <div class="diptych-header-actions">
+          ${left.mediaUrl ? `<button type="button" class="diptych-zoom-btn" data-lightbox-item="${escapeHtml(item.id)}" data-lightbox-node="left">${leftZoomLabel}</button>` : ''}
+          ${right.mediaUrl ? `<button type="button" class="diptych-zoom-btn" data-lightbox-item="${escapeHtml(item.id)}" data-lightbox-node="right">${rightZoomLabel}</button>` : ''}
+          <button type="button" class="btn btn-brass btn-preview-diptych" style="padding:0.25rem 0.7rem;font-size:0.78rem;" data-print-id="${escapeHtml(item.id)}">
+            保存对比图 (.PNG)
+          </button>
+        </div>
       </div>
       ${nodePickersHtml}
-      <div class="diptych-stage">
+      <div class="diptych-stage is-draggable">
         <div class="diptych-layer diptych-past" style="${pastBgStyle}">
           <div class="diptych-overlay-scrim"></div>
           <span class="diptych-stamp">${escapeHtml(left.stamp)}</span>
@@ -1728,18 +1948,24 @@ function buildDiptychHtml(rawItem) {
             <p class="diptych-caption">${escapeHtml(left.text)}</p>
           </div>
         </div>
-        <div class="diptych-layer diptych-present" style="${presentBgStyle} clip-path: inset(0 0 0 48%);">
+        <div class="diptych-layer diptych-present" style="${presentBgStyle} clip-path: inset(0 0 0 50%);">
           <div class="diptych-overlay-scrim" style="background:linear-gradient(180deg, rgba(14,35,31,0.48) 0%, rgba(11,26,23,0.86) 100%);"></div>
           <span class="diptych-stamp" style="align-self:flex-end;">${escapeHtml(right.stamp)}</span>
           <div class="diptych-layer-content" style="align-self:flex-end;text-align:right;">
             <p class="diptych-caption">${escapeHtml(right.text)}</p>
           </div>
         </div>
+        <div class="diptych-divider-handle" style="left:50%;" aria-hidden="true">
+          <span class="diptych-divider-line"></span>
+          <span class="diptych-divider-knob">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="8 7 3 12 8 17"/><polyline points="16 7 21 12 16 17"/></svg>
+          </span>
+        </div>
       </div>
       <div class="diptych-slider-row">
-        <span>← 往左拖看从前</span>
-        <input type="range" class="diptych-curtain-range" min="0" max="100" value="52" aria-label="拖动对比前后" />
-        <span>往右拖看现在 →</span>
+        <span>${isReversedPair ? '左图' : '从前'}</span>
+        <input type="range" class="diptych-curtain-range" min="0" max="100" value="50" aria-label="${isReversedPair ? '左右拖动对比左右两图' : '左右拖动对比从前与现在'}" />
+        <span>${isReversedPair ? '右图' : '现在'}</span>
       </div>
     </div>
   `;
@@ -2141,7 +2367,7 @@ function renderDetailDrawer() {
              <div>
                <div class="milestone-node-date">${escapeHtml(m.date)}</div>
                <div style="font-size:0.86rem;">${escapeHtml(m.note)}</div>
-               ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="配图" />` : ''}
+               ${m.mediaUrl ? `<img class="milestone-thumb" src="${escapeHtml(m.mediaUrl)}" alt="配图" data-lightbox-caption="后续回忆 · ${escapeHtml(m.date)}" tabindex="0" role="button" title="点击查看大图" />` : ''}
              </div>`
              )
              .join('')}
@@ -2184,8 +2410,89 @@ function makeSerialCode(receipt, todayStr) {
   return `NO. ${todayStr.replace(/-/g, '')}-${String(1000 + (acc % 9000)).slice(-4)}`;
 }
 
-function openReceiptModal(rawItem) {
+function buildDefaultInvitationBody(receipt, todayStr) {
+  const refToday = todayStr || appState?.serverToday || '2026-12-25';
+  const st = receipt?.stage || getHumanStage(receipt);
+  const span = getEffectiveWaitSpan(receipt, refToday);
+  const daysStr = `${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
+  const isKin = (receipt.category || guessCategoryFromText(receipt.title)) === 'kinship';
+  if (st === 'completed') {
+    return isKin
+      ? `上次从 ${receipt.originDate} 惦记到 ${span.endDate}（${daysStr}），终于兑现了一次。趁最近刚好有空，这周末再一起吃顿饭、或者打一通不赶时间的视频吧！`
+      : `上次从 ${receipt.originDate} 惦记到 ${span.endDate}（${daysStr}），终于聚成了一次。趁最近得空，再挑个周末一起吃顿饭、喝杯咖啡叙叙旧吧——时间你定，我来安排。`;
+  }
+  return isKin
+    ? `从 ${receipt.originDate} 到今天（${refToday}），居然已经悄悄走过了 ${daysStr}。趁现在刚好有空，这周末方便一起吃顿饭、或者打一通不赶时间的视频吗？`
+    : `从 ${receipt.originDate} 到今天（${refToday}），一转眼已经过去了 ${daysStr}。最近如果得空，挑个周末一起吃顿饭、喝杯咖啡叙叙旧吧——时间你定，我来安排。`;
+}
+
+function buildInvitationDaysLabel(receipt, todayStr) {
+  const refToday = todayStr || appState?.serverToday || '2026-12-25';
+  const st = receipt?.stage || getHumanStage(receipt);
+  const span = getEffectiveWaitSpan(receipt, refToday);
+  const daysStr = `${span.isApprox ? '约 ' : ''}${span.days.toLocaleString('zh-CN')} 天`;
+  return st === 'completed'
+    ? `曾于 ${span.endDate} 兑现的那句约定（历时 ${daysStr}）`
+    : `挂在心里 ${daysStr} 的那句约定`;
+}
+
+function resolveInvitationBody(customBodyText, receipt, todayStr, { requireNonEmpty = false } = {}) {
+  const raw = typeof customBodyText === 'string' ? customBodyText.trim() : '';
+  if (raw) return { ok: true, text: raw };
+  if (requireNonEmpty) {
+    return { ok: false, error: '请先写一句邀约正文，或点上方「恢复默认」后再保存或复制。' };
+  }
+  return { ok: true, text: buildDefaultInvitationBody(receipt, todayStr) };
+}
+
+function setReceiptModalTab(tab) {
+  const validTab = tab === 'invite' || tab === 'summary' ? tab : 'ticket';
+  activeReceiptTab = validTab;
+  document.getElementById('receipt-modal')?.setAttribute(
+    'aria-labelledby',
+    validTab === 'invite' ? 'invite-preview-heading' : validTab === 'summary' ? 'sum-rcpt-store' : 'rcpt-title'
+  );
+  document.getElementById('receipt-ticket-panel')?.classList.toggle('hidden', validTab !== 'ticket');
+  document.getElementById('receipt-invite-panel')?.classList.toggle('hidden', validTab !== 'invite');
+  document.getElementById('receipt-summary-panel')?.classList.toggle('hidden', validTab !== 'summary');
+
+  document.querySelectorAll('[data-receipt-tab]').forEach((btn) => {
+    const active = btn.dataset.receiptTab === validTab;
+    btn.classList.toggle('is-active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+
+  const topTitle = document.getElementById('receipt-modal-topbar-title');
+  if (topTitle) {
+    topTitle.textContent =
+      validTab === 'invite'
+        ? '温暖邀约函 · 可直接修改正文再保存或发给对方'
+        : validTab === 'summary'
+          ? '阶段清账总单 · 汇总结清的「改天」留念'
+          : '热敏小票预览 · 可保存图片留念或发给对方';
+  }
+
+  const canShare = canNativeShareFiles();
+  const st = activeReceiptItem ? activeReceiptItem.stage || getHumanStage(activeReceiptItem) : 'pending';
+  const profile = activeReceiptItem ? buildSceneReceiptProfile(activeReceiptItem) : null;
+  const canInvite = Boolean(profile?.isSocial && st !== 'released');
+
+  document.getElementById('btn-modal-share-receipt')?.classList.toggle('hidden', !(validTab === 'ticket' && canShare));
+  document.getElementById('btn-modal-save-receipt')?.classList.toggle('hidden', validTab !== 'ticket');
+  document.getElementById('btn-modal-switch-invite')?.classList.toggle('hidden', !(validTab === 'ticket' && canInvite));
+  document.getElementById('btn-modal-save-relief')?.classList.toggle('hidden', !(validTab === 'ticket' && st === 'released'));
+
+  document.getElementById('btn-modal-share-invite')?.classList.toggle('hidden', !(validTab === 'invite' && canShare));
+  document.getElementById('btn-modal-save-invite')?.classList.toggle('hidden', validTab !== 'invite');
+  document.getElementById('btn-modal-copy-invite-text')?.classList.toggle('hidden', validTab !== 'invite');
+
+  document.getElementById('btn-modal-share-summary')?.classList.toggle('hidden', !(validTab === 'summary' && canShare));
+  document.getElementById('btn-modal-save-summary')?.classList.toggle('hidden', validTab !== 'summary');
+}
+
+function openReceiptModal(rawItem, { initialTab = 'ticket' } = {}) {
   if (!rawItem) return;
+  activeSummaryData = null;
   const item = getHumanDisplayItem(rawItem);
   const st = getHumanStage(item);
   const todayStr = appState?.serverToday || '2026-12-25';
@@ -2273,36 +2580,265 @@ function openReceiptModal(rawItem) {
   }
 
   document.getElementById('rcpt-footer-code').textContent = profile.footerNote;
-  document.getElementById('btn-modal-share-receipt')?.classList.toggle('hidden', !canNativeShareFiles());
-  document.getElementById('btn-modal-save-invite')?.classList.toggle('hidden', !(profile.isSocial && st !== 'released'));
-  document.getElementById('btn-modal-save-relief')?.classList.toggle('hidden', st !== 'released');
+
+  // Populate WYSIWYG Warm Invitation Letter for kinship/bond items
+  const canInvite = Boolean(profile.isSocial && st !== 'released');
+  document.getElementById('receipt-mode-switch')?.classList.toggle('hidden', !canInvite);
+  if (canInvite) {
+    const isKin = profile.category === 'kinship';
+    const cleanTitle = getShortCleanTitle(receipt.title);
+    const invHead = document.getElementById('invite-preview-heading');
+    if (invHead) invHead.textContent = isKin ? '不想再把陪伴留在「下次」了' : '不想再把重逢留在「改天」了';
+    const invDays = document.getElementById('invite-preview-days');
+    if (invDays) invDays.textContent = buildInvitationDaysLabel(receipt, todayStr);
+    const invTitle = document.getElementById('invite-preview-title');
+    if (invTitle) invTitle.textContent = `「${cleanTitle}」`;
+    activeInviteDefaultText = buildDefaultInvitationBody(receipt, todayStr);
+    const invInput = document.getElementById('invite-custom-message');
+    if (invInput) invInput.value = activeInviteDefaultText;
+    document.getElementById('btn-reset-invite-text')?.classList.add('hidden');
+    const invFooter = document.getElementById('invite-footer-code');
+    if (invFooter) invFooter.textContent = `改天 · 清账本 · ${todayStr}`;
+  }
+
+  setReceiptModalTab(canInvite && initialTab === 'invite' ? 'invite' : 'ticket');
   document.getElementById('receipt-modal')?.classList.remove('hidden');
   syncOverlayState(true);
   requestAnimationFrame(() => document.getElementById('btn-close-receipt-modal')?.focus({ preventScroll: true }));
 }
 
+function openSummaryReceiptModal() {
+  const summary = buildCompletedSummaryData(appState?.items || [], appState?.serverToday);
+  if (!summary) {
+    showToast('还没有已做到的记录，完成第一件事后就能生成清账总结小票啦。');
+    return;
+  }
+  activeReceiptItem = null;
+  activeSummaryData = summary;
+  document.getElementById('receipt-mode-switch')?.classList.add('hidden');
+
+  const storeEl = document.getElementById('sum-rcpt-store');
+  if (storeEl) storeEl.textContent = summary.isSamplePreview ? '【阶段清账总单 · 示范预览】' : '【改天 · 阶段清账总单】';
+  const dateEl = document.getElementById('sum-rcpt-date');
+  if (dateEl) dateEl.textContent = `截至 ${summary.todayStr}`;
+  const kickerEl = document.getElementById('sum-rcpt-kicker');
+  if (kickerEl) kickerEl.textContent = summary.isSamplePreview ? '示 范 账 本 预 览' : '累 计 亲 手 结 清';
+  const countEl = document.getElementById('sum-rcpt-count');
+  if (countEl) countEl.textContent = `${summary.count} 件事`;
+  const daysEl = document.getElementById('sum-rcpt-days');
+  if (daysEl) {
+    const yearsNote = summary.totalDays >= 365 ? `（${summary.totalYearsStr} 年）` : '';
+    daysEl.textContent = `共跨越 ${summary.hasApprox ? '约 ' : ''}${summary.totalDays.toLocaleString('zh-CN')} 天${yearsNote}`;
+  }
+  const rangeEl = document.getElementById('sum-rcpt-range');
+  if (rangeEl) rangeEl.textContent = `最早起于 ${summary.earliestYear} 年 · 最新兑现 ${summary.latestDate}`;
+
+  const listEl = document.getElementById('sum-rcpt-list');
+  const shownRows = summary.rows.slice(0, 10);
+  if (listEl) {
+    listEl.innerHTML = shownRows
+      .map(
+        (r) => `
+        <li class="summary-receipt-item">
+          <span class="summary-receipt-title">${escapeHtml(r.title)}</span>
+          <span class="summary-receipt-days mono-num">${r.isApprox ? '约 ' : ''}${r.days.toLocaleString('zh-CN')} 天</span>
+        </li>`
+      )
+      .join('');
+  }
+  const moreEl = document.getElementById('sum-rcpt-more');
+  if (moreEl) {
+    const hiddenCnt = summary.rows.length - shownRows.length;
+    moreEl.textContent = hiddenCnt > 0 ? `…以及另外 ${hiddenCnt} 件已兑现的记录` : '';
+    moreEl.classList.toggle('hidden', hiddenCnt <= 0);
+  }
+  const relEl = document.getElementById('sum-rcpt-released');
+  if (relEl) {
+    relEl.textContent =
+      summary.releasedCount > 0 ? `另有 ${summary.releasedCount} 件不再适合当下的旧念头，已坦然撕掉放下。` : '';
+    relEl.classList.toggle('hidden', summary.releasedCount <= 0);
+  }
+  const footEl = document.getElementById('sum-rcpt-footer');
+  if (footEl) footEl.textContent = summary.isSamplePreview ? '清掉示范后，这里只印你自己的故事' : '改天 · 清账本 · 每一次兑现都算数';
+
+  setReceiptModalTab('summary');
+  document.getElementById('receipt-modal')?.classList.remove('hidden');
+  syncOverlayState(true);
+  requestAnimationFrame(() => document.getElementById('btn-close-receipt-modal')?.focus({ preventScroll: true }));
+}
+
+function exportSummaryReceiptPng(summary, { shareOnly = false } = {}) {
+  const canvas = document.getElementById('receipt-export-canvas');
+  if (!canvas || !summary) return;
+  const ctx = canvas.getContext('2d');
+  const shownRows = summary.rows.slice(0, 10);
+  const extraRows = Math.max(0, summary.rows.length - shownRows.length);
+  const W = 1080;
+  const listBlockH = shownRows.length * 56 + (extraRows > 0 ? 44 : 0) + (summary.releasedCount > 0 ? 86 : 0);
+  const paperH = Math.max(1140, 790 + listBlockH);
+  const H = paperH + 190;
+  canvas.width = W;
+  canvas.height = H;
+
+  const { py, ph, ix, iw } = drawThermalPaperBase(ctx, W, H, paperH);
+  let y = py + 68;
+
+  ctx.fillStyle = '#556378';
+  ctx.font = '700 22px "Microsoft YaHei UI", Consolas, monospace';
+  ctx.fillText(summary.isSamplePreview ? '【阶段清账总单 · 示范预览】' : '【改天 · 阶段清账总单】', ix, y);
+  ctx.textAlign = 'right';
+  ctx.font = '600 21px Consolas, monospace';
+  ctx.fillText(`截至 ${summary.todayStr}`, ix + iw, y);
+  ctx.textAlign = 'left';
+
+  y += 26;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 52;
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#7b7166';
+  ctx.font = '600 22px sans-serif';
+  ctx.fillText(summary.isSamplePreview ? '示  范  账  本  预  览' : '累  计  亲  手  结  清', W / 2, y);
+  y += 74;
+  ctx.fillStyle = '#1f6349';
+  ctx.font = '800 72px Consolas, "Microsoft YaHei UI", monospace';
+  ctx.fillText(`${summary.count} 件事`, W / 2, y);
+  y += 46;
+  ctx.fillStyle = '#231f1b';
+  ctx.font = '700 28px Consolas, "Microsoft YaHei UI", monospace';
+  const yearsNote = summary.totalDays >= 365 ? `（${summary.totalYearsStr} 年）` : '';
+  ctx.fillText(`共跨越 ${summary.hasApprox ? '约 ' : ''}${summary.totalDays.toLocaleString('zh-CN')} 天${yearsNote}`, W / 2, y);
+  y += 34;
+  ctx.fillStyle = '#7b7166';
+  ctx.font = '500 20px Consolas, "Microsoft YaHei UI", monospace';
+  ctx.fillText(`最早起于 ${summary.earliestYear} 年 · 最新兑现 ${summary.latestDate}`, W / 2, y);
+  ctx.textAlign = 'left';
+
+  y += 28;
+  drawReceiptDashedLine(ctx, ix, ix + iw, y);
+  y += 48;
+
+  for (const row of shownRows) {
+    ctx.fillStyle = '#231f1b';
+    ctx.font = '600 24px "Noto Serif SC", "Songti SC", Georgia, serif';
+    const cleanTitle = truncateCanvasText(ctx, row.title, iw - 190);
+    ctx.fillText(cleanTitle, ix, y);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = '#1f6349';
+    ctx.font = '700 23px Consolas, monospace';
+    ctx.fillText(`${row.isApprox ? '约 ' : ''}${row.days.toLocaleString('zh-CN')} 天`, ix + iw, y);
+    ctx.textAlign = 'left';
+    y += 20;
+    ctx.strokeStyle = '#e4ddd1';
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.moveTo(ix, y);
+    ctx.lineTo(ix + iw, y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    y += 36;
+  }
+
+  if (extraRows > 0) {
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#7b7166';
+    ctx.font = '500 21px "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(`…以及另外 ${extraRows} 件已兑现的记录`, W / 2, y);
+    ctx.textAlign = 'left';
+    y += 42;
+  }
+
+  if (summary.releasedCount > 0) {
+    ctx.fillStyle = '#f4ecdc';
+    ctx.fillRect(ix, y - 22, iw, 62);
+    ctx.fillStyle = '#9b7432';
+    ctx.fillRect(ix, y - 22, 6, 62);
+    ctx.fillStyle = '#4f4124';
+    ctx.font = '500 21px "Microsoft YaHei UI", sans-serif';
+    ctx.fillText(`另有 ${summary.releasedCount} 件不再适合当下的旧念头，已坦然撕掉放下。`, ix + 22, y + 16);
+    y += 76;
+  }
+
+  const footerLineY = py + ph - 138;
+  drawThermalStamp(ctx, ix + iw - 110, footerLineY - 72, '#1f6349', '清 账 留 念', '少 一 点 改 天');
+  drawThermalBarcodeFooter(
+    ctx,
+    W,
+    ix,
+    iw,
+    footerLineY,
+    summary.isSamplePreview ? '清掉示范后，这里只印你自己的故事' : '改天 · 清账本 · 每一次兑现都算数'
+  );
+
+  const filename = `改天清账总单-${summary.todayStr}.png`;
+  if (shareOnly) {
+    shareCanvasAsPng(canvas, filename, `改天 · 累计结清 ${summary.count} 件大事`)
+      .then((shared) => {
+        if (!shared) triggerCanvasDownload(canvas, filename, '高清「阶段清账总单」(.PNG) 已保存。');
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') triggerCanvasDownload(canvas, filename, '高清「阶段清账总单」(.PNG) 已保存。');
+      });
+    return;
+  }
+  triggerCanvasDownload(canvas, filename, '高清「阶段清账总单」(.PNG) 已保存。');
+}
+
 // High-DPI Canvas Helpers & Exporters
-function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 6) {
-  const chars = Array.from(String(text || ''));
-  let line = '';
-  let lineCount = 0;
-  for (let i = 0; i < chars.length; i++) {
-    const testLine = line + chars[i];
-    if (ctx.measureText(testLine).width > maxWidth && line.length > 0) {
-      lineCount++;
-      if (lineCount >= maxLines) {
-        ctx.fillText(`${line.slice(0, -1)}…`, x, y);
-        return y + lineHeight;
+function truncateCanvasText(ctx, text, maxWidth) {
+  const raw = String(text || '');
+  if (ctx.measureText(raw).width <= maxWidth) return raw;
+  const chars = Array.from(raw);
+  let out = '';
+  for (const ch of chars) {
+    if (ctx.measureText(`${out}${ch}…`).width > maxWidth) break;
+    out += ch;
+  }
+  return `${out}…`;
+}
+
+function layoutWrappedLines(ctx, text, maxWidth, maxLines = Infinity) {
+  const paragraphs = String(text || '').replace(/\r\n/g, '\n').split('\n');
+  const lines = [];
+  for (let p = 0; p < paragraphs.length; p++) {
+    const chars = Array.from(paragraphs[p]);
+    if (chars.length === 0) {
+      if (lines.length + 1 >= maxLines) return lines;
+      lines.push('');
+      continue;
+    }
+    let line = '';
+    for (let i = 0; i < chars.length; i++) {
+      const testLine = line + chars[i];
+      if (ctx.measureText(testLine).width > maxWidth && line.length > 0) {
+        if (lines.length + 1 >= maxLines) {
+          lines.push(`${line.length > 1 ? line.slice(0, -1) : line}…`);
+          return lines;
+        }
+        lines.push(line);
+        line = chars[i];
+      } else {
+        line = testLine;
       }
-      ctx.fillText(line, x, y);
-      line = chars[i];
-      y += lineHeight;
-    } else {
-      line = testLine;
+    }
+    if (line) {
+      const hasMore = p < paragraphs.length - 1;
+      if (lines.length + 1 >= maxLines && hasMore) {
+        lines.push(`${line.length > 1 ? line.slice(0, -1) : line}…`);
+        return lines;
+      }
+      lines.push(line);
+      if (lines.length >= maxLines) return lines;
     }
   }
-  if (line) {
-    ctx.fillText(line, x, y);
+  return lines;
+}
+
+function drawWrappedText(ctx, text, x, y, maxWidth, lineHeight, maxLines = 6) {
+  const lines = layoutWrappedLines(ctx, text, maxWidth, maxLines);
+  for (const line of lines) {
+    if (line) ctx.fillText(line, x, y);
     y += lineHeight;
   }
   return y;
@@ -2568,18 +3104,36 @@ function exportReceiptPng(receipt, { shareOnly = false } = {}) {
   triggerCanvasDownload(canvas, filename, '高清热敏小票 (.PNG) 已保存。');
 }
 
-function exportInvitationCardPng(receipt) {
+function exportInvitationCardPng(receipt, customBodyText, { shareOnly = false, requireNonEmpty = false } = {}) {
   const canvas = document.getElementById('receipt-export-canvas');
-  if (!canvas || !receipt) return;
+  if (!canvas || !receipt) return false;
   const ctx = canvas.getContext('2d');
+  const todayStr = appState?.serverToday || '2026-12-25';
+  const resolved = resolveInvitationBody(customBodyText, receipt, todayStr, { requireNonEmpty });
+  if (!resolved.ok) {
+    showToast(resolved.error, true);
+    document.getElementById('invite-custom-message')?.focus?.();
+    return false;
+  }
+
   const W = 1080;
-  const H = 1350;
+  const cleanTitle = getShortCleanTitle(receipt.title);
+  const titleLineH = 54;
+  ctx.font = '700 38px "Noto Serif SC", "Songti SC", serif';
+  const titleLines = layoutWrappedLines(ctx, `「${cleanTitle}」`, W - 328, Infinity);
+  const quoteBoxY = 375;
+  const quoteBoxH = Math.max(215, 132 + Math.max(1, titleLines.length) * titleLineH);
+
+  const lineH = 52;
+  ctx.font = '400 30px "Noto Serif SC", "Songti SC", serif';
+  const bodyLines = layoutWrappedLines(ctx, resolved.text, W - 256, Infinity);
+  const bodyStartY = quoteBoxY + quoteBoxH + 85;
+  const bodyEndY = bodyStartY + Math.max(1, bodyLines.length) * lineH;
+  const stampCy = Math.max(1055, bodyEndY + 120);
+  const H = Math.max(1350, stampCy + 295);
   canvas.width = W;
   canvas.height = H;
 
-  const todayStr = appState?.serverToday || '2026-12-25';
-  const cleanTitle = getShortCleanTitle(receipt.title);
-  const daysStr = `${receipt.isApprox ? '约 ' : ''}${Number(receipt.elapsedDays || 0).toLocaleString('zh-CN')} 天`;
   const isKin = (receipt.category || guessCategoryFromText(receipt.title)) === 'kinship';
 
   ctx.fillStyle = '#f6f1e7';
@@ -2594,39 +3148,44 @@ function exportInvitationCardPng(receipt) {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#8a6421';
   ctx.font = '600 24px Consolas, "Microsoft YaHei UI", monospace';
-  ctx.fillText('今日邀约函', W / 2, 165);
+  ctx.fillText('今 日 邀 约 函', W / 2, 165);
 
   ctx.fillStyle = '#231f1b';
   ctx.font = '700 48px "Noto Serif SC", "Songti SC", Georgia, serif';
   ctx.fillText(isKin ? '不想再把陪伴留在「下次」了' : '不想再把重逢留在「改天」了', W / 2, 300);
 
   ctx.fillStyle = '#efe7d8';
-  ctx.fillRect(118, 375, W - 236, 235);
+  ctx.fillRect(118, quoteBoxY, W - 236, quoteBoxH);
   ctx.strokeStyle = '#c8b080';
   ctx.lineWidth = 2;
-  ctx.strokeRect(118, 375, W - 236, 235);
+  ctx.strokeRect(118, quoteBoxY, W - 236, quoteBoxH);
 
   ctx.fillStyle = '#8a6421';
   ctx.font = '600 22px sans-serif';
-  ctx.fillText(`挂在心里 ${daysStr} 的那句约定`, W / 2, 430);
+  ctx.fillText(buildInvitationDaysLabel(receipt, todayStr), W / 2, quoteBoxY + 55);
 
   ctx.textAlign = 'left';
   ctx.fillStyle = '#231f1b';
   ctx.font = '700 38px "Noto Serif SC", "Songti SC", serif';
-  drawWrappedText(ctx, `「${cleanTitle}」`, 164, 498, W - 328, 54, 2);
+  let ty = quoteBoxY + 123;
+  for (const tLine of titleLines) {
+    if (tLine) ctx.fillText(tLine, 164, ty);
+    ty += titleLineH;
+  }
 
   ctx.fillStyle = '#3c4654';
   ctx.font = '400 30px "Noto Serif SC", "Songti SC", serif';
-  const bodyText = isKin
-    ? `从 ${receipt.originDate} 到今天（${todayStr}），居然已经悄悄走过了 ${daysStr}。趁现在刚好有空，这周末方便一起吃顿饭、或者打一通不赶时间的视频吗？`
-    : `从 ${receipt.originDate} 到今天（${todayStr}），一转眼已经过去了 ${daysStr}。最近如果得空，挑个周末一起吃顿饭、喝杯咖啡叙叙旧吧——时间你定，我来安排。`;
-  drawWrappedText(ctx, bodyText, 128, 700, W - 256, 52, 5);
+  let y = bodyStartY;
+  for (const line of bodyLines) {
+    if (line) ctx.fillText(line, 128, y);
+    y += lineH;
+  }
 
-  drawThermalStamp(ctx, W - 220, 1055, '#1f6349', '今 日 赴 约', '不 再 改 天');
+  drawThermalStamp(ctx, W - 220, stampCy, '#1f6349', '今 日 赴 约', '不 再 改 天');
 
   ctx.fillStyle = '#7b6d54';
   ctx.font = '400 24px "Microsoft YaHei UI", sans-serif';
-  ctx.fillText('不用回很长，回一个「好」或者发个有空的日子就行。', 128, 1065);
+  ctx.fillText('不用回很长，回一个「好」或者发个有空的日子就行。', 128, stampCy + 10);
 
   ctx.textAlign = 'center';
   ctx.fillStyle = '#9a8c74';
@@ -2634,7 +3193,19 @@ function exportInvitationCardPng(receipt) {
   ctx.fillText(`改天 · 清账本 · ${todayStr}`, W / 2, H - 108);
   ctx.textAlign = 'left';
 
-  triggerCanvasDownload(canvas, `今日邀约函-${todayStr}.png`, '温暖版「今日邀约函」(.PNG) 已保存，可以直接发给对方！');
+  const filename = `今日邀约函-${todayStr}.png`;
+  if (shareOnly) {
+    shareCanvasAsPng(canvas, filename, `今日邀约函 · ${cleanTitle}`)
+      .then((shared) => {
+        if (!shared) triggerCanvasDownload(canvas, filename, '温暖版「今日邀约函」(.PNG) 已保存，可以直接发给对方！');
+      })
+      .catch((err) => {
+        if (err?.name !== 'AbortError') triggerCanvasDownload(canvas, filename, '温暖版「今日邀约函」(.PNG) 已保存，可以直接发给对方！');
+      });
+    return true;
+  }
+  triggerCanvasDownload(canvas, filename, '温暖版「今日邀约函」(.PNG) 已保存，可以直接发给对方！');
+  return true;
 }
 
 function exportReliefCardPng(item, releaseNote) {
@@ -3098,6 +3669,24 @@ function bindEvents() {
       if (VALID_ROUTES.includes(h) && h !== currentRoute) navigateTo(h, { updateHash: false });
     };
     window.addEventListener('hashchange', syncRouteFromHash);
+    window.addEventListener('online', () => {
+      syncConnectivityUi();
+      if (storageMode === 'browser') showToast('网络已恢复。');
+    });
+    window.addEventListener('offline', () => {
+      syncConnectivityUi();
+      if (storageMode === 'browser') showToast('已切换为离线模式，记录和照片仍可照常使用。');
+    });
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      syncPwaInstallUi();
+    });
+    window.addEventListener('appinstalled', () => {
+      deferredInstallPrompt = null;
+      syncPwaInstallUi();
+      showToast('已安装到设备桌面，以后随时点图标就能打开。');
+    });
     window.addEventListener('popstate', () => {
       if (suppressNextPopClose) {
         suppressNextPopClose = false;
@@ -3106,6 +3695,12 @@ function bindEvents() {
       if (hasAnyOpenOverlay()) {
         overlayHistoryPushed = false;
         closeTopmostOverlay();
+        if (hasAnyOpenOverlay() && window.history?.pushState) {
+          try {
+            window.history.pushState({ gaitianOverlay: true }, '', window.location.href);
+            overlayHistoryPushed = true;
+          } catch { /* ignore */ }
+        }
         return;
       }
       syncRouteFromHash();
@@ -3147,7 +3742,7 @@ function bindEvents() {
     }
   });
 
-  // Global Keyboard Shortcuts (Esc / N / /)
+  // Global Keyboard Shortcuts (Esc / Lightbox Tab Trap / N / /)
   document.addEventListener('keydown', (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Escape') {
@@ -3155,6 +3750,13 @@ function bindEvents() {
       return;
     }
 
+    if (e.key === 'Tab' && getTopmostOverlayId() === 'photo-lightbox-modal') {
+      e.preventDefault();
+      document.getElementById('btn-close-lightbox')?.focus?.({ preventScroll: true });
+      return;
+    }
+
+    if (hasAnyOpenOverlay()) return;
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = e.target?.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || e.target?.isContentEditable) return;
@@ -3384,6 +3986,8 @@ function bindEvents() {
     });
   });
 
+  document.getElementById('btn-open-summary-receipt')?.addEventListener('click', () => openSummaryReceiptModal());
+
   document.getElementById('history-search-input')?.addEventListener('input', (e) => {
     historySearch = e.target.value;
     if (appState) renderLists(appState.items);
@@ -3432,9 +4036,67 @@ function bindEvents() {
 
   detailBody?.addEventListener('input', (e) => {
     if (e.target.classList.contains('diptych-curtain-range')) {
-      const frame = e.target.closest('.diptych-frame');
-      const presentLayer = frame?.querySelector('.diptych-present');
-      if (presentLayer) presentLayer.style.clipPath = `inset(0 0 0 ${100 - Number(e.target.value)}%)`;
+      applyDiptychSplit(e.target.closest('.diptych-frame'), Number(e.target.value));
+    }
+  });
+
+  // Interactive Direct-Drag Before/After Diptych Scrubbing (Mouse + Touch)
+  let activeDiptychDrag = null;
+  detailBody?.addEventListener('pointerdown', (e) => {
+    const stage = e.target.closest?.('.diptych-stage.is-draggable');
+    if (!stage) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const frame = stage.closest('.diptych-frame');
+    if (!frame) return;
+    const onHandle = Boolean(e.target.closest?.('.diptych-divider-handle'));
+    const immediate = onHandle || e.pointerType === 'mouse';
+    activeDiptychDrag = {
+      pointerId: e.pointerId,
+      stage,
+      frame,
+      startX: e.clientX,
+      startY: e.clientY,
+      scrubbing: immediate,
+    };
+    if (immediate) {
+      try { stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      const rect = stage.getBoundingClientRect();
+      if (rect.width > 0) applyDiptychSplit(frame, ((e.clientX - rect.left) / rect.width) * 100);
+    }
+  });
+  detailBody?.addEventListener('pointermove', (e) => {
+    if (!activeDiptychDrag || activeDiptychDrag.pointerId !== e.pointerId) return;
+    if (!activeDiptychDrag.scrubbing) {
+      const dx = Math.abs(e.clientX - activeDiptychDrag.startX);
+      const dy = Math.abs(e.clientY - activeDiptychDrag.startY);
+      if (dy > 8 && dy > dx) {
+        activeDiptychDrag = null;
+        return;
+      }
+      if (dx > 6) {
+        activeDiptychDrag.scrubbing = true;
+        try { activeDiptychDrag.stage.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+      } else {
+        return;
+      }
+    }
+    const rect = activeDiptychDrag.stage.getBoundingClientRect();
+    if (rect.width > 0) applyDiptychSplit(activeDiptychDrag.frame, ((e.clientX - rect.left) / rect.width) * 100);
+  });
+  const endDiptychDrag = (e) => {
+    if (!activeDiptychDrag || activeDiptychDrag.pointerId !== e.pointerId) return;
+    try { activeDiptychDrag.stage.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+    activeDiptychDrag = null;
+  };
+  detailBody?.addEventListener('pointerup', endDiptychDrag);
+  detailBody?.addEventListener('pointercancel', endDiptychDrag);
+
+  detailBody?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const thumb = e.target.closest?.('.milestone-thumb');
+    if (thumb) {
+      e.preventDefault();
+      openPhotoLightbox(thumb.currentSrc || thumb.getAttribute('src'), thumb.dataset.lightboxCaption || '后续回忆照片');
     }
   });
 
@@ -3487,8 +4149,28 @@ function bindEvents() {
   });
 
   detailBody?.addEventListener('click', async (e) => {
+    if (isOverlayCoveringDetailDrawer()) return;
     const rawItem = appState?.items.find((it) => it.id === activeDetailItemId);
     const displayItem = rawItem ? getHumanDisplayItem(rawItem) : null;
+
+    // Photo Lightbox triggers (diptych zoom pills, single-photo stage, or milestone thumbs)
+    const lbNodeTrigger = e.target.closest?.('[data-lightbox-item]');
+    if (lbNodeTrigger) {
+      const targetItem = appState?.items.find((it) => it.id === lbNodeTrigger.dataset.lightboxItem);
+      if (targetItem) {
+        const pair = getSelectedPair(targetItem);
+        const node = lbNodeTrigger.dataset.lightboxNode === 'right' ? pair.right : pair.left;
+        if (node?.mediaUrl) {
+          openPhotoLightbox(node.mediaUrl, `${node.stamp} · ${getHumanDisplayItem(targetItem).title}`);
+          return;
+        }
+      }
+    }
+    const msThumb = e.target.closest?.('.milestone-thumb');
+    if (msThumb) {
+      openPhotoLightbox(msThumb.currentSrc || msThumb.getAttribute('src'), msThumb.dataset.lightboxCaption || '后续回忆照片');
+      return;
+    }
 
     // Update icebreaker copy in-place without re-rendering drawer & wiping user's typed plan!
     if (e.target.closest('[data-wb-next-ammo]') && displayItem) {
@@ -3510,15 +4192,15 @@ function bindEvents() {
       const ammo = buildFulfillAmmunition(displayItem);
       const card = ammo.cards[((activeAmmoIdx % ammo.cards.length) + ammo.cards.length) % ammo.cards.length];
       try {
-        if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(card.message);
-        showToast('已复制邀约话术！打开微信直接粘贴发出去吧。');
+        const copied = await copyTextToClipboard(card.message);
+        showToast(copied ? '已复制邀约话术！打开微信直接粘贴发出去吧。' : '当前浏览器不支持自动复制，请长按或手动选中话术复制发送。');
       } catch {
-        showToast('话术已就绪，可直接复制发送。');
+        showToast('自动复制失败，请手动选中话术复制发送。', true);
       }
       return;
     }
     if (e.target.closest('[data-wb-invite]') && displayItem) {
-      exportInvitationCardPng({ ...displayItem, isApprox: Boolean(displayItem.isApproximateElapsed) });
+      openReceiptModal(rawItem, { initialTab: 'invite' });
       return;
     }
 
@@ -3629,6 +4311,10 @@ function bindEvents() {
 
   // Detail Drawer Workbench Submissions (Truthful 3-Stage Transitions + Double-Submit Lock!)
   detailBody?.addEventListener('submit', async (e) => {
+    if (isOverlayCoveringDetailDrawer()) {
+      e.preventDefault();
+      return;
+    }
     const form = e.target;
     if (!(form instanceof HTMLFormElement)) return;
     e.preventDefault();
@@ -3775,7 +4461,14 @@ function bindEvents() {
     });
   });
 
-  // In-Place Receipt Modal Controls
+  // Photo Full-Screen Lightbox Controls
+  const lightboxModal = document.getElementById('photo-lightbox-modal');
+  document.getElementById('btn-close-lightbox')?.addEventListener('click', () => closePhotoLightbox());
+  lightboxModal?.addEventListener('click', (e) => {
+    if (e.target === lightboxModal || e.target?.id === 'lightbox-stage') closePhotoLightbox();
+  });
+
+  // In-Place Receipt / Warm Invitation Modal Controls
   const receiptModal = document.getElementById('receipt-modal');
   const closeReceiptModal = () => {
     receiptModal?.classList.add('hidden');
@@ -3785,18 +4478,83 @@ function bindEvents() {
   receiptModal?.addEventListener('click', (e) => {
     if (e.target === receiptModal) closeReceiptModal();
   });
-  document.getElementById('btn-modal-share-receipt')?.addEventListener('click', async () => {
-    if (!activeReceiptItem) return;
-    exportReceiptPng(activeReceiptItem, { shareOnly: true });
+  document.querySelectorAll('[data-receipt-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => setReceiptModalTab(btn.dataset.receiptTab));
+  });
+  document.getElementById('btn-modal-switch-invite')?.addEventListener('click', () => setReceiptModalTab('invite'));
+  document.getElementById('invite-custom-message')?.addEventListener('input', (e) => {
+    const edited = e.target.value.trim() !== activeInviteDefaultText.trim();
+    document.getElementById('btn-reset-invite-text')?.classList.toggle('hidden', !edited);
+  });
+  document.getElementById('btn-reset-invite-text')?.addEventListener('click', () => {
+    const ta = document.getElementById('invite-custom-message');
+    if (ta) ta.value = activeInviteDefaultText;
+    document.getElementById('btn-reset-invite-text')?.classList.add('hidden');
+  });
+  document.getElementById('btn-modal-share-receipt')?.addEventListener('click', () => {
+    if (activeReceiptItem) exportReceiptPng(activeReceiptItem, { shareOnly: true });
   });
   document.getElementById('btn-modal-save-receipt')?.addEventListener('click', () => {
     if (activeReceiptItem) exportReceiptPng(activeReceiptItem);
   });
+  document.getElementById('btn-modal-share-invite')?.addEventListener('click', () => {
+    if (!activeReceiptItem) return;
+    const customMsg = document.getElementById('invite-custom-message')?.value ?? '';
+    exportInvitationCardPng(activeReceiptItem, customMsg, { shareOnly: true, requireNonEmpty: true });
+  });
   document.getElementById('btn-modal-save-invite')?.addEventListener('click', () => {
-    if (activeReceiptItem) exportInvitationCardPng(activeReceiptItem);
+    if (!activeReceiptItem) return;
+    const customMsg = document.getElementById('invite-custom-message')?.value ?? '';
+    exportInvitationCardPng(activeReceiptItem, customMsg, { requireNonEmpty: true });
+  });
+  document.getElementById('btn-modal-copy-invite-text')?.addEventListener('click', async () => {
+    if (!activeReceiptItem) return;
+    const ta = document.getElementById('invite-custom-message');
+    const resolved = resolveInvitationBody(ta?.value ?? '', activeReceiptItem, appState?.serverToday, { requireNonEmpty: true });
+    if (!resolved.ok) {
+      showToast(resolved.error, true);
+      ta?.focus?.();
+      return;
+    }
+    try {
+      const copied = await copyTextToClipboard(resolved.text);
+      if (copied) {
+        showToast('已复制邀约文字！打开微信直接粘贴发给对方吧。');
+      } else {
+        ta?.focus?.();
+        ta?.select?.();
+        showToast('当前环境不支持自动剪贴板，已为你选中正文，请手动复制发送。');
+      }
+    } catch {
+      ta?.focus?.();
+      ta?.select?.();
+      showToast('自动复制失败，已为你选中正文，请手动复制发送。', true);
+    }
   });
   document.getElementById('btn-modal-save-relief')?.addEventListener('click', () => {
     if (activeReceiptItem) exportReliefCardPng(activeReceiptItem, activeReceiptItem.releaseNote);
+  });
+  document.getElementById('btn-modal-share-summary')?.addEventListener('click', () => {
+    if (activeSummaryData) exportSummaryReceiptPng(activeSummaryData, { shareOnly: true });
+  });
+  document.getElementById('btn-modal-save-summary')?.addEventListener('click', () => {
+    if (activeSummaryData) exportSummaryReceiptPng(activeSummaryData);
+  });
+
+  // Settings: Quiet Optional PWA Install Action
+  document.getElementById('btn-pwa-install')?.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    const promptEvt = deferredInstallPrompt;
+    deferredInstallPrompt = null;
+    try {
+      await promptEvt.prompt();
+      const choice = await promptEvt.userChoice;
+      if (choice?.outcome === 'accepted') {
+        showToast('正在将「改天」添加到你的桌面 / 主屏幕…');
+      }
+    } catch { /* ignore */ } finally {
+      syncPwaInstallUi();
+    }
   });
 
   // Contextual Tail-End Modal Controls

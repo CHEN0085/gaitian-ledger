@@ -1192,3 +1192,295 @@ test('codex-review blocking regressions: type-strict restore, preview rev confli
   assert.equal(relSpan.endDate, '2026-12-26');
   assert.equal(relSpan.days, 2);
 });
+
+test('Milestone 2 UX polish: live invitation preview/edit, completed summary receipt, lightbox stack, event guards, and diptych direct-drag math', async () => {
+  const vm = await import('node:vm');
+  const appCode = readFileSync(resolve('public/app.js'), 'utf8');
+  const mockEls = new Map<string, Record<string, unknown>>();
+  const elListeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const docListeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const winListeners = new Map<string, Array<(e: unknown) => unknown>>();
+  const canvasDrawnTexts: string[] = [];
+  let createdDownloadCount = 0;
+
+  const makeEl = (id: string) => {
+    const classes = new Set<string>(
+      ['photo-lightbox-modal', 'receipt-modal', 'tail-end-modal', 'focus-timer-modal', 'diptych-preview-modal', 'receipt-invite-panel', 'receipt-summary-panel', 'receipt-mode-switch', 'pwa-install-row'].includes(id)
+        ? ['hidden']
+        : []
+    );
+    const attrs = new Map<string, string>();
+    const el: Record<string, unknown> = {
+      id,
+      value: '',
+      textContent: '',
+      innerHTML: '',
+      isConnected: true,
+      style: {} as Record<string, string>,
+      dataset: {} as Record<string, string>,
+      classList: {
+        add(c: string) { classes.add(c); },
+        remove(c: string) { classes.delete(c); },
+        toggle(c: string, force?: boolean) {
+          if (force === undefined) {
+            if (classes.has(c)) classes.delete(c);
+            else classes.add(c);
+          } else if (force) classes.add(c);
+          else classes.delete(c);
+        },
+        contains(c: string) { return classes.has(c); },
+      },
+      setAttribute(k: string, v: string) { attrs.set(k, String(v)); },
+      getAttribute(k: string) { return attrs.get(k) ?? null; },
+      removeAttribute(k: string) { attrs.delete(k); },
+      addEventListener(ev: string, fn: (e: unknown) => unknown) {
+        const key = `${id}:${ev}`;
+        if (!elListeners.has(key)) elListeners.set(key, []);
+        elListeners.get(key)!.push(fn);
+      },
+      focus() { docObj.activeElement = el; },
+      select() {},
+    };
+    if (id === 'receipt-export-canvas') {
+      el.width = 1080;
+      el.height = 1350;
+      el.toDataURL = () => 'data:image/png;base64,MOCK';
+      el.getContext = () => ({
+        fillStyle: '', strokeStyle: '', lineWidth: 1, font: '', textAlign: 'left',
+        fillRect() {}, strokeRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {}, stroke() {},
+        save() {}, restore() {}, translate() {}, rotate() {}, setLineDash() {},
+        createLinearGradient: () => ({ addColorStop() {} }),
+        measureText: (s: string) => ({ width: Array.from(String(s)).length * 26 }),
+        fillText(s: string) { canvasDrawnTexts.push(String(s)); },
+      });
+    }
+    return el;
+  };
+  const getMockEl = (id: string) => {
+    if (!mockEls.has(id)) mockEls.set(id, makeEl(id));
+    return mockEls.get(id)!;
+  };
+  const bodyEl = makeEl('body');
+  const appLayoutEl = makeEl('app-layout');
+  const historyStack: Array<unknown> = [null];
+  let fetchCalled = 0;
+  const docObj: Record<string, unknown> = {
+    body: bodyEl,
+    activeElement: null,
+    getElementById: getMockEl,
+    querySelectorAll: () => [],
+    querySelector: (sel: string) => (sel === '.app-layout' ? appLayoutEl : null),
+    createElement(tag: string) {
+      return {
+        tagName: tag.toUpperCase(),
+        href: '',
+        download: '',
+        click() { if (tag === 'a') createdDownloadCount++; },
+        remove() {},
+      };
+    },
+    addEventListener(ev: string, fn: (e: unknown) => unknown) {
+      if (!docListeners.has(ev)) docListeners.set(ev, []);
+      docListeners.get(ev)!.push(fn);
+    },
+  };
+  bodyEl.appendChild = () => {};
+
+  const winObj: Record<string, unknown> = {
+    location: { protocol: 'https:', hostname: 'chen0085.github.io', search: '', hash: '', href: 'https://chen0085.github.io/gaitian-ledger/' },
+    history: {
+      get state() { return historyStack[historyStack.length - 1]; },
+      pushState(s: unknown) { historyStack.push(s); },
+      back() {
+        if (historyStack.length > 1) {
+          historyStack.pop();
+          for (const fn of winListeners.get('popstate') || []) fn({});
+        }
+      },
+    },
+    addEventListener(ev: string, fn: (e: unknown) => unknown) {
+      if (!winListeners.has(ev)) winListeners.set(ev, []);
+      winListeners.get(ev)!.push(fn);
+    },
+    matchMedia: () => ({ matches: false }),
+    scrollTo() {},
+  };
+
+  const ctx: Record<string, unknown> = {
+    window: winObj,
+    navigator: { onLine: false }, // no clipboard intentionally to test honest fallback!
+    document: docObj,
+    localStorage: { getItem: () => null, setItem() {} },
+    fetch: () => { fetchCalled++; throw new Error('Unexpected fetch while overlay covers drawer'); },
+    requestAnimationFrame: (cb: () => void) => { cb(); return 0; },
+    console, setInterval: () => 0, clearInterval() {}, setTimeout: () => 0, clearTimeout() {},
+  };
+  vm.createContext(ctx);
+  vm.runInContext(appCode.slice(0, appCode.lastIndexOf('boot();')), ctx);
+  vm.runInContext('bindEvents()', ctx);
+
+  // 1. Live Invitation preview + 6-line dynamic PNG export (zero silent truncation) + empty-body refusal + completed-item date consistency
+  vm.runInContext(`appState = { serverToday: '2026-12-25', items: [] };`, ctx);
+  const completedInvite = String(vm.runInContext(
+    `buildDefaultInvitationBody({ title: '陪爸妈吃顿饭', category: 'kinship', originDate: '2026-12-01', status: 'sparked', presentDate: '2026-12-11', presentNote: '已吃上', elapsedDays: 24 }, '2026-12-25')`,
+    ctx
+  ));
+  assert.ok(completedInvite.includes('2026-12-11') && completedInvite.includes('10 天'), 'Completed invitation must reference span.endDate (2026-12-11), never contradict serverToday');
+  assert.equal(completedInvite.includes('到今天（2026-12-25）'), false);
+
+  vm.runInContext(
+    `openReceiptModal({ id: 'kin-1', title: '约老友吃火锅', category: 'bond', originDate: '2024-12-25', originQuote: '改天约', status: 'drifting', elapsedDays: 730 }, { initialTab: 'invite' })`,
+    ctx
+  );
+  assert.equal((getMockEl('receipt-invite-panel').classList as { contains: (c: string) => boolean }).contains('hidden'), false);
+  assert.equal((getMockEl('receipt-modal').getAttribute as (k: string) => string | null)('aria-labelledby'), 'invite-preview-heading');
+
+  // Empty custom body MUST refuse export & copy instead of silently reverting to default text
+  getMockEl('invite-custom-message').value = '   ';
+  const prevDownloads = createdDownloadCount;
+  for (const fn of elListeners.get('btn-modal-save-invite:click') || []) await fn({});
+  assert.equal(createdDownloadCount, prevDownloads, 'Empty invitation message must not export PNG');
+  assert.ok(String(getMockEl('toast-banner').textContent).includes('请先写一句邀约正文'));
+
+  for (const fn of elListeners.get('btn-modal-copy-invite-text:click') || []) await fn({});
+  assert.ok(String(getMockEl('toast-banner').textContent).includes('请先写一句邀约正文'));
+
+  // 6-line custom invitation message + long title must dynamically expand canvas height (> 1350) and render ALL lines without truncation
+  vm.runInContext(
+    `openReceiptModal({ id: 'kin-long', title: '带爸妈一起去大理和丽江慢慢住上一周看看苍山洱海顺便拍一套全家福留念', category: 'kinship', originDate: '2024-12-25', originQuote: '改天去', status: 'drifting', elapsedDays: 730 }, { initialTab: 'invite' })`,
+    ctx
+  );
+  getMockEl('invite-custom-message').value = '第一行问候\n第二行回忆\n第三行近况\n第四行提议\n第五行地点\n第六行：本周六晚七点老地方见！\n第七行：带好外套别着凉！';
+  canvasDrawnTexts.length = 0;
+  for (const fn of elListeners.get('btn-modal-save-invite:click') || []) await fn({});
+  assert.equal(createdDownloadCount, prevDownloads + 1);
+  assert.ok(Number(getMockEl('receipt-export-canvas').height) > 1350, 'Canvas height must expand dynamically for multi-line body and long title');
+  assert.ok(canvasDrawnTexts.some((t) => t.includes('带好外套别着凉')), 'Line 7 must not be truncated on exported PNG');
+  assert.ok(canvasDrawnTexts.some((t) => t.includes('全家福留念')), 'Long title must expand quote box without ellipsis truncation');
+
+  // Clipboard unavailable MUST NOT falsely report '已复制邀约文字'
+  for (const fn of elListeners.get('btn-modal-copy-invite-text:click') || []) await fn({});
+  assert.equal(String(getMockEl('toast-banner').textContent).includes('已复制邀约文字'), false);
+  assert.ok(String(getMockEl('toast-banner').textContent).includes('手动复制'));
+
+  // Close receipt modal cleanly before next checks
+  vm.runInContext('closeTopmostOverlay()', ctx);
+
+  // 2. Completed summary receipt prefers personal completed items, falls back cleanly to samples, and freezes wait spans
+  const summaryPersonal = JSON.parse(String(vm.runInContext(`JSON.stringify(buildCompletedSummaryData([
+    { id: 's1', isSample: true, title: '示范已完成', category: 'self', originDate: '2022-01-01', status: 'sparked', presentDate: '2026-12-01', presentNote: '示范', elapsedDays: 1800 },
+    { id: 'u1', isSample: false, title: '带爸妈去体检', category: 'kinship', originDate: '2026-12-01', status: 'sparked', presentDate: '2026-12-11', presentNote: '顺利查完', elapsedDays: 999 },
+    { id: 'u2', isSample: false, title: '约老王聚餐', category: 'bond', originDate: '2026-11-01', status: 'sparked', presentDate: '2026-12-21', presentNote: '聊得很开心', elapsedDays: 999 },
+    { id: 'u3', isSample: false, title: '放下的执念', category: 'self', originDate: '2020', status: 'released', releaseNote: '不纠结了', elapsedDays: 2000 },
+    { id: 'u4', isSample: false, title: '只是计划未完成', category: 'opus', originDate: '2024', status: 'sparked', firstStepAction: '周末写草稿', presentNote: null, elapsedDays: 500 }
+  ], '2027-06-01'))`, ctx))) as { isSamplePreview: boolean; count: number; totalDays: number; releasedCount: number; rows: Array<{ id: string; days: number }> };
+  assert.equal(summaryPersonal.isSamplePreview, false);
+  assert.equal(summaryPersonal.count, 2);
+  assert.equal(summaryPersonal.totalDays, 60);
+  assert.equal(summaryPersonal.releasedCount, 1);
+  assert.deepEqual(summaryPersonal.rows.map((r) => r.id), ['u2', 'u1']);
+  assert.equal(vm.runInContext(`buildCompletedSummaryData([], '2026-12-25')`, ctx), null);
+
+  // 3. Lightbox overlay stack: inert isolation, Shift+Tab focus trap, blocked background delete, and double popstate!
+  const triggerBtn = makeEl('fake-zoom-trigger');
+  docObj.activeElement = triggerBtn;
+  vm.runInContext(`
+    appState = { serverToday: '2026-12-25', items: [{ id: 'item-under', title: '带旧照事项', category: 'bond', originDate: '2024', originQuote: '改天约', status: 'drifting', elapsedDays: 500 }] };
+    openItemDetail('item-under', 'plan');
+    openPhotoLightbox('data:image/png;base64,AAAA', '测试大图');
+  `, ctx);
+  assert.equal(appLayoutEl.inert, true, 'App shell must be inert while overlay is open');
+  assert.equal(getMockEl('detail-drawer-backdrop').inert, true, 'Underlying detail drawer must be inert while lightbox is open');
+  assert.equal(getMockEl('photo-lightbox-modal').inert, false, 'Topmost lightbox must stay interactive');
+
+  // Shift+Tab must stay trapped on #btn-close-lightbox; N / '/' must NOT wipe drawer; background delete click MUST be blocked!
+  let tabPrevented = false;
+  for (const fn of docListeners.get('keydown') || []) {
+    fn({ key: 'Tab', shiftKey: true, target: getMockEl('btn-close-lightbox'), preventDefault() { tabPrevented = true; } });
+  }
+  assert.equal(tabPrevented, true, 'Tab inside lightbox must be trapped');
+  assert.equal((docObj.activeElement as { id?: string })?.id, 'btn-close-lightbox');
+  for (const key of ['n', 'N', '/']) {
+    for (const fn of docListeners.get('keydown') || []) {
+      fn({ key, target: getMockEl('btn-close-lightbox'), preventDefault() {} });
+    }
+  }
+  const fakeDeleteBtn = { dataset: { id: 'item-under' }, classList: { add() {}, remove() {} }, textContent: '删除这条记录' };
+  for (let click = 0; click < 2; click++) {
+    for (const fn of elListeners.get('detail-drawer-body:click') || []) {
+      await fn({ target: { closest: (sel: string) => (sel === '.btn-delete-item' ? fakeDeleteBtn : null) } });
+    }
+  }
+  assert.equal(fetchCalled, 0, 'Underlying delete button MUST NOT fire while lightbox covers detail drawer');
+  assert.equal(vm.runInContext(`activeDetailItemId`, ctx), 'item-under', 'Shortcut while lightbox is open MUST NOT close detail drawer');
+  assert.deepEqual(JSON.parse(String(vm.runInContext(`JSON.stringify(activeWorkbench)`, ctx))), { itemId: 'item-under', mode: 'plan' });
+
+  // First real history.back() closes ONLY lightbox, restores inert=false on drawer, and restores focus; second closes drawer & restores app shell!
+  (winObj.history as { back: () => void }).back();
+  assert.equal((getMockEl('photo-lightbox-modal').classList as { contains: (c: string) => boolean }).contains('hidden'), true);
+  assert.equal(getMockEl('detail-drawer-backdrop').inert, false, 'Detail drawer must become interactive again after lightbox closes');
+  assert.equal(vm.runInContext(`activeDetailItemId`, ctx), 'item-under');
+  assert.equal((docObj.activeElement as { id?: string })?.id, 'fake-zoom-trigger', 'Focus returns cleanly to underlying trigger button');
+  (winObj.history as { back: () => void }).back();
+  assert.equal(vm.runInContext(`activeDetailItemId`, ctx), null);
+  assert.equal(appLayoutEl.inert, false, 'App shell must be interactive again once all overlays close');
+
+  // 4. Direct-drag pointer events (pointerdown -> pointermove -> pointercancel) and reversed node labels
+  const presentLayer = { style: { clipPath: '' } };
+  const handle = { style: { left: '' } };
+  const range = { value: '50' };
+  const fakeFrame = {
+    querySelector(sel: string) {
+      if (sel === '.diptych-present') return presentLayer;
+      if (sel === '.diptych-divider-handle') return handle;
+      if (sel === '.diptych-curtain-range') return range;
+      return null;
+    },
+  };
+  const fakeStage = {
+    closest: (sel: string) => (sel === '.diptych-frame' ? fakeFrame : null),
+    getBoundingClientRect: () => ({ left: 100, width: 400 }),
+    setPointerCapture() {},
+    releasePointerCapture() {},
+  };
+  for (const fn of elListeners.get('detail-drawer-body:pointerdown') || []) {
+    fn({ pointerId: 1, pointerType: 'mouse', button: 0, clientX: 300, clientY: 50, target: { closest: (sel: string) => (sel === '.diptych-stage.is-draggable' ? fakeStage : null) } });
+  }
+  for (const fn of elListeners.get('detail-drawer-body:pointermove') || []) {
+    fn({ pointerId: 1, clientX: 400, clientY: 50 });
+  }
+  assert.equal(presentLayer.style.clipPath, 'inset(0 0 0 75%)');
+  assert.equal(handle.style.left, '75%');
+  assert.equal(range.value, '75');
+  for (const fn of elListeners.get('detail-drawer-body:pointercancel') || []) {
+    fn({ pointerId: 1 });
+  }
+  for (const fn of elListeners.get('detail-drawer-body:pointermove') || []) {
+    fn({ pointerId: 1, clientX: 120, clientY: 50 });
+  }
+  assert.equal(range.value, '75', 'Pointermove after pointercancel must not move divider');
+
+  const splitOut = JSON.parse(String(vm.runInContext(`(() => {
+    diptychNodeSelection.set('rev-1', { leftKey: 'present', rightKey: 'origin' });
+    const revHtml = buildDiptychHtml({ id: 'rev-1', title: '反向节点', category: 'self', originDate: '2024-01-01', originQuote: '旧', originMediaUrl: '/api/media/a.png', status: 'sparked', presentDate: '2026-12-25', presentNote: '新', presentMediaUrl: '/api/media/b.png', milestones: [] });
+    return JSON.stringify({ revHtml });
+  })()`, ctx))) as { revHtml: string };
+  assert.ok(splitOut.revHtml.includes('查看左图') && splitOut.revHtml.includes('查看右图'));
+  assert.ok(splitOut.revHtml.includes('<span>左图</span>') && splitOut.revHtml.includes('<span>右图</span>'));
+
+  // 5. Calm offline indicator & non-intrusive beforeinstallprompt PWA install flow
+  vm.runInContext(`storageMode = 'browser'; syncConnectivityUi();`, ctx);
+  assert.ok(String(getMockEl('privacy-sidebar-text').textContent).includes('离线模式'));
+  assert.equal((getMockEl('mobile-offline-pill').classList as { contains: (c: string) => boolean }).contains('hidden'), false);
+
+  let promptCalled = 0;
+  let installPrevented = false;
+  for (const fn of winListeners.get('beforeinstallprompt') || []) {
+    fn({ preventDefault() { installPrevented = true; }, async prompt() { promptCalled++; }, userChoice: Promise.resolve({ outcome: 'accepted' }) });
+  }
+  assert.equal(installPrevented, true);
+  assert.equal((getMockEl('pwa-install-row').classList as { contains: (c: string) => boolean }).contains('hidden'), false);
+  for (const fn of elListeners.get('btn-pwa-install:click') || []) await fn({});
+  assert.equal(promptCalled, 1);
+  assert.equal((getMockEl('pwa-install-row').classList as { contains: (c: string) => boolean }).contains('hidden'), true);
+});

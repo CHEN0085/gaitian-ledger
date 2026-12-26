@@ -110,6 +110,7 @@
         </span>
         <strong class="brand-name">改天</strong>
       </button>
+      <span id="mobile-offline-pill" class="mobile-offline-pill hidden" title="当前离线，仍可照常记录与翻看">离线</span>
       <div style="display:flex;align-items:center;gap:0.45rem;">
         <button type="button" id="btn-mobile-theme" class="icon-only-btn" aria-label="切换纸张配色">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2"/></svg>
@@ -267,6 +268,7 @@
             <h1 class="view-title">已了结</h1>
             <p class="view-subtitle" id="history-summary-line">真正做完留下的回忆，与坦然撕掉放下的旧念头，都安静收在这里。</p>
           </div>
+          <button type="button" id="btn-open-summary-receipt" class="btn btn-pine-outline hidden">生成清账总结小票</button>
         </header>
 
         <div class="ledger-toolbar">
@@ -355,6 +357,14 @@
           </div>
 
           <div class="settings-export-list">
+            <div id="pwa-install-row" class="pref-row hidden">
+              <div>
+                <strong>安装「改天」到桌面 / 主屏幕</strong>
+                <p class="field-hint" style="margin:0;">像独立 App 一样全屏打开，断网也能随时记录与翻看。</p>
+              </div>
+              <button type="button" id="btn-pwa-install" class="btn btn-pine-outline">立即安装</button>
+            </div>
+
             <div class="pref-row">
               <div>
                 <strong>做成纪念册 / 保存 PDF</strong>
@@ -432,82 +442,171 @@
   </div>
 
   <!-- ========================================================================
-       就地热敏小票弹窗（不跳页、不强行重播动画，随时预览/存图/发邀请函）
+       就地热敏小票 / 温暖邀约函弹窗（支持所见即所得实时切换与自定义正文）
        ======================================================================== -->
   <div id="receipt-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rcpt-title">
     <div class="receipt-modal-wrap">
       <div class="receipt-modal-topbar">
-        <span class="field-hint" style="color:#f6f2ea;">热敏小票预览 · 可保存图片留念或发给对方</span>
+        <span id="receipt-modal-topbar-title" class="field-hint" style="color:#f6f2ea;">热敏小票预览 · 可保存图片留念或发给对方</span>
         <button type="button" id="btn-close-receipt-modal" class="receipt-modal-close" aria-label="关闭小票预览">✕ 关闭</button>
       </div>
 
-      <div class="printer-slot-mouth" aria-hidden="true">
-        <div class="printer-slot-slit"></div>
+      <div id="receipt-mode-switch" class="receipt-mode-switch hidden" role="tablist" aria-label="切换小票或邀约函">
+        <button type="button" role="tab" aria-selected="true" class="receipt-mode-tab is-active" data-receipt-tab="ticket">热敏小票</button>
+        <button type="button" role="tab" aria-selected="false" class="receipt-mode-tab" data-receipt-tab="invite">温暖邀约函</button>
       </div>
 
-      <div class="receipt-paper-shell">
-        <article id="receipt-paper" class="receipt-paper">
-          <div class="receipt-teeth-top" aria-hidden="true"></div>
-          <div class="receipt-body">
-            <div class="receipt-meta-row mono-num">
-              <span id="rcpt-store-name">【亲情时间补票处】</span>
-              <span id="rcpt-serial">NO. 20261225</span>
-            </div>
+      <div id="receipt-ticket-panel" class="receipt-panel">
+        <div class="printer-slot-mouth" aria-hidden="true">
+          <div class="printer-slot-slit"></div>
+        </div>
 
-            <div class="receipt-dashed"></div>
+        <div class="receipt-paper-shell">
+          <article id="receipt-paper" class="receipt-paper">
+            <div class="receipt-teeth-top" aria-hidden="true"></div>
+            <div class="receipt-body">
+              <div class="receipt-meta-row mono-num">
+                <span id="rcpt-store-name">【亲情时间补票处】</span>
+                <span id="rcpt-serial">NO. 20261225</span>
+              </div>
 
-            <h2 id="rcpt-title" class="receipt-title"></h2>
-            <p id="rcpt-quote" class="receipt-subquote"></p>
-
-            <div class="receipt-dates-grid mono-num">
-              <div><span>说起时间</span><strong id="rcpt-origin-date"></strong></div>
-              <div><span>核对日期</span><strong id="rcpt-today-date"></strong></div>
-            </div>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="receipt-overdue-box">
-              <span id="rcpt-overdue-label" class="receipt-overdue-label">已 逾 期</span>
-              <div id="rcpt-overdue-days" class="receipt-overdue-days mono-num"></div>
-            </div>
-
-            <ul id="rcpt-equivalents" class="receipt-breakdown-list"></ul>
-
-            <div id="rcpt-tail-note" class="receipt-tail-note hidden"></div>
-
-            <div class="receipt-dashed"></div>
-
-            <div class="receipt-insight-block">
-              <p id="rcpt-diagnosis" class="rcpt-insight-text"></p>
-              <p id="rcpt-prescription" class="rcpt-rx-line"></p>
-            </div>
-
-            <div id="rcpt-settled-block" class="receipt-settled-block hidden">
               <div class="receipt-dashed"></div>
-              <div class="rcpt-settled-label mono-num" id="rcpt-settled-date"></div>
-              <p id="rcpt-settled-note" class="rcpt-settled-note"></p>
+
+              <h2 id="rcpt-title" class="receipt-title"></h2>
+              <p id="rcpt-quote" class="receipt-subquote"></p>
+
+              <div class="receipt-dates-grid mono-num">
+                <div><span>说起时间</span><strong id="rcpt-origin-date"></strong></div>
+                <div><span>核对日期</span><strong id="rcpt-today-date"></strong></div>
+              </div>
+
+              <div class="receipt-dashed"></div>
+
+              <div class="receipt-overdue-box">
+                <span id="rcpt-overdue-label" class="receipt-overdue-label">已 逾 期</span>
+                <div id="rcpt-overdue-days" class="receipt-overdue-days mono-num"></div>
+              </div>
+
+              <ul id="rcpt-equivalents" class="receipt-breakdown-list"></ul>
+
+              <div id="rcpt-tail-note" class="receipt-tail-note hidden"></div>
+
+              <div class="receipt-dashed"></div>
+
+              <div class="receipt-insight-block">
+                <p id="rcpt-diagnosis" class="rcpt-insight-text"></p>
+                <p id="rcpt-prescription" class="rcpt-rx-line"></p>
+              </div>
+
+              <div id="rcpt-settled-block" class="receipt-settled-block hidden">
+                <div class="receipt-dashed"></div>
+                <div class="rcpt-settled-label mono-num" id="rcpt-settled-date"></div>
+                <p id="rcpt-settled-note" class="rcpt-settled-note"></p>
+              </div>
+
+              <div id="rcpt-stamp" class="receipt-stamp is-overdue" aria-label="小票印章">
+                <span>还 没 做</span>
+                <small>改 天 再 说</small>
+              </div>
+
+              <div class="receipt-dashed"></div>
+              <div class="receipt-barcode-footer mono-num">
+                <div class="receipt-barcode" aria-hidden="true"></div>
+                <span id="rcpt-footer-code">改天 · 清账本</span>
+              </div>
+            </div>
+            <div class="receipt-teeth-bottom" aria-hidden="true"></div>
+          </article>
+        </div>
+      </div>
+
+      <div id="receipt-invite-panel" class="receipt-panel hidden">
+        <article class="invite-preview-card" aria-label="温暖邀约函预览">
+          <div class="invite-inner-frame">
+            <div class="invite-kicker mono-num">今 日 邀 约 函</div>
+            <h2 id="invite-preview-heading" class="invite-heading">不想再把重逢留在「改天」了</h2>
+
+            <div class="invite-quote-box">
+              <div id="invite-preview-days" class="invite-quote-kicker"></div>
+              <div id="invite-preview-title" class="invite-quote-title"></div>
             </div>
 
-            <div id="rcpt-stamp" class="receipt-stamp is-overdue" aria-label="小票印章">
-              <span>还 没 做</span>
-              <small>改 天 再 说</small>
+            <div class="invite-edit-bar">
+              <label for="invite-custom-message">正文（可直接改写，导出图片即用此句）</label>
+              <button type="button" id="btn-reset-invite-text" class="invite-reset-btn hidden">恢复默认</button>
+            </div>
+            <textarea id="invite-custom-message" class="invite-custom-textarea" rows="4" maxlength="240" placeholder="写一句轻松自然的邀约话…"></textarea>
+
+            <div class="invite-bottom-row">
+              <p class="invite-ps-note">不用回很长，回一个「好」或者发个有空的日子就行。</p>
+              <div class="invite-stamp" aria-hidden="true">
+                <span>今 日 赴 约</span>
+                <small>不 再 改 天</small>
+              </div>
             </div>
 
-            <div class="receipt-dashed"></div>
-            <div class="receipt-barcode-footer mono-num">
-              <div class="receipt-barcode" aria-hidden="true"></div>
-              <span id="rcpt-footer-code">改天 · 清账本</span>
-            </div>
+            <div id="invite-footer-code" class="invite-footer-code mono-num">改天 · 清账本</div>
           </div>
-          <div class="receipt-teeth-bottom" aria-hidden="true"></div>
         </article>
+      </div>
+
+      <div id="receipt-summary-panel" class="receipt-panel hidden">
+        <div class="printer-slot-mouth" aria-hidden="true">
+          <div class="printer-slot-slit"></div>
+        </div>
+
+        <div class="receipt-paper-shell">
+          <article id="receipt-summary-paper" class="receipt-paper" aria-label="阶段清账总单">
+            <div class="receipt-teeth-top" aria-hidden="true"></div>
+            <div class="receipt-body">
+              <div class="receipt-meta-row mono-num">
+                <span id="sum-rcpt-store">【改天 · 阶段清账总单】</span>
+                <span id="sum-rcpt-date">2026-12-25</span>
+              </div>
+
+              <div class="receipt-dashed"></div>
+
+              <div class="summary-hero-box">
+                <span id="sum-rcpt-kicker" class="receipt-overdue-label">累 计 亲 手 结 清</span>
+                <div id="sum-rcpt-count" class="summary-hero-count mono-num">0 件事</div>
+                <div id="sum-rcpt-days" class="summary-hero-sub mono-num">共跨越 0 天</div>
+                <div id="sum-rcpt-range" class="summary-hero-range mono-num"></div>
+              </div>
+
+              <div class="receipt-dashed"></div>
+
+              <ul id="sum-rcpt-list" class="summary-receipt-list"></ul>
+              <p id="sum-rcpt-more" class="summary-receipt-more hidden"></p>
+              <p id="sum-rcpt-released" class="summary-receipt-released hidden"></p>
+
+              <div class="receipt-stamp is-settled" aria-label="清账留念印章">
+                <span>清 账 留 念</span>
+                <small>少 一 点 改 天</small>
+              </div>
+
+              <div class="receipt-dashed"></div>
+              <div class="receipt-barcode-footer mono-num">
+                <div class="receipt-barcode" aria-hidden="true"></div>
+                <span id="sum-rcpt-footer">改天 · 清账本 · 每一次兑现都算数</span>
+              </div>
+            </div>
+            <div class="receipt-teeth-bottom" aria-hidden="true"></div>
+          </article>
+        </div>
       </div>
 
       <div class="receipt-modal-actions">
         <button type="button" id="btn-modal-share-receipt" class="btn-pine-action hidden">分享小票给朋友</button>
         <button type="button" id="btn-modal-save-receipt" class="btn-pine-action">保存小票图 (.PNG)</button>
-        <button type="button" id="btn-modal-save-invite" class="btn-soft-paper hidden">生成邀请函发给对方 (.PNG)</button>
+        <button type="button" id="btn-modal-switch-invite" class="btn-soft-paper hidden">看温暖邀约函 →</button>
         <button type="button" id="btn-modal-save-relief" class="btn-soft-paper hidden">保存释怀签 (.PNG)</button>
+
+        <button type="button" id="btn-modal-share-invite" class="btn-pine-action hidden">分享邀约函给对方</button>
+        <button type="button" id="btn-modal-save-invite" class="btn-pine-action hidden">保存邀约函 (.PNG)</button>
+        <button type="button" id="btn-modal-copy-invite-text" class="btn-soft-paper hidden">复制邀约文字</button>
+
+        <button type="button" id="btn-modal-share-summary" class="btn-pine-action hidden">分享总结小票</button>
+        <button type="button" id="btn-modal-save-summary" class="btn-pine-action hidden">保存总结小票 (.PNG)</button>
       </div>
     </div>
   </div>
@@ -625,6 +724,17 @@
         <button type="button" id="btn-copy-png" class="btn">复制图片</button>
         <button type="button" id="btn-download-png" class="btn btn-primary">保存图片 (.PNG)</button>
       </div>
+    </div>
+  </div>
+
+  <!-- 照片原图全屏灯箱（支持点击背景、Esc 及手机返回键关闭） -->
+  <div id="photo-lightbox-modal" class="lightbox-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-caption">
+    <div class="lightbox-topbar">
+      <span id="lightbox-caption" class="lightbox-caption">照片原图</span>
+      <button type="button" id="btn-close-lightbox" class="receipt-modal-close" aria-label="关闭大图预览">✕ 关闭</button>
+    </div>
+    <div id="lightbox-stage" class="lightbox-stage">
+      <img id="lightbox-img" class="lightbox-img" alt="照片原图" />
     </div>
   </div>
 
